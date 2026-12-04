@@ -7,9 +7,10 @@ from ..core.inspection import read_sprite_info
 from ..core.lua import CEL_COPIES, FIND_LAYER, LAYER_NAMES, lua_layer_ref, lua_layer_refs
 from ..core.results import EditReceipt, SpriteInfo
 from ..core.state import prepare_filename
+from ..core.workflow import build_next_steps
 
 async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: PositiveInt | None = None) -> ToolOutput[EditReceipt]:
-    """Add multiple frames to a sprite and optionally set their duration.
+    """[Step 2: Edit — requires Step 1 project] Add multiple frames to a sprite and optionally set their duration.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -41,10 +42,10 @@ async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: Pos
     """
 
     execution = await execute_edit_script(script, filename)
-    return edit_output(f"Added {count} frames to {filename}", filename, execution, None)
+    return edit_output(f"Added {count} frames to {filename}", filename, execution, None, tool_name="add_frames")
 
 async def set_frame_duration_all(filename: str = "", *, duration_ms: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Set the duration of all frames in milliseconds.
+    """[Step 2: Edit — requires Step 1 project] Set the duration of all frames in milliseconds.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -72,7 +73,7 @@ async def set_frame_duration_all(filename: str = "", *, duration_ms: PositiveInt
     return edit_output(f"Set duration of all frames to {duration_ms}ms in {filename}", filename, execution, None)
 
 async def set_layer_visibility(filename: str = "", *, layer_name: LayerRef, visible: bool = True) -> ToolOutput[EditReceipt]:
-    """Set layer visibility by name.
+    """[Step 2: Edit — requires Step 1 project] Set layer visibility by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -90,7 +91,7 @@ async def set_layer_visibility(filename: str = "", *, layer_name: LayerRef, visi
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         target.isVisible = {visible_flag}
@@ -104,7 +105,7 @@ async def set_layer_visibility(filename: str = "", *, layer_name: LayerRef, visi
     return edit_output(f"Layer '{layer_name}' visibility set to {visible} in {filename}", filename, execution, None)
 
 async def set_layer_opacity(filename: str = "", *, layer_name: LayerRef, opacity: Byte) -> ToolOutput[EditReceipt]:
-    """Set layer opacity by name (0-255).
+    """[Step 2: Edit — requires Step 1 project] Set layer opacity by name (0-255).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -123,7 +124,7 @@ async def set_layer_opacity(filename: str = "", *, layer_name: LayerRef, opacity
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         target.opacity = {opacity}
@@ -137,13 +138,14 @@ async def set_layer_opacity(filename: str = "", *, layer_name: LayerRef, opacity
     return edit_output(f"Layer '{layer_name}' opacity set to {opacity} in {filename}", filename, execution, None)
 
 async def get_sprite_info(filename: str = "") -> ToolOutput[SpriteInfo]:
-    """Read canvas, layer tree, frame durations and tag metadata as JSON."""
+    """[Step 3: Inspect — requires Step 1 project] Read canvas, layer tree, frame durations and tag metadata as JSON."""
     filename = prepare_filename(filename)
-    return ToolOutput(summary='Get sprite info completed', data=await read_sprite_info(filename))
+    info = await read_sprite_info(filename)
+    return ToolOutput(summary='Get sprite info completed', data=info, next=build_next_steps("get_sprite_info", arguments={"filename": filename}, data=info))
 
 
 async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, end_frame: FrameIndex, times: PositiveInt = 1) -> ToolOutput[EditReceipt]:
-    """Duplicate a frame range and append copies to the end.
+    """[Step 2: Edit — requires Step 1 project] Duplicate a frame range and append copies to the end.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -159,7 +161,7 @@ async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, 
     {CEL_COPIES}
     local spr = app.activeSprite
     local first, last = {start_frame}, {end_frame}
-    if first < 1 or last > #spr.frames or first > last then print("ERROR:Frame range out of bounds") return end
+    if first < 1 or last > #spr.frames or first > last then print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
     local snapshots = {{}}
     for fi = first, last do
         snapshots[#snapshots + 1] = {{cels=snapshot_frame(spr, spr.frames[fi]), duration=spr.frames[fi].duration}}
@@ -181,7 +183,7 @@ async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, 
     return edit_output(f"Duplicated frames {start_frame}-{end_frame} (x{times}) in {filename}", filename, execution, None)
 
 async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, create_if_missing: bool=False, source_frame_index: FrameIndex | None=None) -> ToolOutput[EditReceipt]:
-    """Set a cel's position in a specific layer and frame.
+    """[Step 2: Edit — requires Step 1 project] Set a cel's position in a specific layer and frame.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -209,11 +211,11 @@ async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_inde
     {FIND_LAYER}
     {LAYER_NAMES}
     local target_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then
-        print("ERROR:Frame index out of range") return
+        print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     app.transaction(function()
@@ -233,7 +235,7 @@ async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_inde
                 cel = spr:newCel(target_layer, frame, img, Point(0, 0))
             end
         end
-        if not cel then print("ERROR:No cel on the selected layer/frame") return end
+        if not cel then print("ERROR:No cel on the selected layer/frame; draw pixels (step 2) or set create_if_missing=true") return end
         cel.position = Point({x}, {y})
     end)
 
@@ -245,7 +247,7 @@ async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_inde
     return edit_output(f"Cel position set to ({x}, {y}) on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel positions linearly across a frame range.
+    """[Step 2: Edit — requires Step 1 project] Tween cel positions linearly across a frame range.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -276,12 +278,12 @@ async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start
     {FIND_LAYER}
     {LAYER_NAMES}
     local target_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     local span = end_idx - start_idx
@@ -323,7 +325,7 @@ async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start
     return edit_output(f"Tweened cel positions on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
 
 async def offset_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, dx: int, dy: int) -> ToolOutput[EditReceipt]:
-    """Offset cel positions by a delta across a frame range.
+    """[Step 2: Edit — requires Step 1 project] Offset cel positions by a delta across a frame range.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -343,12 +345,12 @@ async def offset_cel_positions(filename: str = "", *, layer_name: LayerRef, star
     {FIND_LAYER}
     {LAYER_NAMES}
     local target_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     app.transaction(function()
@@ -370,7 +372,7 @@ async def offset_cel_positions(filename: str = "", *, layer_name: LayerRef, star
     return edit_output(f"Offset cel positions by ({dx}, {dy}) on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
 
 async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int=0, y: int=0) -> ToolOutput[EditReceipt]:
-    """Create an empty cel on a layer/frame.
+    """[Step 2: Edit — requires Step 1 project] Create an empty cel on a layer/frame.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -387,12 +389,12 @@ async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
 
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         local frame = spr.frames[idx]
@@ -410,7 +412,7 @@ async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     return edit_output(f"Cel created on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def clear_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[EditReceipt]:
-    """Delete a cel on a layer/frame."""
+    """[Step 2: Edit — requires Step 1 project] Delete a cel on a layer/frame."""
     filename = prepare_filename(filename)
 
     safe_layer_name = lua_escape(layer_name)
@@ -419,12 +421,12 @@ async def clear_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fram
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
 
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         local frame = spr.frames[idx]
@@ -442,7 +444,7 @@ async def clear_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fram
     return edit_output(f"Cel cleared on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def copy_cel(filename: str = "", *, layer_name: LayerRef, source_frame: FrameIndex, target_frame: FrameIndex, replace: bool = True, create_target_frame: bool = True) -> ToolOutput[EditReceipt]:
-    """Copy a cel snapshot, optionally extending the timeline for its target.
+    """[Step 2: Edit — requires Step 1 project] Copy a cel snapshot, optionally extending the timeline for its target.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -483,7 +485,7 @@ async def copy_cel(filename: str = "", *, layer_name: LayerRef, source_frame: Fr
     return edit_output(f"Cel copied on '{layer_name}' from frame {source_frame} to frame {target_frame}{note} in {filename}", filename, execution, target_frame)
 
 async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_frame: FrameIndex | None = None, overwrite: bool = True) -> ToolOutput[EditReceipt]:
-    """Copy all grouped and hidden cels; append when target_frame is omitted.
+    """[Step 2: Edit — requires Step 1 project] Copy all grouped and hidden cels; append when target_frame is omitted.
 
     Existing target durations and tags are preserved. An appended frame uses
     the source duration. overwrite=false fills only missing target cels.
@@ -519,14 +521,14 @@ async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_fra
     return edit_output(f"Frame {source_frame} copied to {destination_frame} in {filename}", filename, execution, destination_frame)
 
 async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, overwrite: bool = True) -> ToolOutput[EditReceipt]:
-    """Copy source cels throughout an inclusive frame range, preserving durations."""
+    """[Step 2: Edit — requires Step 1 project] Copy source cels throughout an inclusive frame range, preserving durations."""
     filename = prepare_filename(filename)
     script = f"""
     {CEL_COPIES}
     local spr = app.activeSprite
     local src, first, last = {source_frame}, {start_frame}, {end_frame}
     if src < 1 or src > #spr.frames then print("ERROR:Source frame out of range") return end
-    if first < 1 or last > #spr.frames or first > last then print("ERROR:Frame range out of bounds") return end
+    if first < 1 or last > #spr.frames or first > last then print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
     if first == src and last == src then print("PROJECT_UNCHANGED") return end
     local snapshot = snapshot_frame(spr, spr.frames[src])
     app.transaction(function()
@@ -541,7 +543,7 @@ async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameInd
     return edit_output(f"Propagated frame {source_frame} to frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
 
 async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_frame: FrameIndex, direction: str = "forward") -> ToolOutput[EditReceipt]:
-    """Create or update an animation tag on the sprite.
+    """[Step 2: Edit — requires Step 1 project] Create or update an animation tag on the sprite.
 
     direction: forward | reverse | pingpong | pingpong_reverse
     """
@@ -564,7 +566,7 @@ async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_f
     local start_idx = {from_frame}
     local end_idx = {to_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     local tag = nil
@@ -588,7 +590,7 @@ async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_f
     return edit_output(f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}", filename, execution, None)
 
 async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, replace: bool = True) -> ToolOutput[EditReceipt]:
-    """Copy cels from a source frame to a range of frames for specific layers.
+    """[Step 2: Edit — requires Step 1 project] Copy cels from a source frame to a range of frames for specific layers.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -610,7 +612,7 @@ async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], sou
     local spr = app.activeSprite
     local src, first, last = {source_frame}, {start_frame}, {end_frame}
     if src < 1 or src > #spr.frames then print("ERROR:Source frame out of range") return end
-    if first < 1 or last > #spr.frames or first > last then print("ERROR:Frame range out of bounds") return end
+    if first < 1 or last > #spr.frames or first > last then print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
     local snapshot = {{}}
     for _, name in ipairs({layers_lua}) do
         local layer = find_layer(spr, name)
@@ -639,7 +641,7 @@ async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], sou
     )
 
 async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel positions with easing across a frame range."""
+    """[Step 2: Edit — requires Step 1 project] Tween cel positions with easing across a frame range."""
     filename = prepare_filename(filename)
 
     easing = (easing or "smoothstep").lower().strip()
@@ -657,12 +659,12 @@ async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef,
     {FIND_LAYER}
     {LAYER_NAMES}
     local target_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     local function ease(t)
@@ -721,7 +723,7 @@ async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef,
     )
 
 async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, amplitude_x: int = 0, amplitude_y: int = 0, cycles: float = 1.0, phase_deg: float = 0.0, create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Oscillate cel positions across a frame range using a sine wave."""
+    """[Step 2: Edit — requires Step 1 project] Oscillate cel positions across a frame range using a sine wave."""
     filename = prepare_filename(filename)
 
     safe_layer_name = lua_escape(layer_name)
@@ -735,12 +737,12 @@ async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, s
     {FIND_LAYER}
     {LAYER_NAMES}
     local target_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     local amplitude_x = {amplitude_x}
@@ -793,7 +795,7 @@ async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, s
     )
 
 async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_opacity: Byte, end_opacity: Byte, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel opacity with easing across a frame range."""
+    """[Step 2: Edit — requires Step 1 project] Tween cel opacity with easing across a frame range."""
     filename = prepare_filename(filename)
     if start_opacity < 0 or start_opacity > 255 or end_opacity < 0 or end_opacity > 255:
         raise ToolError("Opacity must be between 0 and 255")
@@ -813,12 +815,12 @@ async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, s
     {FIND_LAYER}
     {LAYER_NAMES}
     local target_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     local function ease(t)
@@ -878,7 +880,7 @@ async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, s
     )
 
 async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_scale: float, end_scale: float, easing: str = "smoothstep", anchor: str = "center", replace: bool = True, create_missing_cels: bool = True, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel scale with easing across a frame range."""
+    """[Step 2: Edit — requires Step 1 project] Tween cel scale with easing across a frame range."""
     filename = prepare_filename(filename)
     if start_scale <= 0 or end_scale <= 0:
         raise ToolError("Scale must be > 0")
@@ -903,12 +905,12 @@ async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, sta
     {FIND_LAYER}
     {LAYER_NAMES}
     local target_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
+    if not target_layer then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local start_idx = {start_frame}
     local end_idx = {end_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     local source_frame = {source_idx}
@@ -988,7 +990,7 @@ async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, sta
 
 
 async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOutput[EditReceipt]:
-    """Delete a frame by index.
+    """[Step 2: Edit — requires Step 1 project] Delete a frame by index.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -1001,7 +1003,7 @@ async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOu
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
     if #spr.frames <= 1 then print("ERROR:Cannot delete the only frame") return end
 
     app.transaction(function()
@@ -1017,7 +1019,7 @@ async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOu
 
 
 async def delete_tag(filename: str = "", *, name: str) -> ToolOutput[EditReceipt]:
-    """Delete an animation tag by name.
+    """[Step 2: Edit — requires Step 1 project] Delete an animation tag by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -1049,7 +1051,7 @@ async def delete_tag(filename: str = "", *, name: str) -> ToolOutput[EditReceipt
 
 
 async def set_cel_opacity(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, opacity: Byte) -> ToolOutput[EditReceipt]:
-    """Set the opacity of a single cel (0-255).
+    """[Step 2: Edit — requires Step 1 project] Set the opacity of a single cel (0-255).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -1067,7 +1069,7 @@ async def set_cel_opacity(filename: str='', *, layer_name: LayerRef, frame_index
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
 
     {FIND_LAYER}
     {LAYER_NAMES}
@@ -1075,7 +1077,7 @@ async def set_cel_opacity(filename: str='', *, layer_name: LayerRef, frame_index
     if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.") return end
 
     local cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel at that layer/frame") return end
+    if not cel then print("ERROR:No cel at that layer/frame; draw pixels (step 2) or call create_cel first") return end
 
     app.transaction(function()
         cel.opacity = {opacity}

@@ -22,6 +22,7 @@ from ..core.inspection import read_sprite_info
 from ..core.lua import EDIT_TARGET, NORMALIZE_CEL, lua_layer_ref
 from ..core.results import EditReceipt, ExportReceipt, SliceTextureDelivery, TextureDelivery
 from ..core.state import get_review_directory, prepare_filename
+from ..core.workflow import build_next_steps
 
 REVIEW_SCALE = 8
 MILLISECONDS_PER_TICK = 50
@@ -139,7 +140,9 @@ def _read_sheet_data(path: Path, expected_frames: int) -> dict:
 
 
 async def export_sprite(*, filename: str = "", output_filename: str, format: str = "png") -> ToolOutput[ExportReceipt]:
-    """Export to an image or image sequence; report the exact published files.
+    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export to an image or image sequence; report the exact published files.
+
+    Minimal call: {"output_filename": "D:/art/sprite.png", "format": "png"}.
 
     Args:
         filename: Native project (defaults to the active file)
@@ -158,7 +161,7 @@ async def export_sprite(*, filename: str = "", output_filename: str, format: str
 
 
 async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bool = False) -> ToolOutput[ExportReceipt]:
-    """Copy a native project, preserving layers, frames and tags.
+    """[Step 4: Export — requires Step 1 project] Copy a native project, preserving layers, frames and tags.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -172,11 +175,14 @@ async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bo
     if os.path.exists(target) and os.path.samefile(filename, target):
         return ToolOutput(summary=f"Sprite already at {target}", data=ExportReceipt(files=[str(target)]))
     execution = await execute_edit_script("save_project(app.activeSprite)", filename, output_filename=target)
-    return ToolOutput(summary=f"Sprite copied to {target}", data=ExportReceipt(files=[str(target)]))
+    receipt = ExportReceipt(files=[str(target)])
+    return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
 
 
 async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: str, scale: int = 1) -> ToolOutput[ExportReceipt]:
-    """Export one validated frame to an exact PNG path.
+    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export one validated frame to an exact PNG path.
+
+    Minimal call: {"frame_index": 1, "output_filename": "D:/art/sprite.png", "scale": 1}.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -205,7 +211,7 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
                             sheet_type: Literal["horizontal", "vertical", "rows", "columns", "packed"] = "horizontal", data_filename: str = "",
                             scale: int = 1, padding: int = 0, tag_name: str = "",
                             data_format: Literal["json-array", "json-hash"] = "json-array", list_tags: bool = False) -> ToolOutput[ExportReceipt]:
-    """Export a sheet and optional Aseprite JSON from this invocation's artifacts.
+    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export a spritesheet and optional Aseprite JSON from this invocation's artifacts.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -249,7 +255,7 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
 
 
 async def export_layers(*, filename: str = "", output_directory: str, include_hidden: bool = False) -> ToolOutput[ExportReceipt]:
-    """Export layers into an exact set of newly generated PNG files.
+    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export layers into an exact set of newly generated PNG files.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -273,7 +279,7 @@ async def export_layers(*, filename: str = "", output_directory: str, include_hi
 
 
 async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: int = 1) -> ToolOutput[ExportReceipt]:
-    """Export an existing tag as GIF or PNG sequence.
+    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export an existing tag as GIF or PNG sequence.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -329,7 +335,7 @@ def _check_static_sidecar(sidecar: Path) -> None:
 async def export_minecraft_texture(*, filename: str = "", output_filename: str,
                                    frame_index: FrameIndex | None = None, tag_name: str = "",
                                    emit_mcmeta: Literal["auto", "always"] = "auto") -> ToolOutput[TextureDelivery]:
-    """Deliver a Java Edition texture and a temporary 8x review PNG.
+    """[Step 4: Export (Minecraft JE) — requires Step 1 project; recommend Step 3 review_frame first] Deliver a Java Edition texture and a temporary 8x review PNG.
 
     A single frame yields a canvas-sized PNG. Animation uses
     an unpadded vertical strip at the original resolution, with each source
@@ -459,7 +465,7 @@ async def export_slices_to_minecraft(
     output_directory: str,
     slice_names: Annotated[list[str], Field(min_length=1)],
 ) -> ToolOutput[list[SliceTextureDelivery]]:
-    """Deliver static Minecraft Java Edition textures from named native slices.
+    """[Step 4: Export (Minecraft JE) — requires Step 1 project; recommend Step 3 review_frame first] Deliver static Minecraft Java Edition textures from named native slices.
 
     Each slice yields an original-size PNG and an empty .png.mcmeta. The
     source must have one frame, and output records follow the requested order.
@@ -512,7 +518,7 @@ async def export_slices_to_minecraft(
 
 async def import_image_as_layer(*, filename: str = "", image_path: str, layer_name: LayerRef,
                                 frame_index: FrameIndex, x: int = 0, y: int = 0) -> ToolOutput[EditReceipt]:
-    """Import an image into an explicit layer/frame of a native project.
+    """[Step 2: Edit — requires Step 1 project] Import an image into an explicit layer/frame of a native project.
 
     Args:
         filename: Target project (defaults to the active file)

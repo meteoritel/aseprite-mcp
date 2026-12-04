@@ -53,7 +53,7 @@ def _text_origin(anchor: str, x: int, y: int, metrics: dict) -> tuple[int, int]:
 
 
 async def list_text_fonts() -> ToolOutput[list[FontDescription]]:
-    """List fonts that draw_text can use.
+    """[Utility] List fonts that draw_text can use.
 
     Covers bitmap sprite-sheet fonts and .ttf/.otf files installed under
     ~/.aseprite-mcp/fonts, plus TrueType fonts found in the system font
@@ -75,7 +75,7 @@ async def measure_text(
     bold: int = 0,
     antialias: bool = False,
 ) -> ToolOutput[TextMetrics]:
-    """Measure text without drawing it.
+    """[Utility] Measure text without drawing it.
 
     Use this to size a panel or centre a label in one shot instead of
     guessing and re-rendering.
@@ -105,7 +105,7 @@ async def measure_text(
 
 
 async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, size: int=1, color: str='#FFFFFF', layer_name: LayerRef, frame_index: FrameIndex, anchor: str='topleft', letter_spacing: int=0, bold: int=0, outline_color: Optional[str]=None, outline_width: int=1, outline_diagonal: bool=True, shadow_color: Optional[str]=None, shadow_dx: int=1, shadow_dy: int=1, antialias: bool=False, create_if_missing: bool=True) -> ToolOutput[TextReceipt]:
-    """Draw text onto a sprite.
+    """[Step 2: Draw — requires Step 1 project] Draw text onto a sprite.
 
     Glyphs are rasterised outside Aseprite and composited in, because the
     Lua API has no text drawing of its own. Normal alpha composition preserves
@@ -216,7 +216,7 @@ async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, s
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local stamp = Image{{ fromFile = "{safe_png}" }}
     if not stamp then print("ERROR:Could not load rendered text") return end

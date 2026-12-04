@@ -10,6 +10,7 @@ from mcp.server.mcpserver.tools import Tool
 from pydantic import Field, JsonValue
 
 from .core.contracts import ContractModel, ContractTool, ToolOutput
+from .core.workflow import build_next_steps
 from .tool_catalog import TOOL_SEARCH_TERMS
 
 _STOP_WORDS = frozenset({
@@ -198,7 +199,7 @@ def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[s
         offset: Annotated[int, Field(ge=0)] = 0,
         detail: Literal["brief", "full"] = "brief",
     ) -> ToolOutput[SearchResults]:
-        """Discover all core and extension tools (including tools hidden behind call_tool).
+        """[Discovery] Discover all core and extension tools (including tools hidden behind call_tool).
 
         Extension capabilities discovered here and invoked via `call_tool`:
         - fx/native_fx: 1px outlines (outline_native, outline_cel), HSL & brightness/contrast, Bayer dither fills/gradients, blur/sharpen/emboss convolution.
@@ -223,19 +224,25 @@ def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[s
         if not matches and query and offset == 0:
             suggested = [definition(name, cat, tool, detail) for _, name, cat, tool in candidates(query)
                          if not category or cat == category]
-            return ToolOutput(summary="No exact capability match; inspect these suggested tools before calling.",
-                              data=SearchResults(tools=suggested[:limit], available_categories=categories, next_offset=None))
+            result_data = SearchResults(tools=suggested[:limit], available_categories=categories, next_offset=None)
+            return ToolOutput(
+                summary="No exact capability match; inspect these suggested tools before calling.",
+                data=result_data,
+                next=build_next_steps("search_tools", data=result_data),
+            )
         next_offset = offset + len(tools)
+        result_data = SearchResults(
+            tools=tools, available_categories=categories,
+            next_offset=next_offset if next_offset < len(matches) else None,
+        )
         return ToolOutput(
             summary="Matching tools (call 'direct' tools by name; call 'call_tool' extensions via call_tool(name=..., arguments=...)).",
-            data=SearchResults(
-                tools=tools, available_categories=categories,
-                next_offset=next_offset if next_offset < len(matches) else None,
-            ),
+            data=result_data,
+            next=build_next_steps("search_tools", data=result_data),
         )
 
     async def call_tool(name: str, arguments: dict[str, Any], ctx: Context) -> ToolOutput[JsonValue]:
-        """Execute an extension tool (invocation='call_tool' from search_tools); core tools are called directly.
+        """[Discovery] Execute an extension tool (invocation='call_tool' from search_tools); core tools are called directly.
 
         Fetch the exact inputSchema and verified examples first via
         `search_tools(query="<tool_name>", detail="full", limit=1)`.

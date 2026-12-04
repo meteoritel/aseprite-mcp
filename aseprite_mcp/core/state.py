@@ -11,22 +11,27 @@ never silently land in the wrong directory.
 
 import os
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .commands import reject_traversal
+from .image_read import is_raster_image
 
 _active_file: str | None = None
+_request_active_file: ContextVar[str | None] = ContextVar("request_active_file")
 _review_directory: tempfile.TemporaryDirectory | None = None
 
 NO_ACTIVE_FILE_ERROR = (
-    "No filename given and no active file set yet — "
-    "call create_canvas first, or pass filename explicitly"
+    "no active project; call create_canvas (step 1) first, "
+    "or pass an existing filename"
 )
 
 FILE_NOT_FOUND_HINT = (
-    " not found — pass an absolute path, or a path relative to the "
-    "workspace directory"
+    "not found; call create_canvas (step 1) first to create a project, "
+    "or verify the file path"
 )
 
 WORKSPACE_ENV_VAR = "ASEPRITE_MCP_WORKSPACE"
@@ -40,8 +45,18 @@ def set_active_file(filename: str) -> None:
 
 
 def get_active_file() -> str | None:
-    """Return the currently anchored file, or None when none was set."""
-    return _active_file
+    """Return the active file selected for this request."""
+    return _request_active_file.get(_active_file)
+
+
+@contextmanager
+def bind_active_file():
+    """Keep implicit filenames stable while a request waits for its locks."""
+    token = _request_active_file.set(_active_file)
+    try:
+        yield
+    finally:
+        _request_active_file.reset(token)
 
 
 def resolve_filename(filename: str) -> str | None:
@@ -51,7 +66,7 @@ def resolve_filename(filename: str) -> str | None:
     Callers should anchor the resolved file via set_active_file() only
     after validating that it exists.
     """
-    return filename or _active_file
+    return filename or get_active_file()
 
 
 def get_configured_workspace_dir() -> str | None:
@@ -113,9 +128,13 @@ def prepare_filename(
     absolute = resolve_path(resolved)
 
     if must_exist and not os.path.exists(absolute):
-        raise ToolError(f"File {absolute}{FILE_NOT_FOUND_HINT}")
+        if is_raster_image(absolute):
+            raise ToolError(
+                f"Image file not found: {absolute}; verify the path or export from a project created with create_canvas (step 1)"
+            )
+        raise ToolError(f"Project file {absolute} {FILE_NOT_FOUND_HINT}")
 
-    if anchor:
+    if anchor and filename:
         set_active_file(absolute)
     return absolute
 
@@ -126,6 +145,12 @@ def get_review_directory() -> str:
     if _review_directory is None:
         _review_directory = tempfile.TemporaryDirectory(prefix="aseprite-review-")
     return _review_directory.name
+
+
+def preview_png_path(path: str) -> Path:
+    """Apply the persisted preview suffix to an already resolved path."""
+    resolved = Path(path)
+    return resolved if resolved.suffix.lower() == ".png" else Path(str(resolved) + ".png")
 
 
 def cleanup_review_directory() -> None:

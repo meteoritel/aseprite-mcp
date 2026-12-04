@@ -16,7 +16,7 @@ def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
 
 
 async def move_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, dest_x: int, dest_y: int) -> ToolOutput[EditReceipt]:
-    """Cut a rectangular region of pixels and paste it at a new position.
+    """[Step 2: Edit — requires Step 1 project] Cut a rectangular region of pixels and paste it at a new position.
 
     Coordinates are sprite-global. The source area is left transparent.
     Pixels moved outside the canvas are discarded. Fully transparent
@@ -47,14 +47,14 @@ async def move_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        if not cel then print("ERROR:No cel at that layer/frame") return end
+        if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
         local img = cel.image
 
         local buf = {{}}
@@ -94,7 +94,7 @@ async def move_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
 
 
 async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, dest_x: int, dest_y: int, target_layer_name: LayerRef='', target_frame_index: int=0) -> ToolOutput[EditReceipt]:
-    """Copy a rectangular region of pixels to another position, layer, or frame.
+    """[Step 2: Edit — requires Step 1 project] Copy a rectangular region of pixels to another position, layer, or frame.
 
     Coordinates are sprite-global. Fully transparent source pixels do not
     overwrite destination pixels. The destination cel is created when missing.
@@ -134,9 +134,9 @@ async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     if dst_idx < 1 or dst_idx > #spr.frames then print("ERROR:Target frame index out of range") return end
 
     local src_layer = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not src_layer then print("ERROR:Source layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not src_layer then print("ERROR:Source layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
     local dst_layer = find_layer(spr, {lua_layer_ref(target_layer_name or layer_name)})
-    if not dst_layer then print("ERROR:Target layer '{safe_target_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not dst_layer then print("ERROR:Target layer '{safe_target_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         local src_cel = normalize_cel(spr, src_layer, spr.frames[src_idx], false)
@@ -181,7 +181,7 @@ async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
 
 
 async def erase_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Erase (make transparent) a rectangular region of pixels.
+    """[Step 2: Edit — requires Step 1 project] Erase (make transparent) a rectangular region of pixels.
 
     Coordinates are sprite-global.
 
@@ -207,14 +207,14 @@ async def erase_region(filename: str='', *, layer_name: LayerRef, frame_index: F
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        if not cel then print("ERROR:No cel at that layer/frame") return end
+        if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
         local img = cel.image
         for py = math.max(0, {y}), math.min(img.height - 1, {y} + {height} - 1) do
             for px = math.max(0, {x}), math.min(img.width - 1, {x} + {width} - 1) do
@@ -235,7 +235,7 @@ async def erase_region(filename: str='', *, layer_name: LayerRef, frame_index: F
 
 
 async def erase_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, color: str, tolerance: Byte=0) -> ToolOutput[EditReceipt]:
-    """Make all pixels of a given color transparent (like a magic eraser).
+    """[Step 2: Edit — requires Step 1 project] Make all pixels of a given color transparent (like a magic eraser).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -261,13 +261,13 @@ async def erase_color(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel at that layer/frame") return end
+    if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
 
     local count = 0
     app.transaction(function()

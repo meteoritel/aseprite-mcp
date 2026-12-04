@@ -31,13 +31,13 @@ end
 FIND_REGION_CEL = FIND_LAYER + LAYER_NAMES + """
 local function find_region_cel(spr, ref, frame)
     if spr.colorMode ~= ColorMode.RGB then
-        error("Sprite maps require RGB mode. Tip: use set_color_mode(mode='rgb') first.")
+        error("Sprite maps require RGB mode; call set_color_mode(mode='rgb') (step 2) first.")
     end
     local target = find_layer(spr, ref)
     local name = layer_ref_text(ref)
     if not target then
         error("Layer '" .. name .. "' not found. Existing layers: [" .. layer_names(spr)
-            .. "]. Tip: call add_layer first or check get_sprite_info.")
+            .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).")
     end
     if target.isGroup then error("Layer '" .. name .. "' is a group; select a leaf layer") end
     if target.isTilemap then

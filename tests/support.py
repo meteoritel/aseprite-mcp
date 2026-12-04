@@ -114,7 +114,7 @@ def connected_server(*, env=None, code=None):
             send("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                 "clientInfo": {"name": "workflow-test", "version": "1"}}, 0)
             initialized = receive(0)
-            assert initialized["instructions"] == (Path(REPO_ROOT) / "SKILL.md").read_text(encoding="utf-8").strip()
+            assert initialized["instructions"] == (Path(REPO_ROOT) / "aseprite_mcp" / "instructions.md").read_text(encoding="utf-8").strip()
             send("notifications/initialized", {})
             yield send, receive
             server.stdin.close()

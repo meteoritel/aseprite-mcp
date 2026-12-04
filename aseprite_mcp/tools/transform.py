@@ -11,7 +11,7 @@ from ..core.state import prepare_filename
 
 
 async def flip_layer(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, direction: Literal['horizontal', 'vertical']='horizontal') -> ToolOutput[EditReceipt]:
-    """Flip a layer's image horizontally or vertically.
+    """[Step 2: Edit — requires Step 1 project] Flip a layer's image horizontally or vertically.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -31,15 +31,15 @@ async def flip_layer(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel at that layer/frame") return end
+    if not cel then print("ERROR:No cel at that layer/frame; draw pixels (step 2) first") return end
 
     app.transaction(function()
         local img = cel.image
@@ -75,7 +75,7 @@ async def flip_layer(filename: str='', *, layer_name: LayerRef, frame_index: Fra
 
 
 async def rotate_layer(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, angle: Literal[90, 180, 270]=90) -> ToolOutput[EditReceipt]:
-    """Rotate a layer's image 90, 180, or 270 degrees clockwise.
+    """[Step 2: Edit — requires Step 1 project] Rotate a layer's image 90, 180, or 270 degrees clockwise.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -138,15 +138,15 @@ async def rotate_layer(filename: str='', *, layer_name: LayerRef, frame_index: F
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel at that layer/frame") return end
+    if not cel then print("ERROR:No cel at that layer/frame; draw pixels (step 2) first") return end
 
     app.transaction(function()
         local img = cel.image
@@ -162,7 +162,7 @@ async def rotate_layer(filename: str='', *, layer_name: LayerRef, frame_index: F
 , filename, execution, frame_index)
 
 async def resize_canvas(filename: str = "", *, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Scale the canvas and all its content to new dimensions.
+    """[Step 2: Edit — requires Step 1 project] Scale the canvas and all its content to new dimensions.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -190,7 +190,7 @@ async def resize_canvas(filename: str = "", *, width: PositiveInt, height: Posit
 
 
 async def crop_canvas(filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Crop the canvas to the given rectangle, discarding content outside it.
+    """[Step 2: Edit — requires Step 1 project] Crop the canvas to the given rectangle, discarding content outside it.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)

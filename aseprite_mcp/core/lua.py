@@ -179,7 +179,7 @@ end
 EDIT_TARGET = ENSURE_LAYER + LAYER_NAMES + """
 local function require_frame(spr, index)
     if index < 1 or index > #spr.frames then
-        error("Frame index " .. index .. " out of range (sprite has " .. #spr.frames .. " frames, 1-based)")
+        error("Frame index " .. index .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) or copy_frame first")
     end
     return spr.frames[index]
 end
@@ -188,7 +188,7 @@ local function require_layer(spr, name, create)
     if name == "" then error("Specify an explicit layer_name") end
     local layer = ensure_layer(spr, name, create)
     if not layer then
-        error("Layer '" .. (type(name) ~= "string" and layer_ref_text(name) or name) .. "' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first.")
+        error("Layer '" .. (type(name) ~= "string" and layer_ref_text(name) or name) .. "' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_group / add_layer (step 2) first, or inspect layers with get_sprite_info (step 3).")
     end
     if layer.isGroup then error("Layer '" .. (type(name) ~= "string" and layer_ref_text(name) or name) .. "' is a group; select a leaf layer") end
     return layer
@@ -200,7 +200,7 @@ local function require_cel(spr, layer, index, create)
     if not cel and create then
         cel = spr:newCel(layer, frame, Image(spr.width, spr.height, spr.colorMode), Point(0, 0))
     end
-    if not cel then error("No cel on layer '" .. layer.name .. "' at frame " .. index) end
+    if not cel then error("No cel on layer '" .. layer.name .. "' at frame " .. index .. "; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) or call create_cel first") end
     return cel
 end
 """

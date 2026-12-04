@@ -31,7 +31,7 @@ _BLEND_MODES = {
 
 
 async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutput[EditReceipt]:
-    """Delete a layer by name.
+    """[Step 2: Edit — requires Step 1 project] Delete a layer by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -48,7 +48,7 @@ async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutpu
     if not spr then print("ERROR:No active sprite") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if #spr.layers <= 1 then print("ERROR:Cannot delete the only layer") return end
 
     app.transaction(function()
@@ -64,7 +64,7 @@ async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutpu
 
 
 async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: str) -> ToolOutput[EditReceipt]:
-    """Rename a layer.
+    """[Step 2: Edit — requires Step 1 project] Rename a layer.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -85,7 +85,7 @@ async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: st
     if not spr then print("ERROR:No active sprite") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         target.name = "{safe_new}"
@@ -102,7 +102,7 @@ async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: st
 
 
 async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name: str = "", group: LayerRef = "") -> ToolOutput[EditReceipt]:
-    """Duplicate a layer with all its cels across every frame.
+    """[Step 2: Edit — requires Step 1 project] Duplicate a layer with all its cels across every frame.
 
     The copy inherits the source's opacity and blend mode. By default it is
     placed directly above the source layer; pass `group` to place it inside a
@@ -130,12 +130,12 @@ async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name:
     if not spr then print("ERROR:No active sprite") return end
 
     local src = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not src then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not src then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local parent = nil
     if "{safe_group}" ~= "" then
         parent = find_layer(spr, {lua_layer_ref(group)})
-        if not parent then print("ERROR:Group '{safe_group}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_group first, or check get_sprite_info for the exact group names.") return end
+        if not parent then print("ERROR:Group '{safe_group}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_group (step 2) first, or check get_sprite_info (step 3).") return end
         if not parent.isGroup then print("ERROR:Target is not a group") return end
     end
 
@@ -171,7 +171,7 @@ async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name:
 
 
 async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Move a layer to a new position in the layer stack.
+    """[Step 2: Edit — requires Step 1 project] Move a layer to a new position in the layer stack.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -191,7 +191,7 @@ async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: P
     if not spr then print("ERROR:No active sprite") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if {position} > #spr.layers then print("ERROR:Position out of range") return end
 
     app.transaction(function()
@@ -207,7 +207,7 @@ async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: P
 
 
 async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode: str) -> ToolOutput[EditReceipt]:
-    """Set a layer's blend mode.
+    """[Step 2: Edit — requires Step 1 project] Set a layer's blend mode.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -232,7 +232,7 @@ async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode
     if not spr then print("ERROR:No active sprite") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         target.blendMode = {blend}
@@ -247,7 +247,7 @@ async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode
 
 
 async def merge_layer_down(filename: str = "", *, layer_name: LayerRef) -> ToolOutput[EditReceipt]:
-    """Merge a layer into the layer directly below it.
+    """[Step 2: Edit — requires Step 1 project] Merge a layer into the layer directly below it.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -264,7 +264,7 @@ async def merge_layer_down(filename: str = "", *, layer_name: LayerRef) -> ToolO
     if not spr then print("ERROR:No active sprite") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if target.stackIndex <= 1 then print("ERROR:Layer is the bottom layer; nothing to merge into") return end
 
     app.activeLayer = target
@@ -279,7 +279,7 @@ async def merge_layer_down(filename: str = "", *, layer_name: LayerRef) -> ToolO
 
 
 async def flatten_sprite(filename: str = "") -> ToolOutput[EditReceipt]:
-    """Flatten all layers into a single layer.
+    """[Step 2: Edit — requires Step 1 project] Flatten all layers into a single layer.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the

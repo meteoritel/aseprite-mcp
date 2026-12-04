@@ -11,7 +11,7 @@ from ..core.state import prepare_filename
 
 
 async def render_onion_skin(filename: str = "", *, frame_index: FrameIndex, output_filename: str, before: NonnegativeInt = 1, after: NonnegativeInt = 1, scale: int = 4, ghost_opacity: Byte = 100) -> ToolOutput[ExportReceipt]:
-    """Render a frame with neighboring frames as translucent onion-skin ghosts.
+    """[Step 3: Review — requires Step 1 project] Render a frame with neighboring frames as translucent onion-skin ghosts.
 
     Produces a PNG of the given frame composited over ghosted copies of
     the surrounding frames — the batch-mode equivalent of Aseprite's
@@ -48,7 +48,7 @@ async def render_onion_skin(filename: str = "", *, frame_index: FrameIndex, outp
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local white = app.pixelColor.rgba(255, 255, 255, 255)
     local comp = Image(spr.width, spr.height, ColorMode.RGB)
@@ -98,7 +98,7 @@ async def render_onion_skin(filename: str = "", *, frame_index: FrameIndex, outp
 
 
 async def compare_frames(filename: str = "", *, frame_a: FrameIndex, frame_b: FrameIndex) -> ToolOutput[FrameDifference]:
-    """Compare two frames and report how much they differ.
+    """[Step 3: Inspect — requires Step 1 project] Compare two frames and report how much they differ.
 
     Composites the *visible* layers (non-destructively) and diffs the two
     frames pixel by pixel. Use while animating to confirm a frame actually
@@ -124,7 +124,7 @@ async def compare_frames(filename: str = "", *, frame_a: FrameIndex, frame_b: Fr
     local a = {frame_a}
     local b = {frame_b}
     if a < 1 or a > #spr.frames or b < 1 or b > #spr.frames then
-        print("ERROR:Frame index out of range") return
+        print("ERROR:Frame index out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return
     end
 
     local img_a = compose_frame(spr, a, nil)
@@ -189,7 +189,7 @@ async def compare_frames(filename: str = "", *, frame_a: FrameIndex, frame_b: Fr
 
 
 async def get_color_stats(filename: str = "", frame_index: FrameIndex = 1, top: PositiveInt = 16) -> ToolOutput[ColorStats]:
-    """Report the colors used in a frame and how often each appears.
+    """[Step 3: Inspect — requires Step 1 project or read-only external image] Report the colors used in a frame and how often each appears.
 
     Composites the visible layers and counts pixels with alpha above zero,
     grouped by RGB. Use get_palette to inspect the sprite's stored palette.
@@ -223,7 +223,7 @@ async def get_color_stats(filename: str = "", frame_index: FrameIndex = 1, top: 
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local img = compose_frame(spr, idx, nil)
 

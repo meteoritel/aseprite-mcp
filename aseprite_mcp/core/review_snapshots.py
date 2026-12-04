@@ -38,7 +38,9 @@ class ReviewSnapshots:
         try:
             return self._snapshots[snapshot_id]
         except KeyError as exc:
-            raise ToolError("Unknown or expired before_id. Review the same target again to create a new snapshot.") from exc
+            raise ToolError(
+                "Unknown or expired before_id. Review the same target again with review_frame (step 3) without before_id to create a new snapshot."
+            ) from exc
 
     @contextmanager
     def record(self, baseline: ReviewBaseline):

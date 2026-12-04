@@ -1,15 +1,18 @@
 """End-to-end tests for concurrency, palette sync, review upgrades, PNG fast paths, and bilingual discovery."""
 
 from base64 import b64decode
+from io import BytesIO
 from pathlib import Path
 import time
 
 from PIL import Image
 import pytest
+from jsonschema import validate
 from mcp.server.mcpserver.exceptions import ToolError
 
 from aseprite_mcp.core import editing, state
 from aseprite_mcp.core.commands import AsepriteCommand
+from aseprite_mcp.core.concurrency import plan_resource_locks
 from aseprite_mcp.tools import analysis, animation, canvas, native_fx, palette, review, slices, sprite_map
 from support import call, connected_server, digest, failure, frame_image, payload, run
 
@@ -87,11 +90,13 @@ def test_palette_merge_in_create_and_draw_uses_single_process(tmp_path, monkeypa
     project = tmp_path / "potion.aseprite"
     observed = _observe_processes(monkeypatch)
     colors = ["#1E1428", "#6DC2CA", "#DEEED6"]
-    run(canvas.create_canvas(
+    created = payload(run(canvas.create_canvas(
         16, 16, filename=str(project), initial_layers=["back", "liquid", "front"], palette=colors,
-    ))
+    )))
     assert observed["lua"] == 1 and observed["commits"] == 1
     assert payload(run(palette.get_palette(filename=str(project)))) == colors
+    assert created["layer_paths"] == [layer["path"] for layer in payload(run(animation.get_sprite_info(str(project))))["layers"]]
+    assert created["palette_size"] == len(colors)
 
     observed["lua"] = 0
     observed["commits"] = 0
@@ -216,6 +221,166 @@ def test_review_backgrounds_grid_stable_palette_and_persistent_preview(tmp_path)
     # Persistent preview survives session shutdown while session preview is cleaned up.
     assert saved_preview.is_file()
     assert not session_preview.exists()
+
+
+def test_frame_preview_budget_and_thumbnail_rows_over_stdio(tmp_path):
+    project = tmp_path / "icon.aseprite"
+    saved = tmp_path / "review.png"
+    raster = tmp_path / "reference.png"
+    Image.new("RGBA", (64, 32), "#12345680").save(raster)
+
+    with connected_server() as (send, receive):
+        def invoke(name, **args):
+            result = call(send, receive, name, args)
+            assert not result["isError"], result
+            return result["structuredContent"]["data"], [
+                b64decode(block["data"]) for block in result["content"] if block["type"] == "image"
+            ]
+
+        created, _ = invoke("create_canvas", filename=str(project), width=64, height=64)
+        assert created["layer_paths"] == [["Layer 1"]]
+        invoke("draw_sprite_maps", filename=str(project), maps=[
+            {"layer_name": "Layer 1", "frame_index": 1, "rows": ["X"], "palette": {"X": "#ff0000"}},
+        ])
+        request = {"filename": str(project), "frame_index": 1}
+        original, _ = invoke("review_frame", **request)
+        for scale in (1, 4, 8):
+            data, images = invoke("review_frame", **request, preview_scale=scale)
+            assert data["preview_scale"] == scale
+            with Image.open(BytesIO(images[0])) as image:
+                assert image.size == (64 * scale, 64 * scale)
+
+        backgrounds = ["mc_dark", "mc_slot", "light", "checker"]
+        _, images = invoke("review_frame", **request, preview_scale=1, backgrounds=backgrounds)
+        with Image.open(BytesIO(images[0])) as image:
+            assert image.getpixel((8, 21)) == (255, 0, 0, 255)
+        compact, images = invoke("review_frame", **request, preview_scale="auto",
+                                 thumbnail_sizes=["native", 32, 64, 128], backgrounds=backgrounds,
+                                 before_id=original["snapshot_id"], save_preview_to=str(saved))
+        assert compact["preview_scale"] == 4
+        assert compact["map"] == original["map"]
+        assert compact["changes"]["composite"]["changed_pixels"] == 0
+        assert saved.read_bytes() == images[0]
+        with Image.open(BytesIO(images[0])) as image:
+            assert image.size == (1064, 423)
+            assert image.getpixel((104, 298)) == (255, 0, 0, 255)
+
+        layers, images = invoke("review_frame", **request, preview_scale="auto", show_grid=True,
+                                preview_mode="both", layer_names=[["Layer 1"]], backgrounds=backgrounds,
+                                thumbnail_sizes=["native", 32])
+        assert len(images) == 2
+        assert layers["preview_scale"] == 4
+
+        _, images = invoke("review_frame", filename=str(raster), frame_index=1, preview_scale=1,
+                           thumbnail_sizes=[32], region={"x": 4, "y": 2, "width": 48, "height": 24})
+        with Image.open(BytesIO(images[0])) as image:
+            assert image.size == (64, 90)
+            assert image.getpixel((16, 66)) == (18, 52, 86, 128)
+
+
+def test_edit_review_uses_the_committed_version_and_pins_implicit_target(tmp_path):
+    first, second = (tmp_path / f"{name}.aseprite" for name in ("ink", "other"))
+    started, release = (tmp_path / name for name in ("started", "release"))
+    with connected_server() as (send, receive):
+        def invoke(name, **args):
+            result = call(send, receive, name, args)
+            assert not result["isError"], result
+            return result["structuredContent"]["data"]
+
+        for project in (second, first):
+            invoke("create_canvas", filename=str(project), width=8, height=8, initial_layers=["ink"])
+        baseline = invoke("review_frame", frame_index=1, layer_names=[["ink"]])
+        send("tools/call", {"name": "run_lua_script", "arguments": {
+            "filename": str(first), "auto_save": True, "review": {"frame_index": 1, "before_id": baseline["snapshot_id"]},
+            "script": f'''
+            local f = assert(io.open("{started.as_posix()}", "w")); f:close()
+            local deadline = os.clock() + 8
+            while true do
+              local gate = io.open("{release.as_posix()}", "r")
+              if gate then gate:close(); break end
+              if os.clock() > deadline then error("Review barrier timed out") end
+            end
+            local s = app.activeSprite
+            local img = Image(1, 1, s.colorMode)
+            img:putPixel(0, 0, app.pixelColor.rgba(255, 0, 0, 255))
+            s:newCel(s.layers[1], 1, img, Point(1, 2))
+            print("first edit")
+            ''',
+        }}, 100)
+        deadline = time.monotonic() + 5
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert started.exists()
+        send("tools/call", {"name": "draw_sprite_maps", "arguments": {
+            "maps": [{"layer_name": "ink", "frame_index": 1, "x": 3, "y": 1, "rows": ["B"], "palette": {"B": "#00f"}}],
+            "review": {"frame_index": 1},
+        }}, 101)
+        invoke("get_sprite_info", filename=str(second))
+        release.touch()
+        first_reply, second_reply = receive(100), receive(101)
+        for result in (first_reply, second_reply):
+            assert not result["isError"], result
+            assert result["structuredContent"]["data"]["write_status"] == "committed"
+            assert len([part for part in result["content"] if part["type"] == "image"]) == 1
+
+        reviewed = first_reply["structuredContent"]["data"]["review"]
+        assert reviewed["changes"]["composite"]["changed_bounds"] == {"x": 1, "y": 2, "width": 1, "height": 1}
+        png = next(part for part in first_reply["content"] if part["type"] == "image")
+        with Image.open(BytesIO(b64decode(png["data"]))) as image:
+            assert image.getpixel((8, 16)) == (255, 0, 0, 255)
+            assert image.getpixel((24, 8))[3] == 0
+        assert second_reply["structuredContent"]["data"]["filename"] == str(first)
+        assert invoke("review_frame", frame_index=1)["filename"] == str(second)
+        delta = invoke("review_frame", filename=str(first), frame_index=1, before_id=reviewed["snapshot_id"])
+        assert delta["changes"]["composite"]["changed_bounds"] == {"x": 3, "y": 1, "width": 1, "height": 1}
+
+
+def test_edit_review_reports_saved_result_and_review_failures_separately(tmp_path):
+    project, saved = tmp_path / "icon.aseprite", tmp_path / "review.png"
+    with connected_server() as (send, receive):
+        send("tools/list", {}, 98)
+        schemas = {tool["name"]: tool["outputSchema"] for tool in receive(98)["tools"] if "outputSchema" in tool}
+
+        def invoke(name, **args):
+            result = call(send, receive, name, args)
+            assert not result["isError"], result
+            validate(result["structuredContent"], schemas[name])
+            return result["structuredContent"]["data"]
+
+        invoke("create_canvas", filename=str(project), width=8, height=8, initial_layers=["ink", "empty"])
+        options = {"frame_index": 1, "layer_names": [["ink"], ["empty"]], "save_preview_to": str(saved.with_suffix(""))}
+        original = digest(project)
+        rejected = call(send, receive, "run_lua_script", {
+            "script": "error('unexpected execution')", "auto_save": True, "review": options | {"before_id": "missing"},
+        })
+        assert rejected["isError"] and "expired before_id" in rejected["content"][0]["text"]
+        rolled_back = call(send, receive, "run_lua_script", {
+            "script": "local s = app.activeSprite; s.layers[1].name = 'discard'; s:saveAs(s.filename); error('failure')",
+            "auto_save": True, "review": options,
+        })
+        assert rolled_back["isError"] and digest(project) == original
+        unchanged = invoke("run_lua_script", script='app.activeSprite.layers[1].name = "unsaved"; print("OK")', review=options)
+        assert unchanged["write_status"] == "unchanged" and digest(project) == original
+        assert {item["code"] for item in unchanged["warnings"]} == {
+            "unchanged_on_disk", "transparent_composite", "transparent_cel", "missing_cel",
+        }
+        assert Path(unchanged["review"]["saved_preview_png"]) == saved and saved.is_file()
+
+        seed = {"layer_name": "ink", "frame_index": 1, "rows": ["X"], "palette": {"X": "#ff0000"}}
+        after_write = invoke("draw_sprite_maps", maps=[seed], review={"frame_index": 2})
+        assert after_write["write_status"] == "committed"
+        assert "out of range" in after_write["review"]["error"]
+        assert invoke("review_frame", frame_index=1)["map"]["rows"][0][0] != "."
+        no_change = invoke("draw_sprite_maps", maps=[seed | {"rows": ["."]}], review={
+            "frame_index": 1, "layer_names": [["ink"]], "region": {"x": 2, "y": 2, "width": 1, "height": 1},
+        })
+        assert no_change["write_status"] == "unchanged"
+        assert {item["code"] for item in no_change["warnings"]} == {"transparent_composite", "transparent_cel"}
+
+    direct = plan_resource_locks("review_frame", {"filename": str(project), "save_preview_to": str(saved)})
+    combined = plan_resource_locks("draw_sprite_maps", {"filename": str(project), "review": options})
+    preview_key = next(key for key, write in direct if write)
+    assert (preview_key, True) in combined
 
 
 def test_review_contact_sheet_multi_file_with_png_frames_and_slices(tmp_path, monkeypatch):

@@ -33,7 +33,7 @@ def _region(x: int, y: int, width: int, height: int):
 
 
 async def outline_native(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, color: str='#000000', place: str='outside', matrix: str='circle') -> ToolOutput[EditReceipt]:
-    """Native Aseprite Outline around opaque pixels (app.command.Outline).
+    """[Step 2: Edit — requires Step 1 project] Native Aseprite Outline around opaque pixels (app.command.Outline).
 
     Higher quality than the 1px hand-rolled outline_cel: inside/outside
     placement + a circle/square brush. Works best on a full-canvas cel.
@@ -64,7 +64,7 @@ async def outline_native(filename: str='', *, layer_name: LayerRef, frame_index:
 
 
 async def adjust_hsl_native(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, hue: int=0, saturation: int=0, lightness: int=0, x: int=0, y: int=0, width: int=0, height: int=0) -> ToolOutput[EditReceipt]:
-    """Native Hue/Saturation/Lightness filter (engine-quality vs adjust_hsl).
+    """[Step 2: Edit — requires Step 1 project] Native Hue/Saturation/Lightness filter (engine-quality vs adjust_hsl).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -90,7 +90,7 @@ async def adjust_hsl_native(filename: str='', *, layer_name: LayerRef, frame_ind
 
 
 async def adjust_brightness_contrast(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, brightness: int=0, contrast: int=0, x: int=0, y: int=0, width: int=0, height: int=0) -> ToolOutput[EditReceipt]:
-    """Native Brightness/Contrast filter (app.command.BrightnessContrast).
+    """[Step 2: Edit — requires Step 1 project] Native Brightness/Contrast filter (app.command.BrightnessContrast).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -113,7 +113,7 @@ async def adjust_brightness_contrast(filename: str='', *, layer_name: LayerRef, 
 
 
 async def invert_colors(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int=0, y: int=0, width: int=0, height: int=0) -> ToolOutput[EditReceipt]:
-    """Native colour inversion (app.command.InvertColor).
+    """[Step 2: Edit — requires Step 1 project] Native colour inversion (app.command.InvertColor).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -131,7 +131,7 @@ async def invert_colors(filename: str='', *, layer_name: LayerRef, frame_index: 
 
 
 async def apply_convolution(filename: str='', *, matrix: str, layer_name: LayerRef, frame_index: FrameIndex, x: int=0, y: int=0, width: int=0, height: int=0) -> ToolOutput[EditReceipt]:
-    """Native convolution filter (blur / sharpen / edge / emboss …).
+    """[Step 2: Edit — requires Step 1 project] Native convolution filter (blur / sharpen / edge / emboss …).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -154,7 +154,7 @@ async def apply_convolution(filename: str='', *, matrix: str, layer_name: LayerR
 
 
 async def list_convolution_matrices() -> ToolOutput[list[str]]:
-    """List the built-in convolution-matrix names usable with apply_convolution.
+    """[Utility] List the built-in convolution-matrix names usable with apply_convolution.
 
     Returns:
         JSON array of matrix resource names.
@@ -167,7 +167,7 @@ async def extract_palette(
     max_colors: int = 16,
     with_alpha: bool = False,
 ) -> ToolOutput[ExtractedPalette]:
-    """Build an OPTIMAL palette from a sprite or read-only external image.
+    """[Step 3: Inspect — requires Step 1 project or read-only external image] Build an OPTIMAL palette from a sprite or read-only external image.
 
     For native `.aseprite`/`.ase` projects, runs Aseprite ColorQuantization and
     writes the resulting palette back to the sprite (requires RGB mode). For

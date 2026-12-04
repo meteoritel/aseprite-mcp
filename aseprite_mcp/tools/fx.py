@@ -2,9 +2,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.colors import parse_hex_color
 from ..core.commands import lua_escape
-from ..core.contracts import Byte, FrameIndex, LayerRef, PositiveInt, ToolOutput
+from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_script
-from ..core.lua import ENSURE_LAYER, FIND_LAYER, HSL, LAYER_NAMES, NORMALIZE_CEL, PSET, lua_layer_ref
+from ..core.lua import EDIT_TARGET, ENSURE_LAYER, FIND_LAYER, HSL, LAYER_NAMES, NORMALIZE_CEL, PSET, lua_layer_ref
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 
@@ -24,8 +24,11 @@ def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
     return rgba[:3] if rgba else None
 
 
-async def outline_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, color: str='#000000', include_diagonals: bool=False) -> ToolOutput[EditReceipt]:
-    """Add a 1px outline around all opaque pixels of a cel.
+async def outline_cel(
+    filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
+    color: str = "#000000", include_diagonals: bool = False, inner_notch_color: HexColor | None = None,
+) -> ToolOutput[EditReceipt]:
+    """[Step 2: Edit — requires Step 1 project] Add a 1px outline around all opaque pixels of a cel.
 
     Transparent pixels adjacent to opaque pixels are filled with the
     outline color. Great for making sprites read clearly against any
@@ -39,6 +42,7 @@ async def outline_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fr
         color: Outline hex color (default black)
         include_diagonals: Also outline diagonal neighbors for a thicker,
             rounded outline (default False)
+        inner_notch_color: Optional RGBA color for a transparent pixel with exactly three occupied cardinal neighbors before outlining.
     """
     filename = prepare_filename(filename)
 
@@ -47,6 +51,12 @@ async def outline_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fr
         raise ToolError(f"Invalid color value: {color}")
     r, g, b = rgb
     diag = "true" if include_diagonals else "false"
+    notch_lua = "nil"
+    if inner_notch_color is not None:
+        notch = parse_hex_color(inner_notch_color)
+        if notch is None:
+            raise ToolError(f"Invalid inner_notch_color: {inner_notch_color}")
+        notch_lua = f"app.pixelColor.rgba({', '.join(map(str, notch))})"
 
     safe_layer = lua_escape(layer_name)
     script = f"""
@@ -57,17 +67,18 @@ async def outline_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        if not cel then print("ERROR:No cel at that layer/frame") return end
+        if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
         local img = cel.image
         local src = img:clone()
         local outline = app.pixelColor.rgba({r}, {g}, {b}, 255)
+        local notch_color = {notch_lua}
 
         local function opaque(x, y)
             if x < 0 or y < 0 or x >= src.width or y >= src.height then return false end
@@ -77,14 +88,15 @@ async def outline_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fr
         for py = 0, img.height - 1 do
             for px = 0, img.width - 1 do
                 if app.pixelColor.rgbaA(src:getPixel(px, py)) == 0 then
-                    local touch = opaque(px - 1, py) or opaque(px + 1, py)
-                                  or opaque(px, py - 1) or opaque(px, py + 1)
+                    local neighbors = (opaque(px - 1, py) and 1 or 0) + (opaque(px + 1, py) and 1 or 0)
+                                   + (opaque(px, py - 1) and 1 or 0) + (opaque(px, py + 1) and 1 or 0)
+                    local touch = neighbors > 0
                     if not touch and {diag} then
                         touch = opaque(px - 1, py - 1) or opaque(px + 1, py - 1)
                                 or opaque(px - 1, py + 1) or opaque(px + 1, py + 1)
                     end
                     if touch then
-                        img:putPixel(px, py, outline)
+                        img:putPixel(px, py, neighbors == 3 and notch_color or outline)
                     end
                 end
             end
@@ -99,8 +111,95 @@ async def outline_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     return edit_output(f"Outline added to '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 
+async def drop_shadow(
+    *, filename: str = "", layer_name: LayerRef, frame_index: FrameIndex, shadow_layer: LayerRef,
+    dx: int, dy: int, color: HexColor = "#00000080", clip_to_layer: LayerRef | None = None,
+) -> ToolOutput[EditReceipt]:
+    """[Step 2: Edit — requires Step 1 project] Generate an offset RGBA shadow on a separate image layer.
+
+    Args:
+        filename: RGB native project (defaults to the active file).
+        layer_name: Source image layer whose cel supplies the alpha mask.
+        frame_index: Source and destination frame, starting at 1.
+        shadow_layer: Existing image layer path or a new plain layer name. A new layer is placed just below the source in the same group.
+        dx: Horizontal offset in canvas pixels.
+        dy: Vertical offset in canvas pixels.
+        color: Shadow tint and maximum opacity, as a hex color.
+        clip_to_layer: Optional image layer. Its cel alpha multiplies the offset source alpha; a missing mask cel produces an empty shadow.
+    """
+    filename = prepare_filename(filename)
+    tint = parse_hex_color(color)
+    if tint is None:
+        raise ToolError(f"Invalid shadow color: {color}")
+    red, green, blue, opacity = tint
+    clip_ref = "nil" if clip_to_layer is None else lua_layer_ref(clip_to_layer)
+    script = EDIT_TARGET + f"""
+    local spr = app.activeSprite
+    if spr.colorMode ~= ColorMode.RGB then error("Drop shadow requires RGB mode") end
+    local frame = require_frame(spr, {frame_index})
+    local source = require_layer(spr, {lua_layer_ref(layer_name)}, false)
+    local output_ref = {lua_layer_ref(shadow_layer)}
+    if output_ref == "" then error("Specify a shadow_layer") end
+    local shadow = find_layer(spr, output_ref)
+    local clip_ref = {clip_ref}
+    local clip = clip_ref and require_layer(spr, clip_ref, false)
+    if source.isTilemap or (clip and clip.isTilemap) or (shadow and (shadow.isGroup or shadow.isTilemap or shadow.isBackground)) then
+        error("Drop shadow requires image layers and a non-background output")
+    end
+    if shadow and (shadow == source or shadow == clip) then error("Shadow output must be a separate layer") end
+
+    local cel = source:cel(frame)
+    if not cel then error("No source cel on this frame") end
+    local mask = clip and clip:cel(frame)
+    local source_x, source_y = cel.position.x + ({dx}), cel.position.y + ({dy})
+    local left, top = math.max(0, source_x), math.max(0, source_y)
+    local right = math.min(spr.width, source_x + cel.image.width)
+    local bottom = math.min(spr.height, source_y + cel.image.height)
+    if mask then
+        left, top = math.max(left, mask.position.x), math.max(top, mask.position.y)
+        right = math.min(right, mask.position.x + mask.image.width)
+        bottom = math.min(bottom, mask.position.y + mask.image.height)
+    end
+
+    local image
+    local written = false
+    if (not clip or mask) and left < right and top < bottom then
+        image = Image(right - left, bottom - top, ColorMode.RGB)
+        local pixels = app.pixelColor
+        for y = top, bottom - 1 do
+            for x = left, right - 1 do
+                local coverage = pixels.rgbaA(cel.image:getPixel(x - source_x, y - source_y))
+                local clipping = mask and pixels.rgbaA(mask.image:getPixel(x - mask.position.x, y - mask.position.y)) or 255
+                local alpha = math.floor(coverage * clipping * {opacity} / 65025 + 0.5)
+                if alpha > 0 then
+                    image:putPixel(x - left, y - top, pixels.rgba({red}, {green}, {blue}, alpha))
+                    written = true
+                end
+            end
+        end
+    end
+
+    app.transaction(function()
+        if not shadow then
+            shadow = require_layer(spr, output_ref, true)
+            if source.parent ~= spr then shadow.parent = source.parent end
+            shadow.stackIndex = source.stackIndex
+        end
+        local previous = shadow:cel(frame)
+        if previous then spr:deleteCel(previous) end
+        if written then spr:newCel(shadow, frame, image, Point(left, top)) end
+    end)
+
+    _aseprite_edit_targets = {{}}
+    remember_target(shadow)
+    save_project(spr)
+    """
+    execution = await execute_edit_script(script, filename)
+    return edit_output("Drop shadow generated", filename, execution, frame_index)
+
+
 async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, from_color: str, to_color: str, tolerance: Byte=0) -> ToolOutput[EditReceipt]:
-    """Replace one color with another in a cel, preserving alpha.
+    """[Step 2: Edit — requires Step 1 project] Replace one color with another in a cel, preserving alpha.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -130,13 +229,13 @@ async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: 
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel at that layer/frame") return end
+    if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
 
     local count = 0
     app.transaction(function()
@@ -176,7 +275,7 @@ async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: 
 
 
 async def adjust_hsl(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, hue_shift: float=0, saturation_shift: float=0, lightness_shift: float=0) -> ToolOutput[EditReceipt]:
-    """Shift hue, saturation, and lightness of all opaque pixels in a cel.
+    """[Step 2: Edit — requires Step 1 project] Shift hue, saturation, and lightness of all opaque pixels in a cel.
 
     Useful for creating palette-swapped variants and shading: e.g. darken
     a duplicated layer for shadows or hue-shift toward blue for night
@@ -208,13 +307,13 @@ async def adjust_hsl(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel at that layer/frame") return end
+    if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
 
     app.transaction(function()
         local img = cel.image
@@ -249,7 +348,7 @@ async def adjust_hsl(filename: str='', *, layer_name: LayerRef, frame_index: Fra
 
 
 async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: str, color_end: str, horizontal: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Fill a rectangle with a two-color gradient using Bayer 4x4 ordered dithering.
+    """[Step 2: Draw — requires Step 1 project] Fill a rectangle with a two-color gradient using Bayer 4x4 ordered dithering.
 
     This is the classic pixel-art way to blend two colors without
     introducing new intermediate colors. The gradient runs from
@@ -294,7 +393,7 @@ async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     local target = ensure_layer(spr, {lua_layer_ref(layer_name)} , {create})
     if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first; dither tools auto-create top-level layers when create_if_missing=true.") return end
@@ -303,7 +402,7 @@ async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], {create})
-        if not cel then print("ERROR:No cel at that layer/frame") return end
+        if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
         local img = cel.image
         local c1 = app.pixelColor.rgba({r1}, {g1}, {b1}, 255)
         local c2 = app.pixelColor.rgba({r2}, {g2}, {b2}, 255)
@@ -333,7 +432,7 @@ async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame
 
 
 async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_a: str, color_b: str, density: float=0.5, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Fill a rectangle with a uniform Bayer-dithered mix of two colors.
+    """[Step 2: Draw — requires Step 1 project] Fill a rectangle with a uniform Bayer-dithered mix of two colors.
 
     density controls the ratio: 0.0 = all color_a, 0.5 = checkerboard,
     1.0 = all color_b. Useful for textures (stone, grass) and flat
@@ -378,7 +477,7 @@ async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     local target = ensure_layer(spr, {lua_layer_ref(layer_name)} , {create})
     if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first; dither tools auto-create top-level layers when create_if_missing=true.") return end
@@ -387,7 +486,7 @@ async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_
 
     app.transaction(function()
         local cel = normalize_cel(spr, target, spr.frames[idx], {create})
-        if not cel then print("ERROR:No cel at that layer/frame") return end
+        if not cel then print("ERROR:No cel at that layer/frame; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) first") return end
         local img = cel.image
         local ca = app.pixelColor.rgba({r1}, {g1}, {b1}, 255)
         local cb = app.pixelColor.rgba({r2}, {g2}, {b2}, 255)
@@ -426,7 +525,7 @@ async def draw_dither_detail(
     color: str,
     density: float=0.5,
 ) -> ToolOutput[EditReceipt]:
-    """Overlay a Bayer-dithered accent on opaque pixels in an existing cel.
+    """[Step 2: Edit — requires Step 1 project] Overlay a Bayer-dithered accent on opaque pixels in an existing cel.
 
     The pattern follows sprite coordinates. Unselected pixels and
     transparency stay unchanged, and selected pixels keep their alpha.
@@ -467,10 +566,10 @@ async def draw_dither_detail(
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if target.isGroup or target.isTilemap then print("ERROR:Layer '{safe_layer}' must be an image layer") return end
     if not target:cel(spr.frames[idx]) then print("ERROR:No cel on layer '{safe_layer}' at frame {frame_index}") return end
 

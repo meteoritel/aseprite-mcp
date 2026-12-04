@@ -13,6 +13,10 @@ class EditReceipt(ContractModel):
     frame: int | None = None
 
 
+class CreateCanvasReceipt(EditReceipt):
+    palette_size: int | None = Field(default=None, description="Stored palette slots when an initial palette was requested.")
+
+
 class ExportReceipt(ContractModel):
     files: list[str]
 

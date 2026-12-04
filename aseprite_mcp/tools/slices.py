@@ -19,7 +19,7 @@ end
 
 
 async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Create a named slice (a rectangular region usable by game engines).
+    """[Step 2: Edit — requires Step 1 project] Create a named slice (a rectangular region usable by game engines).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -58,7 +58,7 @@ async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: 
 
 
 async def set_slice_center(filename: str = "", *, name: str, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Set a slice's 9-patch center rectangle (relative to the slice origin).
+    """[Step 2: Edit — requires Step 1 project] Set a slice's 9-patch center rectangle (relative to the slice origin).
 
     The center defines the stretchable region for 9-patch scaling in
     game engines.
@@ -83,7 +83,7 @@ async def set_slice_center(filename: str = "", *, name: str, x: int, y: int, wid
     if not spr then print("ERROR:No active sprite") return end
 
     local slice = find_slice(spr, "{safe_name}")
-    if not slice then print("ERROR:Slice not found") return end
+    if not slice then print("ERROR:Slice not found; call create_slice (step 2) first or check list_slices (step 3)") return end
 
     app.transaction(function()
         slice.center = Rectangle({x}, {y}, {width}, {height})
@@ -98,7 +98,7 @@ async def set_slice_center(filename: str = "", *, name: str, x: int, y: int, wid
 
 
 async def set_slice_pivot(filename: str = "", *, name: str, x: int, y: int) -> ToolOutput[EditReceipt]:
-    """Set a slice's pivot point (relative to the slice origin).
+    """[Step 2: Edit — requires Step 1 project] Set a slice's pivot point (relative to the slice origin).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -116,7 +116,7 @@ async def set_slice_pivot(filename: str = "", *, name: str, x: int, y: int) -> T
     if not spr then print("ERROR:No active sprite") return end
 
     local slice = find_slice(spr, "{safe_name}")
-    if not slice then print("ERROR:Slice not found") return end
+    if not slice then print("ERROR:Slice not found; call create_slice (step 2) first or check list_slices (step 3)") return end
 
     app.transaction(function()
         slice.pivot = Point({x}, {y})
@@ -131,7 +131,7 @@ async def set_slice_pivot(filename: str = "", *, name: str, x: int, y: int) -> T
 
 
 async def list_slices(filename: str = "") -> ToolOutput[list[SliceInfo]]:
-    """List all slices with their bounds, 9-patch centers, and pivots.
+    """[Step 3: Inspect — requires Step 1 project] List all slices with their bounds, 9-patch centers, and pivots.
 
     Args:
         filename: Aseprite file to read (optional; defaults to the
@@ -177,7 +177,7 @@ async def list_slices(filename: str = "") -> ToolOutput[list[SliceInfo]]:
 
 
 async def delete_slice(filename: str = "", *, name: str) -> ToolOutput[EditReceipt]:
-    """Delete a slice by name.
+    """[Step 2: Edit — requires Step 1 project] Delete a slice by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -193,7 +193,7 @@ async def delete_slice(filename: str = "", *, name: str) -> ToolOutput[EditRecei
     if not spr then print("ERROR:No active sprite") return end
 
     local slice = find_slice(spr, "{safe_name}")
-    if not slice then print("ERROR:Slice not found") return end
+    if not slice then print("ERROR:Slice not found; call create_slice (step 2) first or check list_slices (step 3)") return end
 
     app.transaction(function()
         spr:deleteSlice(slice)

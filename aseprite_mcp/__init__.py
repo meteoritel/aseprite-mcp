@@ -7,16 +7,17 @@ from pathlib import Path
 from mcp.server import MCPServer
 from .core.concurrency import ResourceLockManager, unwrap_tool_call
 from .core.contracts import ContractTool
+from .core.state import bind_active_file
 
 from .tool_catalog import CORE_TOOLS, DISCOVERY_TOOLS, EXTENSION_TOOLS, TOOL_EXAMPLES
 from .tool_discovery import create_discovery_tools
 
-def _load_skill_instructions() -> str:
+def _load_server_instructions() -> str:
     """Load the required checkout instructions for MCP initialization."""
-    skill_path = Path(__file__).resolve().parent.parent / "SKILL.md"
-    recovery = f"Restore a readable, nonempty UTF-8 SKILL.md at '{skill_path}' from the source checkout."
+    instructions_path = Path(__file__).resolve().parent / "instructions.md"
+    recovery = f"Restore a readable, nonempty UTF-8 instructions.md at '{instructions_path}'."
     try:
-        content = skill_path.read_text(encoding="utf-8").strip()
+        content = instructions_path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError) as exc:
         raise RuntimeError(f"Cannot read MCP instructions. {recovery}") from exc
     if not content:
@@ -48,7 +49,7 @@ def _load_tools(catalog):
 
 def create_server() -> MCPServer:
     """Assemble a stable core tool list and the extension discovery interface."""
-    instructions = _load_skill_instructions()
+    instructions = _load_server_instructions()
     core_entries = list(_load_tools(CORE_TOOLS))
     core = [tool for _, tool in core_entries]
     extensions = list(_load_tools(EXTENSION_TOOLS))
@@ -62,8 +63,9 @@ def create_server() -> MCPServer:
     async def schedule_tools(context, call_next):
         if context.method == "tools/call":
             tool_name, arguments = unwrap_tool_call(context)
-            async with lock_manager.acquire(tool_name, arguments):
-                return await call_next(context)
+            with bind_active_file():
+                async with lock_manager.acquire(tool_name, arguments):
+                    return await call_next(context)
         return await call_next(context)
 
     return MCPServer("aseprite", instructions=instructions, tools=core + discovery,

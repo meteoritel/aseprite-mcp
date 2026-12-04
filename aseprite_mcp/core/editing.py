@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 import struct
@@ -12,9 +14,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from collections.abc import Iterable
 from .colors import parse_hex_color
 from .commands import AsepriteCommand, lua_escape
-from .contracts import ToolOutput
+from .contracts import NextStep, ToolOutput
 from .results import EditReceipt
 from .state import get_configured_workspace_dir, prepare_filename
+from .workflow import build_next_steps
 
 NATIVE_EXTENSIONS = {".ase", ".aseprite"}
 ASEPRITE_MAGIC = 0xA5E0
@@ -25,22 +28,38 @@ UNCHANGED_MARKER = "PROJECT_UNCHANGED"
 class EditExecution:
     stdout: str
     layer_paths: list[list[str]]
+    committed: bool
 
 
-def edit_output(summary: str, filename: str, execution: EditExecution | None = None, frame: int | None = None) -> ToolOutput[EditReceipt]:
-    return ToolOutput(summary=summary, data=EditReceipt(
-        filename=filename, layer_paths=execution.layer_paths if execution else [], frame=frame,
-    ))
+def edit_output(
+    summary: str,
+    filename: str,
+    execution: EditExecution | None = None,
+    frame: int | None = None,
+    *,
+    tool_name: str = "edit",
+    next_steps: list[NextStep] | None = None,
+) -> ToolOutput[EditReceipt]:
+    receipt = EditReceipt(
+        filename=filename,
+        layer_paths=execution.layer_paths if execution else [],
+        frame=frame,
+    )
+    resolved_next = next_steps if next_steps is not None else build_next_steps(tool_name, data=receipt)
+    return ToolOutput(summary=summary, data=receipt, next=resolved_next)
 
 
 def _edit_execution(output: str) -> EditExecution:
     paths, lines = [], []
+    committed = True
     for line in output.splitlines():
         if line.startswith("EDIT_TARGETS:"):
             paths.extend(json.loads(line.removeprefix("EDIT_TARGETS:")))
-        elif line != UNCHANGED_MARKER:
+        elif line == UNCHANGED_MARKER:
+            committed = False
+        else:
             lines.append(line)
-    return EditExecution("\n".join(lines), paths)
+    return EditExecution("\n".join(lines), paths, committed)
 
 
 def native_project_path(filename: str) -> str:
@@ -107,7 +126,7 @@ def new_canvas_lua(width: int, height: int, layer_names: list[str] | None = None
     '''
 
 
-def validate_native_project(filename: str) -> None:
+def validate_native_project(filename: str | Path) -> None:
     with open(filename, "rb") as project:
         header = project.read(6)
     if len(header) != 6:
@@ -117,32 +136,58 @@ def validate_native_project(filename: str) -> None:
         raise ToolError("Aseprite saved an invalid native project")
 
 
+@contextmanager
+def _stage_native_project(destination: Path):
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".aseprite-edit-", dir=destination.parent) as staging:
+            yield Path(staging) / destination.name
+    except OSError as exc:
+        raise ToolError(f"Could not save project '{destination}': {exc}") from exc
+
+
+def _publish_native_project(staged: Path, destination: Path) -> None:
+    if not staged.is_file():
+        raise ToolError("Aseprite exited successfully but saved no project")
+    validate_native_project(staged)
+    os.replace(staged, destination)
+
+
 async def execute_edit_script(script: str, filename: str | None = None, *, output_filename: str | None = None) -> EditExecution:
     """Run Lua using save_project(sprite), then replace its exact native target.
 
     filename opens an existing source. output_filename selects a separate
     destination or supplies the destination when creating a new project.
     """
-    destination = native_project_path(output_filename or filename)
-    try:
-        Path(destination).parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".aseprite-edit-", dir=Path(destination).parent) as staging:
-            staged = str(Path(staging) / Path(destination).name)
-            safe_path = lua_escape(staged.replace("\\", "/"))
-            prelude = f'''_aseprite_edit_targets = {{}}
-            local function save_project(sprite)
-                sprite:saveAs("{safe_path}")
-                print("EDIT_TARGETS:" .. json.encode(_aseprite_edit_targets))
-            end
-            '''
-            output = await AsepriteCommand.execute_lua_script_checked(prelude + script, filename)
-            lines = output.splitlines()
-            if UNCHANGED_MARKER in lines:
-                return _edit_execution(output)
-            if not os.path.isfile(staged):
-                raise ToolError("Aseprite exited successfully but saved no project")
-            validate_native_project(staged)
-            os.replace(staged, destination)
-            return _edit_execution(output)
-    except OSError as exc:
-        raise ToolError(f"Could not save project '{destination}': {exc}") from exc
+    destination = Path(native_project_path(output_filename or filename))
+    with _stage_native_project(destination) as staged:
+        prelude = f'''_aseprite_edit_targets = {{}}
+        local function save_project(sprite)
+            sprite:saveAs("{lua_escape(staged.as_posix())}")
+            print("EDIT_TARGETS:" .. json.encode(_aseprite_edit_targets))
+        end
+        '''
+        output = await AsepriteCommand.execute_lua_script_checked(prelude + script, filename)
+        execution = _edit_execution(output)
+        if execution.committed:
+            _publish_native_project(staged, destination)
+        return execution
+
+
+async def execute_managed_script(script: str, filename: str) -> str:
+    """Run a user chunk on a working copy and publish the sprite opened for it."""
+    destination = Path(native_project_path(filename))
+    with _stage_native_project(destination) as staged:
+        working_copy = staged.parent / "input" / staged.name
+        working_copy.parent.mkdir()
+        shutil.copyfile(destination, working_copy)
+        wrapped = f'''
+        local target = app.activeSprite
+        if not target then error("Could not open the target sprite") end
+        local run = assert(load("{lua_escape(script)}", "@user-script", "t"))
+        run()
+        target:saveAs("{lua_escape(staged.as_posix())}")
+        '''
+        output = await AsepriteCommand.execute_lua_script(wrapped, str(working_copy))
+        _publish_native_project(staged, destination)
+        return output

@@ -12,7 +12,7 @@ from typing import Any
 
 from .commands import reject_traversal
 from .image_read import is_raster_image
-from .state import get_active_file, resolve_path
+from .state import get_active_file, preview_png_path, resolve_path
 
 LOCKLESS_TOOLS = frozenset({
     "search_tools",
@@ -179,6 +179,13 @@ def _merge_locks(entries: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
     return sorted(merged.items(), key=lambda item: item[0])
 
 
+def _preview_lock(raw_path: Any) -> tuple[str, bool]:
+    key = _canonical_key(raw_path, allow_active=False)
+    if key and key != _INVALID_KEY:
+        key = os.path.normcase(preview_png_path(key))
+    return key, True
+
+
 def plan_resource_locks(tool_name: str, args: Mapping[str, Any]) -> list[tuple[str, bool]]:
     """Return sorted (resource_key, is_write) pairs required for a tool call."""
     if not tool_name or tool_name in LOCKLESS_TOOLS:
@@ -195,8 +202,7 @@ def plan_resource_locks(tool_name: str, args: Mapping[str, Any]) -> list[tuple[s
                 locks.append((_canonical_key(item, allow_active=False), False))
         else:
             locks.append((_canonical_key(args.get("filename", "")), False))
-        if save_to := args.get("save_preview_to"):
-            locks.append((_canonical_key(save_to, allow_active=False), True))
+        locks.append(_preview_lock(args.get("save_preview_to")))
         return _merge_locks(locks)
 
     if tool_name == "copy_layers_between_sprites":
@@ -220,8 +226,7 @@ def plan_resource_locks(tool_name: str, args: Mapping[str, Any]) -> list[tuple[s
 
     if tool_name in READ_ONLY_TOOLS:
         locks.append((_canonical_key(args.get("filename", "")), False))
-        if save_to := args.get("save_preview_to"):
-            locks.append((_canonical_key(save_to, allow_active=False), True))
+        locks.append(_preview_lock(args.get("save_preview_to")))
         return _merge_locks(locks)
 
     if tool_name == "extract_palette":
@@ -237,6 +242,10 @@ def plan_resource_locks(tool_name: str, args: Mapping[str, Any]) -> list[tuple[s
     ))
     if tool_name == "import_image_as_layer" and (image_path := args.get("image_path")):
         locks.append((_canonical_key(image_path, allow_active=False), False))
+    if tool_name in ("draw_sprite_maps", "run_lua_script"):
+        review = args.get("review")
+        if isinstance(review, Mapping):
+            locks.append(_preview_lock(review.get("save_preview_to")))
     return _merge_locks(locks)
 
 

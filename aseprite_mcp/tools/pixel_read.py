@@ -9,7 +9,7 @@ from ..core.state import prepare_filename
 
 
 async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[PixelColor]:
-    """Read the RGBA color of a single pixel from one layer's cel.
+    """[Step 3: Inspect — requires Step 1 project] Read the RGBA color of a single pixel from one layer's cel.
 
     This is a single-cel read: it ignores layer visibility and everything
     drawn above or below. For "what the player sees", use
@@ -33,16 +33,16 @@ async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: Layer
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
 
     local cel = nil
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if target.isTilemap then print("ERROR:Layer '{safe_layer}' is a tilemap layer: its cel stores tile indexes, not pixels, so a per-pixel read would return an index in the red channel instead of a colour. Existing layers: [" .. layer_names(spr) .. "]. Tip: use get_tile_at for the tile index at a grid cell, or get_composite_pixel / get_composite_rect for the rendered colour.") return end
     cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel on layer '{safe_layer}' at frame {frame_index} (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first, or draw on this layer/frame.") return end
+    if not cel then print("ERROR:No cel on layer '{safe_layer}' at frame {frame_index} (sprite has " .. #spr.frames .. " frame(s), 1-based); draw on this layer/frame with draw_sprite_maps / draw_pixels_at (step 2).") return end
 
     local img = cel.image
     -- Coordinates are sprite-global; offset into cel-local space.
@@ -73,7 +73,7 @@ async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: Layer
 
 
 async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveInt, height: PositiveInt, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[list[PixelColor]]:
-    """Read all pixel colors in a rectangular region from one layer's cel.
+    """[Step 3: Inspect — requires Step 1 project] Read all pixel colors in a rectangular region from one layer's cel.
 
     Single-cel read: layer visibility is ignored and nothing above or below
     is composited in. For "what the player sees", use get_composite_rect.
@@ -106,16 +106,16 @@ async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveIn
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
 
     local cel = nil
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if target.isTilemap then print("ERROR:Layer '{safe_layer}' is a tilemap layer: its cel stores tile indexes, not pixels, so a per-pixel read would return an index in the red channel instead of a colour. Existing layers: [" .. layer_names(spr) .. "]. Tip: use get_tile_at for the tile index at a grid cell, or get_composite_pixel / get_composite_rect for the rendered colour.") return end
     cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel on layer '{safe_layer}' at frame {frame_index} (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first, or draw on this layer/frame.") return end
+    if not cel then print("ERROR:No cel on layer '{safe_layer}' at frame {frame_index} (sprite has " .. #spr.frames .. " frame(s), 1-based); draw on this layer/frame with draw_sprite_maps / draw_pixels_at (step 2).") return end
 
     local img = cel.image
     local ox = cel.position.x
@@ -161,7 +161,7 @@ async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveIn
 
 
 async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index: FrameIndex = 1) -> ToolOutput[PixelColor]:
-    """Read the RGBA colour VISIBLE at a pixel (flattened composite of all layers).
+    """[Step 3: Inspect — requires Step 1 project] Read the RGBA colour VISIBLE at a pixel (flattened composite of all layers).
 
     Unlike get_pixel_color (which reads a single cel), this composites every
     visible layer — "what the player actually sees" — by flattening a throwaway
@@ -180,7 +180,7 @@ async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
     local img = compose_frame(spr, idx, nil)
     local r, g, b, a = 0, 0, 0, 0
     if {x} >= 0 and {y} >= 0 and {x} < img.width and {y} < img.height then
@@ -204,7 +204,7 @@ async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index
 
 
 async def get_composite_rect(filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt, frame_index: FrameIndex = 1) -> ToolOutput[list[PixelColor]]:
-    """Read VISIBLE RGBA over a rectangle (flattened composite of all layers).
+    """[Step 3: Inspect — requires Step 1 project] Read VISIBLE RGBA over a rectangle (flattened composite of all layers).
 
     The rectangular counterpart of get_composite_pixel — reads the composited
     pixels every visible layer produces, not a single cel.
@@ -230,7 +230,7 @@ async def get_composite_rect(filename: str = "", *, x: int, y: int, width: Posit
     local spr = app.activeSprite
     if not spr then print("ERROR:No active sprite") return end
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
     local img = compose_frame(spr, idx, nil)
     local iw, ih = img.width, img.height
     for py = {y}, {y_end} do

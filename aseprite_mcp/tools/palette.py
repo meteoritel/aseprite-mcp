@@ -54,7 +54,7 @@ def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
     return rgba[:3] if rgba else None
 
 async def get_palette(filename: str = "") -> ToolOutput[list[str]]:
-    """Read the sprite's stored palette in slot order as hex colors.
+    """[Step 3: Inspect — requires Step 1 project] Read the sprite's stored palette in slot order as hex colors.
 
     For the colors actually used in a visible frame, call get_color_stats.
 
@@ -91,7 +91,7 @@ async def get_palette(filename: str = "") -> ToolOutput[list[str]]:
                       data=json.loads(output))
 
 async def set_palette(filename: str = "", *, colors: List[str]) -> ToolOutput[EditReceipt]:
-    """Set the active sprite palette using a list of hex colors.
+    """[Step 2: Edit — requires Step 1 project] Set the active sprite palette using a list of hex colors.
 
     Tip: when creating a new canvas or submitting sprite maps, pass
     `create_canvas(palette=[...])` or `draw_sprite_maps(..., sync_palette=True)`
@@ -119,7 +119,7 @@ async def set_palette(filename: str = "", *, colors: List[str]) -> ToolOutput[Ed
     return edit_output(f"Palette set with {len(colors)} colors in {filename}", filename, execution, None)
 
 async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, mappings: list[ColorMapping], create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Remap colors in a layer across a frame range using explicit mappings.
+    """[Step 2: Edit — requires Step 1 project] Remap colors in a layer across a frame range using explicit mappings.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults
@@ -159,13 +159,13 @@ async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef,
     local start_idx = {start_frame}
     local end_idx = {end_frame}
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return
     end
 
     {FIND_LAYER}
     {LAYER_NAMES}
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
 
     local source_frame = {source_idx}
     if source_frame == nil then
@@ -226,7 +226,7 @@ async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef,
 
 
 async def list_palette_presets() -> ToolOutput[dict[str, list[str]]]:
-    """List the built-in retro palette presets with their colors.
+    """[Utility] List the built-in retro palette presets with their colors.
 
     Returns:
         JSON object mapping preset name to its list of hex colors.
@@ -235,7 +235,7 @@ async def list_palette_presets() -> ToolOutput[dict[str, list[str]]]:
 
 
 async def apply_palette_preset(filename: str = "", *, preset: str) -> ToolOutput[EditReceipt]:
-    """Set the sprite palette to a built-in retro preset.
+    """[Step 2: Edit — requires Step 1 project] Set the sprite palette to a built-in retro preset.
 
     This only sets the palette; existing pixels keep their colors.
     Use quantize_to_palette afterwards to snap pixels to the new palette.
@@ -261,7 +261,7 @@ async def generate_color_ramp(
     hue_shift_degrees: float = 20,
     lightness_range: float = 0.5,
 ) -> ToolOutput[list[str]]:
-    """Generate a shading ramp (dark to light) from a base color.
+    """[Utility] Generate a shading ramp (dark to light) from a base color.
 
     Produces the standard pixel-art shading technique of hue-shifting:
     shadows lean cooler (hue shifted one way), highlights lean warmer.
@@ -309,7 +309,7 @@ async def quantize_to_palette(
     start_frame: FrameIndex = 1,
     end_frame: NonnegativeInt = 0,
 ) -> ToolOutput[EditReceipt]:
-    """Snap every pixel to the nearest color in the sprite's palette.
+    """[Step 2: Edit — requires Step 1 project] Snap every pixel to the nearest color in the sprite's palette.
 
     Walks the chosen cels and replaces each opaque pixel with the
     closest palette color (RGB distance). Run after apply_palette_preset
@@ -338,13 +338,13 @@ async def quantize_to_palette(
     local end_idx = {end_frame}
     if end_idx < 1 then end_idx = #spr.frames end
     if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds") return
+        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return
     end
 
     local layers = {{}}
     if "{safe_layer}" ~= "" then
         local target = find_layer(spr, {lua_layer_ref(layer_name)})
-        if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+        if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
         table.insert(layers, target)
     else
         for _, layer in ipairs(spr.layers) do
@@ -416,7 +416,7 @@ async def quantize_to_palette(
 
 
 async def set_color_mode(filename: str = "", *, mode: str) -> ToolOutput[EditReceipt]:
-    """Convert the sprite's color mode.
+    """[Step 2: Edit — requires Step 1 project] Convert the sprite's color mode.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the

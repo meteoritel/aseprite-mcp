@@ -4,10 +4,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from typing import Annotated, Literal
 from PIL import Image, ImageDraw
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field, StrictInt
 
 from .colors import parse_hex_color
+
+DEFAULT_PREVIEW_SCALE = 8
+AUTO_PREVIEW_MAX_EDGE = 1152
+AUTO_PREVIEW_MAX_PIXELS = 1_048_576
+_PREVIEW_PADDING = 8
+_PREVIEW_HEADER = 13
+
+type PreviewScale = Annotated[StrictInt, Field(ge=1, le=DEFAULT_PREVIEW_SCALE)] | Literal["auto"]
+type ThumbnailSize = Annotated[StrictInt, Field(ge=1)] | Literal["native"]
 
 BACKGROUND_PRESETS: dict[str, tuple[int, int, int, int]] = {
     "mc_hud": (0x30, 0x30, 0x34, 255),
@@ -164,6 +175,10 @@ def _is_dark_background(bg: ParsedBackground) -> bool:
     return (0.299 * r + 0.587 * g + 0.114 * b) < 110
 
 
+def _ruler_margins(height: int, y: int) -> tuple[int, int]:
+    return max(12, max(len(str(y)), len(str(y + height - 1))) * 4 + 4), 10
+
+
 def _apply_grid_and_ruler(canvas: Image.Image, size: tuple[int, int], scale: int, bg: ParsedBackground, origin: tuple[int, int]) -> Image.Image:
     art_w, art_h = size
     scaled_w, scaled_h = canvas.size
@@ -185,9 +200,7 @@ def _apply_grid_and_ruler(canvas: Image.Image, size: tuple[int, int], scale: int
 
     gridded = Image.alpha_composite(canvas, overlay)
 
-    max_y_label = max(len(str(origin[1])), len(str(origin[1] + art_h - 1)))
-    left_margin = max(12, max_y_label * 4 + 4)
-    top_margin = 10
+    left_margin, top_margin = _ruler_margins(art_h, origin[1])
     framed = Image.new("RGBA", (left_margin + scaled_w + 1, top_margin + scaled_h + 1), _CHROME_HEADER)
     framed.paste(gridded, (left_margin, top_margin))
     fdraw = ImageDraw.Draw(framed)
@@ -233,56 +246,103 @@ def render_sprite_panel(
     scaled_size = (size[0] * scale, size[1] * scale)
     scaled = sprite.resize(scaled_size, Image.Resampling.NEAREST)
 
-    if bg.kind == "transparent" and not show_grid:
-        return scaled
-
-    if bg.kind == "checker":
-        canvas = Image.alpha_composite(_checker_image(scaled_size[0], scaled_size[1], max(4, scale // 2)), scaled)
-    elif bg.kind == "solid" and bg.rgba is not None:
-        canvas = Image.alpha_composite(Image.new("RGBA", scaled_size, bg.rgba), scaled)
-    else:
-        canvas = scaled
-
+    canvas = _composite_background(scaled, bg, scale)
     if show_grid:
         return _apply_grid_and_ruler(canvas, size, scale, bg, origin)
     return canvas
 
 
-def render_review_image(
-    rgba: bytes | None,
+def _composite_background(sprite: Image.Image, bg: ParsedBackground, scale: int = 1) -> Image.Image:
+    if bg.kind == "checker":
+        return Image.alpha_composite(_checker_image(*sprite.size, max(4, scale // 2)), sprite)
+    if bg.kind == "solid":
+        return Image.alpha_composite(Image.new("RGBA", sprite.size, bg.rgba), sprite)
+    return sprite
+
+
+@dataclass(frozen=True, slots=True)
+class FramePreviewLayout:
+    source_size: tuple[int, int]
+    origin: tuple[int, int]
+    backgrounds: tuple[ParsedBackground, ...]
+    show_grid: bool
+    scale: int
+    rows: tuple[tuple[int, int], ...]
+
+    @property
+    def size(self) -> tuple[int, int]:
+        if len(self.backgrounds) == 1 and len(self.rows) == 1:
+            return self.rows[0]
+        columns = len(self.backgrounds)
+        width = max(width for width, _ in self.rows)
+        height = sum(_PREVIEW_HEADER + height + _PREVIEW_PADDING for _, height in self.rows)
+        return _PREVIEW_PADDING + columns * (width + _PREVIEW_PADDING), _PREVIEW_PADDING + height
+
+    def render(self, rgba: bytes | None) -> Image.Image:
+        sprite = Image.new("RGBA", self.source_size) if rgba is None else Image.frombytes("RGBA", self.source_size, rgba)
+        width, height = self.source_size
+        scaled = sprite.resize((width * self.scale, height * self.scale), Image.Resampling.NEAREST)
+        if len(self.backgrounds) == 1 and len(self.rows) == 1:
+            return self._main_panel(scaled, self.backgrounds[0])
+
+        strip = Image.new("RGBA", self.size, _CHROME_BG)
+        draw = ImageDraw.Draw(strip)
+        column_width = max(width for width, _ in self.rows)
+        top = _PREVIEW_PADDING
+        for index, (width, height) in enumerate(self.rows):
+            thumb = sprite.resize((width, height), Image.Resampling.NEAREST) if index else None
+            for column, bg in enumerate(self.backgrounds):
+                left = _PREVIEW_PADDING + column * (column_width + _PREVIEW_PADDING)
+                panel = self._main_panel(scaled, bg) if thumb is None else _composite_background(thumb, bg)
+                label = bg.label if index == 0 else f"{width}x{height}"
+                draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER - 1), fill=_CHROME_HEADER)
+                _draw_bitmap_text(strip, left + 3, top + 4, label, _CHROME_TEXT, max_width=column_width - 6)
+                if index == 0:
+                    draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER + height - 1), outline=_CHROME_BORDER)
+                strip.paste(panel, (left + (column_width - width) // 2, top + _PREVIEW_HEADER))
+            top += _PREVIEW_HEADER + height + _PREVIEW_PADDING
+        return strip
+
+    def _main_panel(self, scaled: Image.Image, background: ParsedBackground) -> Image.Image:
+        canvas = _composite_background(scaled, background, self.scale)
+        if self.show_grid:
+            return _apply_grid_and_ruler(canvas, self.source_size, self.scale, background, self.origin)
+        return canvas
+
+
+def plan_frame_preview(
     size: tuple[int, int],
     *,
-    scale: int = 8,
-    backgrounds: list[ParsedBackground] | None = None,
-    show_grid: bool = False,
-    origin: tuple[int, int] = (0, 0),
-) -> Image.Image:
-    """Render a single preview or a labeled horizontal multi-background comparison strip."""
-    resolved = backgrounds or [ParsedBackground(label="transparent", kind="transparent")]
-    if len(resolved) == 1:
-        return render_sprite_panel(rgba, size, scale=scale, background=resolved[0], show_grid=show_grid, origin=origin)
-
-    panels = [
-        (bg.label, render_sprite_panel(rgba, size, scale=scale, background=bg, show_grid=show_grid, origin=origin))
-        for bg in resolved
-    ]
-    pad = 8
-    header_h = 13
-    panel_w = max(panel.width for _, panel in panels)
-    panel_h = max(panel.height for _, panel in panels)
-    total_w = pad + len(panels) * (panel_w + pad)
-    total_h = pad + header_h + panel_h + pad
-
-    strip = Image.new("RGBA", (total_w, total_h), _CHROME_BG)
-    draw = ImageDraw.Draw(strip)
-    for index, (label, panel) in enumerate(panels):
-        x0 = pad + index * (panel_w + pad)
-        y0 = pad
-        draw.rectangle((x0, y0, x0 + panel_w - 1, y0 + header_h - 1), fill=_CHROME_HEADER)
-        _draw_bitmap_text(strip, x0 + 3, y0 + 4, label, _CHROME_TEXT, max_width=panel_w - 6)
-        strip.paste(panel, (x0 + (panel_w - panel.width) // 2, y0 + header_h))
-        draw.rectangle((x0, y0, x0 + panel_w - 1, y0 + header_h + panel_h - 1), outline=_CHROME_BORDER)
-    return strip
+    scale: PreviewScale,
+    backgrounds: list[ParsedBackground],
+    show_grid: bool,
+    origin: tuple[int, int],
+    thumbnails: list[ThumbnailSize] | None,
+    image_count: int,
+) -> FramePreviewLayout:
+    """Fit the complete preview request before allocating any rendered images."""
+    width, height = size
+    longest = max(size)
+    sizes: dict[tuple[int, int], None] = {}
+    for item in thumbnails or ():
+        edge = longest if item == "native" else min(item, longest)
+        fitted_width = max(1, (width * edge + longest // 2) // longest)
+        fitted_height = max(1, (height * edge + longest // 2) // longest)
+        sizes[(fitted_width, fitted_height)] = None
+    ruler_w, ruler_h = _ruler_margins(height, origin[1]) if show_grid else (0, 0)
+    scales = range(DEFAULT_PREVIEW_SCALE, 0, -1) if scale == "auto" else (scale,)
+    for candidate in scales:
+        main = (width * candidate, height * candidate)
+        if show_grid:
+            main = (main[0] + ruler_w + 1, main[1] + ruler_h + 1)
+        layout = FramePreviewLayout(size, origin, tuple(backgrounds), show_grid, candidate, (main, *sizes))
+        output_w, output_h = layout.size
+        if scale != "auto" or (
+            max(output_w, output_h) <= AUTO_PREVIEW_MAX_EDGE
+            and output_w * output_h * image_count <= AUTO_PREVIEW_MAX_PIXELS
+        ):
+            return layout
+    raise ToolError("Auto preview exceeds the image budget at 1x. Choose a smaller region, fewer backgrounds or layers, or fewer thumbnails.")
 
 
 def render_contact_sheet(

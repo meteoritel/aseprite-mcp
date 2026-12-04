@@ -29,7 +29,7 @@ def _pid_is_running(pid: int) -> bool:
         return False
 
 async def start_preview_server(directory: str = "", port: int = 8000) -> ToolOutput[PreviewStatus]:
-    """Start a simple HTTP server to preview exported sprites.
+    """[Utility] Start a simple HTTP server to preview exported sprites.
 
     Args:
         directory: Directory to serve (optional; defaults to the workspace directory)
@@ -63,7 +63,7 @@ async def start_preview_server(directory: str = "", port: int = 8000) -> ToolOut
     return ToolOutput(summary="Preview process started", data=PreviewStatus(port=port, running=True, url=f"http://localhost:{port}/"))
 
 async def stop_preview_server(port: int = 8000) -> ToolOutput[PreviewStatus]:
-    """Stop the preview HTTP server for a given port.
+    """[Utility] Stop the preview HTTP server for a given port.
 
     Args:
         port: Port to stop (default 8000)

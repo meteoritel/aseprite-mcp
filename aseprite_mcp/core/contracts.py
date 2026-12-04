@@ -1,19 +1,40 @@
 """Shared input contracts and the successful MCP result envelope."""
 
+from base64 import b64encode
+from collections.abc import Mapping
 import inspect
 import re
-from typing import Annotated, Generic, TypedDict, TypeVar
+from typing import Annotated, Any, Generic, TypedDict, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
+from mcp.types import CallToolResult, ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, with_config
 
 T = TypeVar("T")
 
 
+class NextStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    step: int
+    when: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
 class ToolOutput(BaseModel, Generic[T]):
     summary: str
     data: T
+    next: list[NextStep] = Field(default_factory=list)
+
+
+def image_tool_result(output: ToolOutput, pngs: list[bytes]) -> CallToolResult:
+    images = [ImageContent(type="image", mime_type="image/png", data=b64encode(png).decode("ascii")) for png in pngs]
+    return CallToolResult(
+        content=[TextContent(type="text", text=output.model_dump_json()), *images],
+        structured_content=output.model_dump(mode="json"),
+    )
 
 
 class ContractModel(BaseModel):
@@ -87,12 +108,40 @@ class SpriteLayerRule(ContractModel):
     mapping: dict[Character, Character] = Field(description="Source grid character to palette character painted on this layer.")
 
 
+def _simplify_input_schema(node: Any) -> Any:
+    """Collapse simple nullable `anyOf` branches into JSON Schema 2020-12 `type: [T, "null"]`."""
+    if isinstance(node, list):
+        return [_simplify_input_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _simplify_input_schema(value) for key, value in node.items()}
+    any_of = out.get("anyOf")
+    if isinstance(any_of, list) and len(any_of) == 2:
+        non_null = [branch for branch in any_of if branch != {"type": "null"}]
+        if len(non_null) == 1:
+            branch = non_null[0]
+            if (
+                isinstance(branch, dict)
+                and "$ref" not in branch
+                and "anyOf" not in branch
+                and isinstance(branch.get("type"), str)
+            ):
+                del out["anyOf"]
+                for key, value in branch.items():
+                    if key == "type":
+                        out["type"] = [value, "null"]
+                    elif key not in out:
+                        out[key] = value
+    return out
+
+
 class ContractTool(Tool):
     """Keep SDK execution while rejecting fields the published schema does not accept."""
 
     @classmethod
     def from_function(cls, fn, **kwargs):
         tool = super().from_function(fn, **kwargs)
+        tool.parameters = _simplify_input_schema(tool.parameters)
         tool.parameters["additionalProperties"] = False
         _, _, arguments = (inspect.getdoc(fn) or "").partition("\nArgs:")
         arguments = re.split(r"\n(?=\S)", arguments)[0]
@@ -117,4 +166,11 @@ class ContractTool(Tool):
         if unknown:
             fields = ", ".join(self.parameters.get("properties", {}))
             raise ToolError(f"Error executing tool {self.name}: Unknown argument(s): {', '.join(unknown)}. Accepted fields: {fields}")
-        return await super().run(arguments, context, convert_result=convert_result)
+        result = await super().run(arguments, context, convert_result=False)
+        if isinstance(result, ToolOutput) and not result.next:
+            from .workflow import build_next_steps
+
+            result.next = build_next_steps(self.name, arguments=arguments, data=result.data)
+        if convert_result and not isinstance(result, CallToolResult):
+            return self.fn_metadata.convert_result(result)
+        return result

@@ -10,7 +10,7 @@ from ..core.state import prepare_filename
 
 
 async def create_tilemap_layer(filename: str = "", *, layer_name: str, tile_width: PositiveInt, tile_height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Create a tilemap layer with its own tileset.
+    """[Step 2: Edit — requires Step 1 project] Create a tilemap layer with its own tileset.
 
     Sets the sprite grid to the tile size and adds a tilemap layer.
     Tile index 0 is always the empty tile; add real tiles with
@@ -62,7 +62,7 @@ async def create_tilemap_layer(filename: str = "", *, layer_name: str, tile_widt
 
 
 async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: PositiveInt, pixels: list[Pixel]) -> ToolOutput[EditReceipt]:
-    """Draw pixels onto a tile in a tilemap layer's tileset.
+    """[Step 2: Draw — requires Step 1 project] Draw pixels onto a tile in a tilemap layer's tileset.
 
     Coordinates are tile-local (0,0 = tile top-left). When tile_index
     equals the current tile count, a new tile is appended automatically.
@@ -105,7 +105,7 @@ async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: 
     if not spr then print("ERROR:No active sprite") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call create_tilemap_layer / add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local ts = target.tileset
@@ -141,7 +141,7 @@ async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: 
 
 
 async def set_tiles(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, tiles: list[TilePlacement]) -> ToolOutput[EditReceipt]:
-    """Place tiles on a tilemap layer by grid position.
+    """[Step 2: Edit — requires Step 1 project] Place tiles on a tilemap layer by grid position.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -170,10 +170,10 @@ async def set_tiles(filename: str='', *, layer_name: LayerRef, frame_index: Fram
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call create_tilemap_layer / add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local ts = target.tileset
@@ -236,7 +236,7 @@ async def set_tiles(filename: str='', *, layer_name: LayerRef, frame_index: Fram
 
 
 async def get_tile_at(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, col: int, row: int) -> ToolOutput[TileAt]:
-    """Read which tile is placed at a grid position.
+    """[Step 3: Inspect — requires Step 1 project] Read which tile is placed at a grid position.
 
     Args:
         filename: Aseprite file to read (optional; defaults to the
@@ -259,10 +259,10 @@ async def get_tile_at(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index out of range") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call create_tilemap_layer / add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local grid = spr.gridBounds
@@ -287,7 +287,7 @@ async def get_tile_at(filename: str='', *, layer_name: LayerRef, frame_index: Fr
 
 
 async def get_tilemap_info(filename: str = "", *, layer_name: LayerRef) -> ToolOutput[TilemapInfo]:
-    """Get tilemap layer info: tile size, tile count, and map dimensions.
+    """[Step 3: Inspect — requires Step 1 project] Get tilemap layer info: tile size, tile count, and map dimensions.
 
     Args:
         filename: Aseprite file to read (optional; defaults to the
@@ -308,7 +308,7 @@ async def get_tilemap_info(filename: str = "", *, layer_name: LayerRef) -> ToolO
     if not spr then print("ERROR:No active sprite") return end
 
     local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_layer first or check get_sprite_info.") return end
+    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call create_tilemap_layer / add_layer (step 2) first or check get_sprite_info (step 3).") return end
     if not target.isTilemap then print("ERROR:Layer is not a tilemap layer") return end
 
     local ts = target.tileset

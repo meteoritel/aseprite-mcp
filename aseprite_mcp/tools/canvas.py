@@ -8,8 +8,9 @@ from ..core.commands import lua_escape
 from ..core.contracts import FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_script, new_canvas_lua, new_project_path, parse_palette_colors, set_palette_lua
 from ..core.lua import FIND_LAYER, LAYER_NAMES, lua_layer_ref
-from ..core.results import EditReceipt
+from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import prepare_filename, set_active_file
+from ..core.workflow import build_next_steps
 
 async def create_canvas(
     width: PositiveInt,
@@ -19,13 +20,14 @@ async def create_canvas(
     overwrite: bool = False,
     initial_layers: Annotated[list[str], Field(min_length=1)] | None = None,
     palette: Annotated[list[HexColor], Field(min_length=1)] | None = None,
-) -> ToolOutput[EditReceipt]:
-    """Create a new Aseprite canvas with specified dimensions.
+) -> ToolOutput[CreateCanvasReceipt]:
+    """[Step 1: Init] Create and anchor a new .aseprite/.ase project (call BEFORE Step 2/3/4 tools).
 
+    Minimal call: {"width": 16, "height": 16, "filename": "D:/art/sprite.aseprite", "initial_layers": ["base", "detail"]}.
     Pass `initial_layers` and `palette` to build a multi-layer project with its
-    stored palette in one Aseprite invocation (skipping separate add_layer and
-    set_palette calls). To split a single composite ASCII grid into editable
+    stored palette in one invocation. To split a composite ASCII grid into editable
     layers in one step, use `call_tool("create_layered_sprite", ...)`.
+    Next: Step 2 (`draw_sprite_maps` / `draw_sprite_map`).
 
     Args:
         width: Width of the canvas in pixels
@@ -46,20 +48,29 @@ async def create_canvas(
         if not palette:
             raise ToolError("palette must contain at least one color")
         palette_lua = set_palette_lua(parse_palette_colors(palette))
-    script = new_canvas_lua(width, height, initial_layers) + palette_lua + "\nsave_project(spr)\n"
+    script = FIND_LAYER + new_canvas_lua(width, height, initial_layers) + palette_lua + """
+    for _, layer in ipairs(spr.layers) do remember_target(layer) end
+    save_project(spr)
+    """
+    if palette is not None:
+        script += "\nprint(#spr.palettes[1])\n"
 
     execution = await execute_edit_script(script, output_filename=filename)
 
     set_active_file(filename)
-    return edit_output(
-        f"Canvas created: {filename} (anchored as active file for single-file calls; pass explicit filename for parallel multi-file workflows).",
-        filename,
-        execution,
-        None,
+    receipt = CreateCanvasReceipt(
+        filename=filename,
+        layer_paths=execution.layer_paths,
+        palette_size=int(execution.stdout) if palette is not None else None,
+    )
+    return ToolOutput(
+        summary=f"Canvas created: {filename} (anchored as active file for single-file calls; pass explicit filename for parallel multi-file workflows).",
+        data=receipt,
+        next=build_next_steps("create_canvas", data=receipt),
     )
 
 async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = "") -> ToolOutput[EditReceipt]:
-    """Add a new layer to the Aseprite file.
+    """[Step 2: Edit — requires Step 1 project] Add a new layer to the Aseprite file.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -80,7 +91,7 @@ async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = ""
     local parent = nil
     if "{safe_group}" ~= "" then
         parent = find_layer(spr, {lua_layer_ref(group)})
-        if not parent then print("ERROR:Group '{safe_group}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_group first, or check get_sprite_info for the exact group names.") return end
+        if not parent then print("ERROR:Group '" .. "{safe_group}" .. "' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_group (step 2) first, or inspect groups with get_sprite_info (step 3).") return end
         if not parent.isGroup then print("ERROR:Target is not a group") return end
     end
 
@@ -99,10 +110,10 @@ async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = ""
     execution = await execute_edit_script(script, filename)
 
     location = f" inside group '{group}'" if group else ""
-    return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None)
+    return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None, tool_name="add_layer")
 
 async def add_group(filename: str = "", *, group_name: str, parent_group: LayerRef = "") -> ToolOutput[EditReceipt]:
-    """Add a new, empty group layer.
+    """[Step 2: Edit — requires Step 1 project] Add a new, empty group layer.
 
     Combine with add_layer(group=...) / duplicate_layer(group=...) to build a
     grouped layer structure.
@@ -126,7 +137,7 @@ async def add_group(filename: str = "", *, group_name: str, parent_group: LayerR
     local parent = nil
     if "{safe_parent}" ~= "" then
         parent = find_layer(spr, {lua_layer_ref(parent_group)})
-        if not parent then print("ERROR:Group '{safe_parent}' not found. Existing layers: [" .. layer_names(spr) .. "]. Tip: call add_group first, or check get_sprite_info for the exact group names.") return end
+        if not parent then print("ERROR:Group '" .. "{safe_parent}" .. "' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_group (step 2) first, or inspect groups with get_sprite_info (step 3).") return end
         if not parent.isGroup then print("ERROR:Target is not a group") return end
     end
 
@@ -145,10 +156,10 @@ async def add_group(filename: str = "", *, group_name: str, parent_group: LayerR
     execution = await execute_edit_script(script, filename)
 
     location = f" inside '{parent_group}'" if parent_group else ""
-    return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None)
+    return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None, tool_name="add_group")
 
 async def add_frame(filename: str = "") -> ToolOutput[EditReceipt]:
-    """Add a new frame to the Aseprite file.
+    """[Step 2: Edit — requires Step 1 project] Add a new frame to the Aseprite file.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -169,11 +180,11 @@ async def add_frame(filename: str = "") -> ToolOutput[EditReceipt]:
 
     execution = await execute_edit_script(script, filename)
 
-    return edit_output(f"New frame added successfully to {filename}", filename, execution, None)
+    return edit_output(f"New frame added successfully to {filename}", filename, execution, None, tool_name="add_frame")
 
 
 async def set_frame_duration(filename: str = "", *, frame_index: FrameIndex, duration_ms: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Set the duration of a frame in milliseconds.
+    """[Step 2: Edit — requires Step 1 project] Set the duration of a frame in milliseconds.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -190,7 +201,7 @@ async def set_frame_duration(filename: str = "", *, frame_index: FrameIndex, dur
 
     local idx = {frame_index}
     if idx < 1 or idx > #spr.frames then
-        print("ERROR:Frame index out of range") return
+        print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return
     end
 
     app.transaction(function()

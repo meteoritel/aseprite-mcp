@@ -1,16 +1,20 @@
+from typing import Annotated
+
+from pydantic import Field
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.colors import parse_hex_color
 from ..core.commands import lua_escape, parse_pixel_xy
 from ..core.contracts import FrameIndex, LayerRef, Pixel, Point, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_script
+from ..core.geometry import GeometryOperation, PathOperation, PolygonOperation, geometry_edit_lua
 from ..core.lua import EDIT_TARGET, NORMALIZE_CEL, PSET, lua_layer_ref
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 
 
 async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, pixels: list[Pixel], create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw pixels on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Draw pixels on a specific layer/frame.
 
     Args:
         filename: Name of the Aseprite file to modify (optional; defaults to the session's active file)
@@ -28,7 +32,7 @@ async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index:
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     {EDIT_TARGET}
     {NORMALIZE_CEL}
@@ -68,7 +72,7 @@ async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index:
     return edit_output(f"Pixels drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x1: int, y1: int, x2: int, y2: int, color: str='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a line on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Draw a line on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -124,7 +128,7 @@ async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     {EDIT_TARGET}
     {NORMALIZE_CEL}
@@ -150,7 +154,7 @@ async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     return edit_output(f"Line drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a rectangle on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Draw a rectangle on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -182,7 +186,7 @@ async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_ind
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     {EDIT_TARGET}
     {NORMALIZE_CEL}
@@ -210,7 +214,7 @@ async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_ind
     return edit_output(f"Rectangle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius: int, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a circle on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Draw a circle on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -237,7 +241,7 @@ async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index:
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     {EDIT_TARGET}
     {NORMALIZE_CEL}
@@ -268,7 +272,7 @@ async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index:
     return edit_output(f"Circle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, color: str='#000000', create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Fill an area on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Fill an area on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -293,7 +297,7 @@ async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     {EDIT_TARGET}
     {NORMALIZE_CEL}
@@ -320,7 +324,7 @@ async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     return edit_output(f"Area filled on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a polygon on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Draw a polygon on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -334,105 +338,16 @@ async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: F
     filename = prepare_filename(filename)
     if len(points) < 3:
         raise ToolError("Polygon requires at least 3 points")
-
-    rgb = parse_hex_color(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
-    r, g, b, a = rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-    fill_flag = "true" if fill else "false"
-    points_lua = ", ".join([f"{{x={p['x']}, y={p['y']}}}" for p in points])
-
-    script = f"""
-    {NORMALIZE_CEL}
-    {PSET}
-    {EDIT_TARGET}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    -- Points are sprite-global; normalize_cel anchors the cel at (0,0)
-    -- canvas-sized, so no cel-offset math is needed and pset() bounds-guards.
-    local function draw_line(img, x0, y0, x1, y1, color)
-        local dx = math.abs(x1 - x0)
-        local sx = x0 < x1 and 1 or -1
-        local dy = -math.abs(y1 - y0)
-        local sy = y0 < y1 and 1 or -1
-        local err = dx + dy
-        while true do
-            pset(img, x0, y0, color)
-            if x0 == x1 and y0 == y1 then break end
-            local e2 = 2 * err
-            if e2 >= dy then err = err + dy; x0 = x0 + sx end
-            if e2 <= dx then err = err + dx; y0 = y0 + sy end
-        end
-    end
-
-    local function fill_polygon(img, pts, color)
-        local minY = pts[1].y
-        local maxY = pts[1].y
-        for i = 2, #pts do
-            if pts[i].y < minY then minY = pts[i].y end
-            if pts[i].y > maxY then maxY = pts[i].y end
-        end
-        for y = minY, maxY do
-            local nodes = {{}}
-            local j = #pts
-            for i = 1, #pts do
-                local xi, yi = pts[i].x, pts[i].y
-                local xj, yj = pts[j].x, pts[j].y
-                if (yi < y and yj >= y) or (yj < y and yi >= y) then
-                    local x = xi + (y - yi) * (xj - xi) / (yj - yi)
-                    table.insert(nodes, x)
-                end
-                j = i
-            end
-            table.sort(nodes)
-            for k = 1, #nodes, 2 do
-                if nodes[k + 1] ~= nil then
-                    local x_start = math.floor(nodes[k] + 0.5)
-                    local x_end = math.floor(nodes[k + 1] + 0.5)
-                    for x = x_start, x_end do
-                        pset(img, x, y, color)
-                    end
-                end
-            end
-        end
-    end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
-
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        if not cel then print("ERROR:No cel on the selected layer/frame") return end
-        local img = cel.image
-        local color = Color({r}, {g}, {b}, {a})
-        local pts = {{ {points_lua} }}
-        if {fill_flag} then
-            fill_polygon(img, pts, color)
-        end
-        for i = 1, #pts do
-            local n = i + 1
-            if n > #pts then n = 1 end
-            draw_line(img, pts[i].x, pts[i].y, pts[n].x, pts[n].y, color)
-        end
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    operation = PolygonOperation(
+        kind="polygon", layer_name=layer_name, points=points, color=color,
+        fill=fill, create_if_missing=create_if_missing,
+    )
+    execution = await execute_edit_script(geometry_edit_lua(frame_index, [operation]), filename)
     return edit_output(f"Polygon drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
+
 async def draw_path(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: str='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a path using a polyline on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Draw a path using a polyline on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -446,78 +361,32 @@ async def draw_path(*, filename: str='', layer_name: LayerRef, frame_index: Fram
     filename = prepare_filename(filename)
     if len(points) < 2:
         raise ToolError("Path requires at least 2 points")
-
-    rgb = parse_hex_color(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
-    r, g, b, a = rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-    points_lua = ", ".join([f"{{x={p['x']}, y={p['y']}}}" for p in points])
-
-    script = f"""
-    {NORMALIZE_CEL}
-    {PSET}
-    {EDIT_TARGET}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local function put_thick(img, x, y, color, size)
-        local rad = math.max(0, math.floor(size / 2))
-        for oy = -rad, rad do
-            for ox = -rad, rad do
-                pset(img, x + ox, y + oy, color)
-            end
-        end
-    end
-
-    local function draw_line(img, x0, y0, x1, y1, color, size)
-        local dx = math.abs(x1 - x0)
-        local sx = x0 < x1 and 1 or -1
-        local dy = -math.abs(y1 - y0)
-        local sy = y0 < y1 and 1 or -1
-        local err = dx + dy
-        while true do
-            if size > 1 then
-                put_thick(img, x0, y0, color, size)
-            else
-                pset(img, x0, y0, color)
-            end
-            if x0 == x1 and y0 == y1 then break end
-            local e2 = 2 * err
-            if e2 >= dy then err = err + dy; x0 = x0 + sx end
-            if e2 <= dx then err = err + dx; y0 = y0 + sy end
-        end
-    end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
-
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        if not cel then print("ERROR:No cel on the selected layer/frame") return end
-        local img = cel.image
-        local color = Color({r}, {g}, {b}, {a})
-        local pts = {{ {points_lua} }}
-        for i = 1, #pts - 1 do
-            draw_line(img, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, color, {thickness})
-        end
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    operation = PathOperation(
+        kind="path", layer_name=layer_name, points=points, color=color,
+        thickness=thickness, create_if_missing=create_if_missing,
+    )
+    execution = await execute_edit_script(geometry_edit_lua(frame_index, [operation]), filename)
     return edit_output(f"Path drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
+
+async def draw_geometry(
+    *, filename: str = "", frame_index: FrameIndex,
+    operations: Annotated[list[GeometryOperation], Field(min_length=1)],
+) -> ToolOutput[EditReceipt]:
+    """[Step 2: Draw — requires Step 1 project] Draw polygons and paths in order on one frame with one native commit.
+
+    Args:
+        filename: Native project (defaults to the active file).
+        frame_index: Frame shared by the operations, starting at 1.
+        operations: Ordered polygon and path operations. Set kind to polygon or path, then give a layer and canvas-global points. Later operations can draw over earlier ones.
+    """
+    filename = prepare_filename(filename)
+    execution = await execute_edit_script(geometry_edit_lua(frame_index, operations), filename)
+    return edit_output("Geometry operations applied in order", filename, execution, frame_index)
+
+
 async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: str, color_end: str, horizontal: bool=True, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Apply a linear gradient fill to a rectangle.
+    """[Step 2: Draw — requires Step 1 project] Apply a linear gradient fill to a rectangle.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -557,7 +426,7 @@ async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_i
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
 
@@ -566,7 +435,7 @@ async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_i
         app.activeFrame = spr.frames[idx]
         require_cel(spr, target, idx, {create_flag})
         local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        if not cel then print("ERROR:No cel on the selected layer/frame") return end
+        if not cel then print("ERROR:No cel on the selected layer/frame; draw on it (step 2) or set create_if_missing=true") return end
         local img = cel.image
         local w = {width}
         local h = {height}
@@ -596,7 +465,7 @@ async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_i
 
 
 async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius_x: PositiveInt, radius_y: PositiveInt, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw an ellipse on a specific layer/frame.
+    """[Step 2: Draw — requires Step 1 project] Draw an ellipse on a specific layer/frame.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -626,7 +495,7 @@ async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index
     if not spr then print("ERROR:No active sprite") return end
 
     local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based). Tip: call add_frame first.") return end
+    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
 
     {EDIT_TARGET}
     {NORMALIZE_CEL}

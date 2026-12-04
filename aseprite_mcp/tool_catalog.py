@@ -141,8 +141,12 @@ EXTENSION_TOOLS = {
         "audit_animation",
         "animation_sanitize",
     ),
+    "drawing": (
+        "draw_geometry",
+    ),
     "fx": (
         "outline_cel",
+        "drop_shadow",
         "adjust_hsl",
         "apply_dither_gradient",
         "apply_dither_pattern",
@@ -201,6 +205,8 @@ TOOL_SEARCH_TERMS = {
     "apply_dither_gradient": ("抖动", "渐变", "过渡", "bayer", "gradient"),
     "outline_native": ("描边", "轮廓", "外框", "加边", "outline", "border", "stroke", "silhouette"),
     "outline_cel": ("描边", "轮廓", "外框", "outline", "border", "stroke"),
+    "drop_shadow": ("投影", "落影", "阴影", "drop shadow", "cast shadow", "clipped shadow"),
+    "draw_geometry": ("批量绘图", "几何绘制", "多边形路径", "batch geometry", "batch drawing"),
     "adjust_hsl": ("色相", "色相偏移", "色相调整", "饱和度", "调色", "hue", "saturation", "hsl"),
     "adjust_hsl_native": ("色相", "饱和度", "调色", "明度", "hue", "saturation", "hsl"),
     "adjust_brightness_contrast": ("亮度", "对比度", "明暗", "提亮", "变暗", "brightness", "contrast", "darken", "lighten"),
@@ -301,7 +307,14 @@ TOOL_EXAMPLES = {
         {"frame_index": 1, "layer_names": [["wood_body"], ["outline"]], "preview_mode": "both"},
         {"frame_index": 1, "backgrounds": ["mc_hud", "mc_slot", "checker"],
          "show_grid": True, "grid_mode": "none", "save_preview_to": "D:/art/preview.png"},
+        {"frame_index": 1, "backgrounds": ["mc_dark", "mc_slot", "light", "checker"],
+         "grid_mode": "none", "preview_scale": "auto", "thumbnail_sizes": ["native", 32]},
     ],
+    "export_frame": [{"frame_index": 1, "output_filename": "D:/art/mod_icon_256.png", "scale": 4}],
+    "run_lua_script": [{
+        "script": "local s = app.activeSprite\nlocal layer = s.layers[1]\nlocal cel = layer:cel(1) or s:newCel(layer, 1, Image(1, 1, s.colorMode), Point(0, 0))\ncel.image:putPixel(0, 0, app.pixelColor.rgba(255, 255, 255, 255))",
+        "auto_save": True, "review": {"frame_index": 1, "preview_scale": "auto"},
+    }],
     "review_contact_sheet": [
         {
             "filenames": ["D:/art/potion.aseprite", "D:/art/splash_potion.aseprite", "D:/art/vanilla_potion.png"],
@@ -319,6 +332,14 @@ TOOL_EXAMPLES = {
     "generate_color_ramp": [{"base_color": "#6DC2CA", "steps": 5, "hue_shift_degrees": 20, "lightness_range": 0.5}],
     "outline_native": [{"layer_name": "body", "frame_index": 1, "color": "#1E1428", "place": "outside", "matrix": "circle"}],
     "outline_cel": [{"layer_name": "body", "frame_index": 1, "color": "#1E1428", "include_diagonals": False}],
+    "drop_shadow": [{"layer_name": "quill_pen", "frame_index": 1, "shadow_layer": "quill_shadow",
+                     "dx": 1, "dy": 3, "color": "#231A1480", "clip_to_layer": "frame_base"}],
+    "draw_geometry": [{"frame_index": 1, "operations": [
+        {"kind": "polygon", "layer_name": "quill", "fill": True, "color": "#65726A",
+         "points": [{"x": 39, "y": 36}, {"x": 58, "y": 17}, {"x": 59, "y": 22}, {"x": 49, "y": 33}]},
+        {"kind": "path", "layer_name": "quill", "color": "#D2AB64",
+         "points": [{"x": 38, "y": 39}, {"x": 45, "y": 33}, {"x": 55, "y": 22}]},
+    ]}],
     "adjust_hsl_native": [{"layer_name": "body", "frame_index": 1, "hue": 15, "saturation": 10, "lightness": 12}],
     "adjust_hsl": [{"layer_name": "body", "frame_index": 1, "hue_shift": -15, "saturation_shift": 10, "lightness_shift": 8}],
     "adjust_brightness_contrast": [{"layer_name": "body", "frame_index": 1, "brightness": 15, "contrast": 10}],

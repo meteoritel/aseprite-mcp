@@ -1,7 +1,7 @@
 <!-- 下面是项目agent提示词 -->
 ## 项目背景
 
-本项目是用于绘制 minecraft 纹理贴图的 aseprite mcp 工具。
+本项目是用于创建、编辑、审阅和导出像素画、Sprite 与游戏动画资产的 Aseprite MCP 工具（并附带 Minecraft Java Edition 贴图交付支持）。
 
 ## Agent skills
 
