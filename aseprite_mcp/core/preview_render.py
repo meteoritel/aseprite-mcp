@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field, StrictInt
 
-from .colors import parse_hex_color
+from .colors import encode_srgb_channel, parse_hex_color, relative_luminance
 
 DEFAULT_PREVIEW_SCALE = 8
 AUTO_PREVIEW_MAX_EDGE = 1152
@@ -19,6 +19,9 @@ _PREVIEW_HEADER = 13
 
 type PreviewScale = Annotated[StrictInt, Field(ge=1, le=DEFAULT_PREVIEW_SCALE)] | Literal["auto"]
 type ThumbnailSize = Annotated[StrictInt, Field(ge=1)] | Literal["native"]
+type DiagnosticView = Literal["silhouette", "grayscale"]
+type PreviewView = Literal["color", "silhouette", "grayscale", "tile"]
+_TILE_REPEATS = 3
 
 BACKGROUND_PRESETS: dict[str, tuple[int, int, int, int]] = {
     "mc_hud": (0x30, 0x30, 0x34, 255),
@@ -262,6 +265,7 @@ def _composite_background(sprite: Image.Image, bg: ParsedBackground, scale: int 
 
 @dataclass(frozen=True, slots=True)
 class FramePreviewLayout:
+    view: PreviewView
     source_size: tuple[int, int]
     origin: tuple[int, int]
     backgrounds: tuple[ParsedBackground, ...]
@@ -281,7 +285,21 @@ class FramePreviewLayout:
     def render(self, rgba: bytes | None) -> Image.Image:
         sprite = Image.new("RGBA", self.source_size) if rgba is None else Image.frombytes("RGBA", self.source_size, rgba)
         width, height = self.source_size
+        if self.view == "grayscale":
+            raw = sprite.tobytes()
+            values = bytes(
+                encode_srgb_channel(relative_luminance(raw[i], raw[i + 1], raw[i + 2]))
+                for i in range(0, len(raw), 4)
+            )
+            gray = Image.frombytes("L", self.source_size, values)
+            sprite = Image.merge("RGBA", (gray, gray, gray, sprite.getchannel("A")))
         scaled = sprite.resize((width * self.scale, height * self.scale), Image.Resampling.NEAREST)
+        if self.view == "tile":
+            tiled = Image.new("RGBA", self.size)
+            for y in range(_TILE_REPEATS):
+                for x in range(_TILE_REPEATS):
+                    tiled.paste(scaled, (x * scaled.width, y * scaled.height))
+            return _composite_background(tiled, self.backgrounds[0], self.scale)
         if len(self.backgrounds) == 1 and len(self.rows) == 1:
             return self._main_panel(scaled, self.backgrounds[0])
 
@@ -304,6 +322,11 @@ class FramePreviewLayout:
         return strip
 
     def _main_panel(self, scaled: Image.Image, background: ParsedBackground) -> Image.Image:
+        if self.view == "silhouette":
+            ink = (255, 255, 255) if _is_dark_background(background) else (0, 0, 0)
+            silhouette = Image.new("RGBA", scaled.size, (*ink, 255))
+            silhouette.putalpha(scaled.getchannel("A"))
+            scaled = silhouette
         canvas = _composite_background(scaled, background, self.scale)
         if self.show_grid:
             return _apply_grid_and_ruler(canvas, self.source_size, self.scale, background, self.origin)
@@ -319,7 +342,8 @@ def plan_frame_preview(
     origin: tuple[int, int],
     thumbnails: list[ThumbnailSize] | None,
     image_count: int,
-) -> FramePreviewLayout:
+    extra_views: tuple[PreviewView, ...],
+) -> dict[PreviewView, FramePreviewLayout]:
     """Fit the complete preview request before allocating any rendered images."""
     width, height = size
     longest = max(size)
@@ -331,18 +355,28 @@ def plan_frame_preview(
         sizes[(fitted_width, fitted_height)] = None
     ruler_w, ruler_h = _ruler_margins(height, origin[1]) if show_grid else (0, 0)
     scales = range(DEFAULT_PREVIEW_SCALE, 0, -1) if scale == "auto" else (scale,)
+    bg_columns = tuple(backgrounds)
     for candidate in scales:
-        main = (width * candidate, height * candidate)
+        art = (width * candidate, height * candidate)
+        main = art
         if show_grid:
             main = (main[0] + ruler_w + 1, main[1] + ruler_h + 1)
-        layout = FramePreviewLayout(size, origin, tuple(backgrounds), show_grid, candidate, (main, *sizes))
-        output_w, output_h = layout.size
-        if scale != "auto" or (
-            max(output_w, output_h) <= AUTO_PREVIEW_MAX_EDGE
-            and output_w * output_h * image_count <= AUTO_PREVIEW_MAX_PIXELS
-        ):
-            return layout
-    raise ToolError("Auto preview exceeds the image budget at 1x. Choose a smaller region, fewer backgrounds or layers, or fewer thumbnails.")
+        layouts = {"color": FramePreviewLayout("color", size, origin, bg_columns, show_grid, candidate, (main, *sizes))}
+        for view in extra_views:
+            if view == "tile":
+                tiled_size = (art[0] * _TILE_REPEATS, art[1] * _TILE_REPEATS)
+                layouts[view] = FramePreviewLayout(view, size, origin, bg_columns[:1], False, candidate, (tiled_size,))
+            else:
+                layouts[view] = FramePreviewLayout(view, size, origin, bg_columns, False, candidate, (art,))
+        if scale != "auto" and not extra_views:
+            return layouts
+        dimensions = [layout.size for layout in layouts.values()]
+        total_pixels = image_count * sum(w * h for w, h in dimensions)
+        if all(max(dim) <= AUTO_PREVIEW_MAX_EDGE for dim in dimensions) and total_pixels <= AUTO_PREVIEW_MAX_PIXELS:
+            return layouts
+    scale_hint = "at 1x" if scale == "auto" else f"at {scale}x"
+    raise ToolError(f"Frame preview exceeds the image budget {scale_hint}. Choose a smaller region, fewer backgrounds, "
+                    "layers, thumbnails, or views, or use a lower preview_scale.")
 
 
 def render_contact_sheet(

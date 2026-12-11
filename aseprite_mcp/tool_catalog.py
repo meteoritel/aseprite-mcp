@@ -289,6 +289,11 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
+        "palette", "recolor_by_luminance", "extension", Stage.EDIT,
+        terms=("亮度秩换色", "材质换色", "recolor by luminance", "palette swap"),
+        examples=({"layer_name": ["body", "ink"], "target_palette": ["#17223B", "#6B99C2", "#E4EBF4"]},),
+    ),
+    ToolSpec(
         "palette", "quantize_to_palette", "extension", Stage.EDIT,
         terms=('色板量化', 'quantize palette'),
         examples=({},),
@@ -376,6 +381,8 @@ _TOOLS = (
              "show_grid": True, "grid_mode": "none", "save_preview_to": "D:/art/preview.png"},
             {"frame_index": 1, "backgrounds": ["mc_dark", "mc_slot", "light", "checker"],
              "grid_mode": "none", "preview_scale": "auto", "thumbnail_sizes": ["native", 32]},
+            {"frame_index": 1, "preview_scale": "auto", "diagnostic_views": ["silhouette", "grayscale"],
+             "tile_preview": True},
         ),
     ),
     ToolSpec(
@@ -643,6 +650,19 @@ _TOOLS = (
         "quality", "ensure_layers_present", "extension", Stage.EDIT,
         terms=("补齐帧", "补齐cel", "质量检查", "fill missing cels"),
         examples=({"layer_names": ["ink"], "start_frame": 1},),
+    ),
+    ToolSpec(
+        "quality", "inspect_pixel_quality", "extension", Stage.INSPECT,
+        resources=locks.lock_read,
+        role="inspect",
+        terms=("像素体检", "半透明", "杂点", "外轮廓", "接缝", "对称", "pixel quality", "seam", "symmetry"),
+        examples=({"frame_index": 1}, {"checks": ["seams", "symmetry"],
+                    "symmetry_axis": {"orientation": "vertical", "coordinate": 7.5}}),
+    ),
+    ToolSpec(
+        "quality", "clean_isolated_pixels", "extension", Stage.EDIT,
+        terms=("孤立像素", "杂点清理", "clean isolated pixels", "speckle"),
+        examples=({"layer_name": ["ink"], "frame_index": 1, "region": {"x": 1, "y": 1, "width": 8, "height": 8}},),
     ),
     ToolSpec(
         "quality", "validate_scene", "extension", Stage.INSPECT,

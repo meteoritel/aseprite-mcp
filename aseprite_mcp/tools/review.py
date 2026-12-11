@@ -18,7 +18,7 @@ from ..core.contracts import (
     ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, image_tool_result,
 )
 from ..core.frame_review import (
-    FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
+    DiagnosticViews, FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
     prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
 )
 from ..core.image_read import is_raster_image, read_raster_rgba
@@ -59,6 +59,8 @@ async def review_frame(
     backgrounds: ReviewBackgrounds | None = None,
     preview_scale: PreviewScale = DEFAULT_PREVIEW_SCALE,
     thumbnail_sizes: list[ThumbnailSize] | None = None,
+    diagnostic_views: DiagnosticViews | None = None,
+    tile_preview: bool = False,
     show_grid: bool = False,
     grid_mode: GridMode = "full",
     save_preview_to: str = "",
@@ -86,6 +88,8 @@ async def review_frame(
         backgrounds: Optional list of 1-6 preview backgrounds ('transparent', 'checker', presets mc_hud/mc_slot/mc_dark/dark/light, or #RRGGBB). Multiple values render as one labeled horizontal strip.
         preview_scale: Integer scale 1-8 (default 8), or 'auto' to fit the preview image budget.
         thumbnail_sizes: Optional thumbnail rows below the main image. Use 'native' or a longest edge in pixels; thumbnails keep aspect ratio and only shrink.
+        diagnostic_views: Optional silhouette and grayscale views of each selected preview target, in request order after the color previews.
+        tile_preview: Append a seamless 3x3 repeat of each selected preview target using the first background. Use preview_scale='auto' to fit it within the image budget.
         show_grid: Overlay a 1px pixel grid with 0-based coordinate rulers (default False).
         grid_mode: 'full' returns composite and cel edit grids (default), 'composite' omits cel edit grids, 'none' omits all grids for minimal payload visual/diff checks.
         save_preview_to: Optional persistent PNG path to also save the primary rendered preview.
@@ -97,6 +101,7 @@ async def review_frame(
     options = FrameReviewOptions(
         frame_index=frame_index, region=region, palette=palette, layer_name=layer_name, layer_names=layer_names,
         preview_mode=preview_mode, backgrounds=backgrounds, preview_scale=preview_scale, thumbnail_sizes=thumbnail_sizes,
+        diagnostic_views=diagnostic_views, tile_preview=tile_preview,
         show_grid=show_grid, grid_mode=grid_mode, save_preview_to=save_preview_to, before=before, before_id=before_id,
     )
     cache = ctx.request_context.lifespan_context if ctx is not None else None

@@ -8,6 +8,8 @@ from typing import Any
 from ..tool_catalog import TOOL_CATALOG
 from .contracts import NextStep
 from .image_read import is_raster_image
+from .pixel_metrics import PixelQualityReport
+from .pixel_sample import MAX_LAYER_REVIEW_PIXELS
 
 
 def _next_step(target: str, *, when: str, args: dict[str, Any]) -> NextStep:
@@ -111,6 +113,30 @@ def _inline_review_next(
     ]
 
 
+def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
+    target = {"filename": report.filename, "frame_index": report.frame, "region": report.region.model_dump(),
+              "preview_scale": "auto", "grid_mode": "none"}
+    if report.layer_name is not None:
+        target.update(layer_name=report.layer_name, preview_mode="layer")
+    steps = []
+    if report.alpha is not None and report.alpha.semi_transparent:
+        steps.append(_next_step("review_frame", when="check intended alpha on contrasting backgrounds",
+                                args={**target, "backgrounds": ["dark", "light"]}))
+    if report.isolated is not None and report.isolated.count:
+        steps.append(_next_step("review_frame", when="locate isolated pixels before deciding which to keep",
+                                args={**target, "show_grid": True}))
+        if report.source == "composite":
+            steps.append(_next_step("get_sprite_info", when="identify the original cel before patching",
+                                    args={"filename": report.filename}))
+    if report.seams is not None and (report.seams.left_right.max_delta or report.seams.top_bottom.max_delta):
+        steps.append(_next_step("review_frame", when="check the appearance of these tile edges in repetition",
+                                args={**target, "tile_preview": True}))
+    if report.symmetry is not None and report.symmetry.deviations:
+        steps.append(_next_step("review_frame", when="check the silhouette near the reported extent deviations",
+                                args={**target, "diagnostic_views": ["silhouette"]}))
+    return steps or [_next_step("review_frame", when="review the sampled artwork in context", args=target)]
+
+
 def build_next_steps(
     tool_name: str | None,
     *,
@@ -121,6 +147,9 @@ def build_next_steps(
     role = TOOL_CATALOG[tool_name].role if tool_name not in (None, "search_tools") else "default"
     if role == "terminal":
         return []
+
+    if tool_name == "inspect_pixel_quality":
+        return _pixel_quality_next(data)
 
     target_filename = _resolve_target_filename(arguments, data)
 
@@ -176,27 +205,35 @@ def build_next_steps(
         ]
 
     if tool_name == "review_frame":
-        filename = _attr(data, "filename", "") or ""
-        frame = _attr(data, "frame", 1) or 1
+        filename, frame, region = data.filename, data.frame, data.region
+        first_preview = data.previews[0]
+        selections = data.cels if data.cel is None else [data.cel]
+        has_source = first_preview.layer_name is None or any(
+            cel.layer_name == first_preview.layer_name and cel.status != "missing_cel" for cel in selections
+        )
+        inspections = []
+        if has_source and region.width * region.height <= MAX_LAYER_REVIEW_PIXELS:
+            quality_args = {"filename": filename, "frame_index": frame, "region": region.model_dump()}
+            if first_preview.layer_name is not None:
+                quality_args["layer_name"] = first_preview.layer_name
+            inspections.append(_next_step("inspect_pixel_quality", when="measure alpha, isolated colors, or outline values",
+                                          args=quality_args))
         if filename and is_raster_image(filename):
-            region = _attr(data, "region")
-            width = _attr(region, "width", 16) or 16
-            height = _attr(region, "height", 16) or 16
             return [
                 _next_step(
                     "create_canvas",
                     when="create an editable native project matching this reference image",
-                    args={"width": width, "height": height, "filename": "sprite.aseprite"},
+                    args={"width": region.width, "height": region.height, "filename": "sprite.aseprite"},
                 ),
                 _next_step(
                     "review_contact_sheet",
                     when="compare this reference side-by-side with native projects",
                     args={"filenames": [filename]},
                 ),
+                *inspections,
             ]
-        snapshot_id = _attr(data, "snapshot_id")
-        cel = _attr(data, "cel")
-        layer_hint = _attr(cel, "layer_name") if cel is not None else "Layer 1"
+        snapshot_id = data.snapshot_id
+        layer_hint = data.cel.layer_name if data.cel is not None else "Layer 1"
         steps: list[NextStep] = [
             _next_step(
                 "draw_sprite_maps",
@@ -222,6 +259,7 @@ def build_next_steps(
                 args=_with_filename({"frame_index": frame, "output_filename": "output.png", "scale": 1}, filename),
             )
         )
+        steps.extend(inspections)
         return steps
 
     if tool_name == "review_contact_sheet":

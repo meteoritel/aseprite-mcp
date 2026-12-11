@@ -49,7 +49,14 @@ Author multi-piece `16x16` sets on **one stacked canvas** (`16x64` or `64x16`) s
   - `mc_slot`: Standard inventory slot gray (`#8B8B8B`).
   - `mc_dark`: Deep dark background (`#0E161C`).
   - Item/icon inspection: `review_frame` -> `{"filename": "D:/art/item.aseprite", "frame_index": 1, "backgrounds": ["mc_dark", "mc_slot", "light", "checker"], "preview_scale": "auto", "thumbnail_sizes": ["native", 32], "grid_mode": "none"}`.
-  - Side-by-side reference check: `review_contact_sheet` -> `{"filenames": ["D:/art/item.aseprite", "D:/art/vanilla_ref.png"], "backgrounds": ["mc_hud", "mc_slot"]}`.
+  - Side-by-side reference check at 1×. Run `review_contact_sheet` with `{"filenames": ["D:/art/item.aseprite", "D:/art/vanilla_ref.png"], "scale": 1, "backgrounds": ["mc_hud", "mc_slot"]}`. Choose a reference from the target game version and the same asset use. Compare silhouette footprint, major value shapes, and contrast with neighboring pack assets.
+
+## Review by Asset Use
+
+- **JAPPA-style color density**. Use the original assets and the project's own palette as the guide. For an initial comparison, try up to roughly 16 visible colors for a standard block face, up to 8 for a standalone item icon, or 16–28 for a 32×32 asset. Check what each color contributes at the intended size.
+- **Continuous block faces**. Set `region` to one complete tile and run `review_frame` on the target frame with `tile_preview=true` and `preview_scale="auto"`. Trace the major texture lines across the applicable axes and look for repeating spots. Use `call_tool` → `inspect_pixel_quality` with `checks=["seams"]` to locate differences. For connected textures, assemble the actual configured tiles in an editable proof and check isolated, horizontal, vertical, and supported corner combinations.
+- **Entity UVs and worn armor**. Check texel density and orientation on the target model. Reinspect each face that shares UV coordinates after a localized edit. Rotate through the six viewing directions to check shared edges, face values, and how the game's lighting reads across surfaces.
+- **Animated textures and fluids**. Review keys and the last-to-first transition with `review_contact_sheet(frame_indices=...)` or `call_tool` → `compare_frames`. Check that still and flowing assets retain their intended direction and speed at their own display scale. Verify the actual playback order and frame timing in the game or pack preview.
 
 ## Java Edition Delivery Rules
 

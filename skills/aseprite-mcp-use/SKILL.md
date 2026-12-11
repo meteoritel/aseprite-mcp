@@ -31,7 +31,10 @@ Choose project layout and drawing mode from the task shape before initializing:
 2. **Step 2 — Draw / Edit**: Build shading ramps (`generate_color_ramp`), block geometry or UI frames, and write pixels layer-by-layer (`draw_sprite_maps` / `draw_sprite_map`).
    - *Done when*: All target cels hold clean silhouettes, separated values, and bounded layers.
 3. **Step 3 — Review**: Render inline PNGs across contrast backgrounds (`review_frame` / `review_contact_sheet`) and track `snapshot_id` via `before_id`.
-   - *Done when*: Visual inspection confirms silhouette clarity on every target background, zero orphan or bleed pixels, and expected pixel `changes`.
+   1. **Silhouette and contour**. In `review_frame`, inspect the shape at its intended size and use the grid to locate unintended bumps, gaps, or uneven steps. Fix the base cel or geometry before refining the shading.
+   2. **Values and 1× defects**. Check that the main lit and shadow shapes read at native size. If volume or edges flatten, revise the affected clusters and check the value transitions again.
+   3. **Backgrounds and edit boundaries**. Check the intended background and a contrasting one. Match the baseline region and cels when passing `before_id`. Repair edges that merge into the background and restore pixels outside the requested edit.
+   4. **Asset-specific checks**. Check set alignment, repeating surfaces, or animation when the asset uses them. Repair the affected layer, edge, or frame and repeat the checks that change touches. [Pixel Art Craft](references/pixel-art-craft.md)
 4. **Step 4 — Export**: Deliver PNGs, strips, spritesheets, or slices (`export_frame`, `export_sprite`, `export_tag`, or `call_tool` -> `export_spritesheet` / `export_layers` / `export_minecraft_texture` / `export_slices_to_minecraft`).
    - *Done when*: Published file paths and expected pixel dimensions are confirmed in the receipt.
 
@@ -76,7 +79,9 @@ Pass `.png`, `.bmp`, or `.webp` paths to `review_frame`, `get_sprite_map`, `get_
 | --- | --- | --- |
 | Compare sprites, frames, slices, or PNG references side-by-side | MCP | `review_contact_sheet` |
 | Inspect used colors vs. stored palette | MCP | `get_color_stats` / `get_palette` |
+| Measure alpha, isolated colors, exterior edges, seams, and symmetry | `call_tool` | `inspect_pixel_quality` |
 | Generate shading color ramps (cool/warm shadow or linear) | MCP | `generate_color_ramp` |
+| Recolor a material layer or clean isolated pixels in a selected cel | `call_tool` | `recolor_by_luminance` / `clean_isolated_pixels` |
 | Copy layers across `.aseprite` files | `call_tool` | `copy_layers_between_sprites` |
 | 1px outlines & clipped drop shadows | `call_tool` | `outline_native` / `outline_cel` / `drop_shadow` |
 | HSL, brightness/contrast, blur/sharpen/emboss | `call_tool` | `adjust_hsl_native` / `adjust_brightness_contrast` / `apply_convolution` |
@@ -93,4 +98,5 @@ Pass `.png`, `.bmp`, or `.webp` paths to `review_frame`, `get_sprite_map`, `get_
 
 ## Specialized References
 
+- **Pixel art craft**. Use the review examples when diagnosing 1× defects, aligning variants, or checking repeat and animation continuity. [Pixel Art Craft](references/pixel-art-craft.md)
 - **Minecraft Java Edition textures, item/armor sets & GUI**: Read [`references/minecraft-textures.md`](references/minecraft-textures.md) when authoring MC item/block textures, resolving 16x16 item icons vs. 64x32 worn armor (`layer_1`/`layer_2`), building single-canvas sliced sets, animating `.png.mcmeta` strips, or creating/checking MC HUD/slot GUI assets.

@@ -1,0 +1,254 @@
+"""Pixel diagnostics and isolated-color edits on a bounded RGBA sample."""
+
+from collections import Counter, deque
+from typing import Literal
+
+from pydantic import Field
+
+from .contracts import ContractModel, FrameIndex, LayerPath, Region
+
+type RGBA = tuple[int, int, int, int]
+type Coordinate = tuple[int, int]
+type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry"]
+
+_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+_DIAGONALS = ((-1, -1), (1, -1), (-1, 1), (1, 1))
+
+
+class PixelGrid:
+    def __init__(self, region: Region, rgba: bytes):
+        self.region = region
+        self.rgba = rgba
+
+    def positions(self):
+        for y in range(self.region.height):
+            for x in range(self.region.width):
+                yield x, y
+
+    def contains(self, x: int, y: int) -> bool:
+        return 0 <= x < self.region.width and 0 <= y < self.region.height
+
+    def at(self, x: int, y: int) -> RGBA:
+        if not self.contains(x, y):
+            return (0, 0, 0, 0)
+        i = (y * self.region.width + x) * 4
+        return self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]
+
+    def source(self, x: int, y: int) -> Coordinate:
+        return self.region.x + x, self.region.y + y
+
+
+class AlphaCounts(ContractModel):
+    transparent: int
+    semi_transparent: int
+    opaque: int
+    samples: list[Coordinate]
+
+
+class IsolatedPixels(ContractModel):
+    count: int
+    ratio: float
+    samples: list[Coordinate]
+
+
+class OutlineValues(ContractModel):
+    count: int
+    mean_value: float | None
+
+
+class OutlineReport(OutlineValues):
+    up: OutlineValues
+    down: OutlineValues
+    left: OutlineValues
+    right: OutlineValues
+
+
+class SeamValues(ContractModel):
+    count: int
+    mean_delta: float | None
+    max_delta: float | None
+    samples: list[tuple[Coordinate, Coordinate]]
+
+
+class SeamReport(ContractModel):
+    left_right: SeamValues
+    top_bottom: SeamValues
+
+
+class SymmetryAxis(ContractModel):
+    orientation: Literal["vertical", "horizontal"]
+    coordinate: float
+
+
+class SymmetryReport(ContractModel):
+    axis: SymmetryAxis
+    compared: int
+    deviations: int
+    samples: list[tuple[Coordinate, Coordinate]]
+
+
+def _not_requested(metric: object) -> bool:
+    return metric is None
+
+
+class PixelQualityReport(ContractModel):
+    filename: str
+    frame: FrameIndex
+    region: Region
+    source: Literal["composite", "cel", "raster"]
+    layer_name: LayerPath | None = Field(default=None, exclude_if=_not_requested)
+    alpha: AlphaCounts | None = Field(default=None, exclude_if=_not_requested)
+    isolated: IsolatedPixels | None = Field(default=None, exclude_if=_not_requested)
+    outline: OutlineReport | None = Field(default=None, exclude_if=_not_requested)
+    seams: SeamReport | None = Field(default=None, exclude_if=_not_requested)
+    symmetry: SymmetryReport | None = Field(default=None, exclude_if=_not_requested)
+
+
+def alpha_counts(grid: PixelGrid, limit: int) -> AlphaCounts:
+    transparent = opaque = semi = 0
+    samples = []
+    for x, y in grid.positions():
+        alpha = grid.at(x, y)[3]
+        if alpha == 0:
+            transparent += 1
+        elif alpha == 255:
+            opaque += 1
+        else:
+            semi += 1
+            if len(samples) < limit:
+                samples.append(grid.source(x, y))
+    return AlphaCounts(transparent=transparent, semi_transparent=semi, opaque=opaque, samples=samples)
+
+
+def _orthogonal_colors(grid: PixelGrid, x: int, y: int) -> list[RGBA]:
+    return [grid.at(x + dx, y + dy) for dx, dy in _DIRECTIONS.values()]
+
+
+def _has_diagonal_color(grid: PixelGrid, x: int, y: int, color: RGBA) -> bool:
+    return any(grid.at(x + dx, y + dy) == color for dx, dy in _DIAGONALS)
+
+
+def isolated_pixels(grid: PixelGrid, limit: int) -> IsolatedPixels:
+    opaque = count = 0
+    samples = []
+    for x, y in grid.positions():
+        color = grid.at(x, y)
+        if color[3] != 255:
+            continue
+        opaque += 1
+        if color in _orthogonal_colors(grid, x, y) or _has_diagonal_color(grid, x, y, color):
+            continue
+        count += 1
+        if len(samples) < limit:
+            samples.append(grid.source(x, y))
+    return IsolatedPixels(count=count, ratio=count / opaque if opaque else 0, samples=samples)
+
+
+def _exterior(grid: PixelGrid) -> set[Coordinate]:
+    exterior = set()
+    pending = deque()
+    width, height = grid.region.width, grid.region.height
+    for x, y in grid.positions():
+        if (x in (0, width - 1) or y in (0, height - 1)) and grid.at(x, y)[3] == 0:
+            exterior.add((x, y))
+            pending.append((x, y))
+    while pending:
+        x, y = pending.popleft()
+        for dx, dy in _DIRECTIONS.values():
+            neighbor = x + dx, y + dy
+            if neighbor not in exterior and grid.contains(*neighbor) and grid.at(*neighbor)[3] == 0:
+                exterior.add(neighbor)
+                pending.append(neighbor)
+    return exterior
+
+
+def outline_values(grid: PixelGrid) -> OutlineReport:
+    exterior = _exterior(grid)
+    values = []
+    directional = {name: [] for name in _DIRECTIONS}
+    for x, y in grid.positions():
+        red, green, blue, alpha = grid.at(x, y)
+        if alpha == 0:
+            continue
+        value = max(red, green, blue) / 255
+        exposed = False
+        for name, (dx, dy) in _DIRECTIONS.items():
+            neighbor = x + dx, y + dy
+            if neighbor in exterior or not grid.contains(*neighbor):
+                directional[name].append(value)
+                exposed = True
+        if exposed:
+            values.append(value)
+
+    def summarize(samples: list[float]) -> OutlineValues:
+        return OutlineValues(count=len(samples), mean_value=sum(samples) / len(samples) if samples else None)
+
+    return OutlineReport(**summarize(values).model_dump(), **{name: summarize(samples) for name, samples in directional.items()})
+
+
+def _edge_delta(first: RGBA, second: RGBA) -> float:
+    alpha_first, alpha_second = first[3], second[3]
+    alpha_difference = abs(alpha_first - alpha_second) * 255
+    color_difference = max(abs(a * alpha_first - b * alpha_second) for a, b in zip(first[:3], second[:3], strict=True))
+    return max(alpha_difference, color_difference) / (255 * 255)
+
+
+def seam_values(grid: PixelGrid, limit: int) -> SeamReport:
+    def compare(pairs) -> SeamValues:
+        deltas = []
+        samples = []
+        for first, second in pairs:
+            difference = _edge_delta(grid.at(*first), grid.at(*second))
+            deltas.append(difference)
+            if difference and len(samples) < limit:
+                samples.append((grid.source(*first), grid.source(*second)))
+        return SeamValues(count=len(deltas), mean_delta=sum(deltas) / len(deltas) if deltas else None,
+                          max_delta=max(deltas, default=None), samples=samples)
+
+    width, height = grid.region.width, grid.region.height
+    left_right = (((0, y), (width - 1, y)) for y in range(height) if width > 1)
+    top_bottom = (((x, 0), (x, height - 1)) for x in range(width) if height > 1)
+    return SeamReport(left_right=compare(left_right), top_bottom=compare(top_bottom))
+
+
+def symmetry_values(grid: PixelGrid, axis: SymmetryAxis, limit: int) -> SymmetryReport:
+    vertical = axis.orientation == "vertical"
+    width, height = grid.region.width, grid.region.height
+    along, across = (width, height) if vertical else (height, width)
+    origin = grid.region.x if vertical else grid.region.y
+    compared = deviations = 0
+    samples = []
+    for line in range(across):
+        visible = []
+        for offset in range(along):
+            point = (offset, line) if vertical else (line, offset)
+            if grid.at(*point)[3] > 0:
+                visible.append((offset, point))
+        if not visible:
+            continue
+        compared += 1
+        first, last = visible[0], visible[-1]
+        if first[0] + last[0] + 2 * origin != 2 * axis.coordinate:
+            deviations += 1
+            if len(samples) < limit:
+                samples.append((grid.source(*first[1]), grid.source(*last[1])))
+    return SymmetryReport(axis=axis, compared=compared, deviations=deviations, samples=samples)
+
+
+def isolated_replacements(grid: PixelGrid, region: Region, *, protect_diagonals: bool) -> list[tuple[int, int, RGBA]]:
+    replacements = []
+    for source_y in range(region.y, region.y + region.height):
+        for source_x in range(region.x, region.x + region.width):
+            x, y = source_x - grid.region.x, source_y - grid.region.y
+            color = grid.at(x, y)
+            if color[3] != 255:
+                continue
+            neighbors = [neighbor for neighbor in _orthogonal_colors(grid, x, y) if neighbor[3] == 255]
+            if len(neighbors) < 3 or color in neighbors:
+                continue
+            if protect_diagonals and _has_diagonal_color(grid, x, y, color):
+                continue
+            common = Counter(neighbors).most_common(2)
+            if len(common) == 1 or common[0][1] > common[1][1]:
+                replacements.append((source_x, source_y, common[0][0]))
+    return replacements

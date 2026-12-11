@@ -1,16 +1,131 @@
-"""Structural layer/cel checks and explicit animation repairs."""
+"""Structural and pixel diagnostics, with explicit repairs."""
 
+import math
 import re
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import ContractModel, FrameIndex, LayerRef, ToolOutput
+from ..core.contracts import ContractModel, FrameIndex, LayerRef, Region, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
+from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
-from ..core.results import AnimationAudit, EditReceipt, SanitizeReport, SceneValidation
+from ..core.pixel_metrics import (
+    PixelGrid, PixelQualityReport, QualityCheck, SymmetryAxis, alpha_counts, isolated_pixels, isolated_replacements, outline_values,
+    seam_values, symmetry_values,
+)
+from ..core.pixel_sample import MAX_LAYER_REVIEW_PIXELS, sample_cels, sample_frame
+from ..core.region_read import check_region_budget
+from ..core.results import AnimationAudit, EditReceipt, PixelEditReceipt, SanitizeReport, SceneValidation
 from ..core.state import prepare_filename
+
+_DEFAULT_QUALITY_CHECKS: tuple[QualityCheck, ...] = ("alpha", "isolated", "outline")
+
+
+async def inspect_pixel_quality(
+    filename: str = "",
+    frame_index: FrameIndex = 1,
+    *,
+    layer_name: LayerRef | None = None,
+    region: Region | None = None,
+    checks: Annotated[list[QualityCheck], Field(min_length=1, max_length=5, json_schema_extra={"uniqueItems": True})] | None = None,
+    symmetry_axis: SymmetryAxis | None = None,
+    sample_limit: Annotated[int, Field(ge=0, le=128)] = 32,
+) -> ToolOutput[PixelQualityReport]:
+    """Measure pixel properties in a native frame or an external raster for visual review.
+
+    Args:
+        filename: Native project (defaults to the active file) or an explicit PNG, BMP or WebP path.
+        frame_index: Frame number, starting at 1. Raster references support only frame 1.
+        layer_name: Exact image layer path for raw RGB cel pixels. Omit for the visible composite.
+        region: Source pixel rectangle, with transparent padding outside the sample and a bounded pixel budget.
+        checks: Distinct checks. Defaults to alpha, isolated and outline. Select seams for a complete repeat unit and symmetry for intentionally symmetric extents.
+        symmetry_axis: Required with symmetry. Use a vertical or horizontal axis at an integer or half-integer source coordinate.
+        sample_limit: Maximum source-coordinate samples per check or direction. Zero returns counts without locations.
+    """
+    selected_checks = _DEFAULT_QUALITY_CHECKS if checks is None else tuple(checks)
+    if not selected_checks or len(set(selected_checks)) != len(selected_checks):
+        raise ToolError("checks must contain one or more distinct pixel checks")
+    if ("symmetry" in selected_checks) != (symmetry_axis is not None):
+        raise ToolError("Select the symmetry check and provide symmetry_axis together")
+    if symmetry_axis is not None:
+        coordinate = symmetry_axis.coordinate
+        if not math.isfinite(coordinate) or not (coordinate % 0.5 == 0):
+            raise ToolError("symmetry_axis.coordinate must be an integer or half-integer source coordinate")
+    if region is not None and layer_name is None:
+        check_region_budget(region, MAX_LAYER_REVIEW_PIXELS)
+
+    raster = is_raster_image(filename)
+    if raster and (layer_name is not None or frame_index != 1):
+        raise ToolError("Raster references support only frame_index=1 and no layer_name")
+    filename = prepare_filename(filename, anchor=not raster)
+    if raster:
+        selected, rgba = read_raster_rgba(filename, region, max_pixels=MAX_LAYER_REVIEW_PIXELS)
+        report = PixelQualityReport(filename=filename, frame=frame_index, region=selected, source="raster")
+    elif layer_name is None:
+        sample, rgba, _ = await sample_frame(filename, frame_index, region, [], max_pixels=MAX_LAYER_REVIEW_PIXELS)
+        report = PixelQualityReport(filename=filename, frame=frame_index, region=sample.region, source="composite")
+    else:
+        cels = await sample_cels(filename, layer_name, frame_index, frame_index, region, max_pixels=MAX_LAYER_REVIEW_PIXELS)
+        if frame_index not in cels.frames:
+            raise ToolError(f"No cel on layer {cels.layer_name!r} at frame {frame_index}")
+        rgba = cels.frames[frame_index]
+        report = PixelQualityReport(filename=filename, frame=frame_index, region=cels.region,
+                                    source="cel", layer_name=cels.layer_name)
+
+    grid = PixelGrid(report.region, rgba)
+    if symmetry_axis is not None:
+        vertical = symmetry_axis.orientation == "vertical"
+        origin = report.region.x if vertical else report.region.y
+        length = report.region.width if vertical else report.region.height
+        if not origin <= symmetry_axis.coordinate <= origin + length - 1:
+            raise ToolError("symmetry_axis.coordinate is outside the sampled region")
+        report.symmetry = symmetry_values(grid, symmetry_axis, sample_limit)
+    if "alpha" in selected_checks:
+        report.alpha = alpha_counts(grid, sample_limit)
+    if "isolated" in selected_checks:
+        report.isolated = isolated_pixels(grid, sample_limit)
+    if "outline" in selected_checks:
+        report.outline = outline_values(grid)
+    if "seams" in selected_checks:
+        report.seams = seam_values(grid, sample_limit)
+    return ToolOutput(summary="Pixel quality inspection", data=report)
+
+
+async def clean_isolated_pixels(
+    filename: str = "",
+    *,
+    layer_name: LayerRef,
+    frame_index: FrameIndex = 1,
+    region: Region | None = None,
+    protect_diagonals: bool = True,
+) -> ToolOutput[PixelEditReceipt]:
+    """Replace isolated opaque pixels with a uniquely dominant adjacent color in one RGB cel.
+
+    Args:
+        filename: Native project, defaulting to the active file.
+        layer_name: Existing leaf image layer or exact path segments.
+        frame_index: Target frame, starting at 1.
+        region: Optional edit rectangle in canvas coordinates. Adjacent pixels can inform the edit without being changed.
+        protect_diagonals: Keep isolated pixels connected to a same-color diagonal neighbor.
+    """
+    filename = prepare_filename(filename)
+    sampled = await sample_cels(filename, layer_name, frame_index, frame_index, region,
+                                max_pixels=MAX_LAYER_REVIEW_PIXELS, margin=1)
+    if frame_index not in sampled.frames:
+        raise ToolError(f"No cel on layer {sampled.layer_name!r} at frame {frame_index}")
+    grid = PixelGrid(sampled.sampled_region, sampled.frames[frame_index])
+    replacements = isolated_replacements(grid, sampled.region, protect_diagonals=protect_diagonals)
+    count = 0
+    if replacements:
+        _, count = await execute_edit_with_data("clean_isolated_pixels", {
+            "layer_name": sampled.layer_name, "frame_index": frame_index, "replacements": replacements,
+        }, int, filename=filename)
+    return ToolOutput(
+        summary=f"Cleaned {count} isolated pixels",
+        data=PixelEditReceipt(filename=filename, layer_paths=[sampled.layer_name], frame=frame_index, changed_pixels=count),
+    )
 
 
 class LayerFrameRange(ContractModel):

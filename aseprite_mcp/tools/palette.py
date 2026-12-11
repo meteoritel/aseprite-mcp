@@ -1,13 +1,17 @@
 import colorsys
+from bisect import bisect_left
+from struct import iter_unpack
 from typing import List, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.colors import parse_hex_rgb
-from ..core.contracts import ColorMapping, FrameIndex, HexColor, LastFrame, LayerRef, StoredPaletteColors, ToolOutput
+from ..core.colors import parse_hex_color, parse_hex_rgb, relative_luminance
+from ..core.contracts import ColorMapping, FrameIndex, HexColor, LastFrame, LayerRef, Region, StoredPaletteColors, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data, parse_palette_colors
 from ..core.operations import run_operation
-from ..core.results import EditReceipt
+from ..core.pixel_sample import sample_cels
+from ..core.region_read import MAX_REGION_PIXELS
+from ..core.results import EditReceipt, PixelEditReceipt
 from ..core.state import prepare_filename
 
 # Well-known retro/pixel-art palettes.
@@ -279,6 +283,86 @@ async def generate_color_ramp(
     return ToolOutput(summary="Generate color ramp completed", data=ramp)
 
 
+def _luminance_mapping(frames: list[bytes], target: set[tuple[int, int, int]]) -> list[tuple[int, ...]]:
+    solid = set()
+    translucent = set()
+    for rgba in frames:
+        for red, green, blue, alpha in iter_unpack("BBBB", rgba):
+            if alpha == 255:
+                solid.add((red, green, blue))
+            elif alpha > 0:
+                translucent.add((red, green, blue))
+
+    def order(color):
+        return relative_luminance(*color), color
+
+    source_colors = sorted(solid or translucent, key=order)
+    target_colors = sorted(target, key=order)
+    source_count, target_count = len(source_colors), len(target_colors)
+    if source_count == 1:
+        mapped = {source_colors[0]: target_colors[(target_count - 1) // 2]}
+    else:
+        mapped = {}
+        for rank, color in enumerate(source_colors):
+            index, remainder = divmod(rank * (target_count - 1), source_count - 1)
+            if remainder * 2 > source_count - 1:
+                index += 1
+            mapped[color] = target_colors[index]
+
+    if solid:
+        levels = [relative_luminance(*color) for color in source_colors]
+        for color in translucent - solid:
+            level = relative_luminance(*color)
+            upper = bisect_left(levels, level)
+            index = min(upper, len(levels) - 1)
+            if upper > 0 and (upper == len(levels) or level - levels[upper - 1] <= levels[upper] - level):
+                index = bisect_left(levels, levels[upper - 1])
+            mapped[color] = mapped[source_colors[index]]
+    return [(*source, *replacement) for source, replacement in sorted(mapped.items()) if source != replacement]
+
+
+async def recolor_by_luminance(
+    filename: str = "",
+    *,
+    layer_name: LayerRef,
+    target_palette: StoredPaletteColors,
+    start_frame: FrameIndex = 1,
+    end_frame: LastFrame = 0,
+    region: Region | None = None,
+) -> ToolOutput[PixelEditReceipt]:
+    """Recolor an RGB image layer using a consistent luminance rank across selected frames.
+
+    Args:
+        filename: Native project, defaulting to the active file.
+        layer_name: Existing leaf image layer or exact path segments.
+        target_palette: Target RGB colors, such as the list from generate_color_ramp.
+        start_frame: First frame, starting at 1.
+        end_frame: Final frame inclusive. Zero means the last frame.
+        region: Canvas-coordinate rectangle, defaulting to the canvas. Pixels and alpha outside the RGB mapping are preserved.
+    """
+    target = set()
+    for color in target_palette:
+        rgba = parse_hex_color(color)
+        if rgba is None or rgba[3] != 255:
+            raise ToolError(f"target_palette must contain opaque RGB colors: {color!r}")
+        target.add(rgba[:3])
+    if not target:
+        raise ToolError("target_palette must contain at least one RGB color")
+    filename = prepare_filename(filename)
+    sampled = await sample_cels(filename, layer_name, start_frame, end_frame, region, max_pixels=MAX_REGION_PIXELS)
+    mappings = _luminance_mapping(list(sampled.frames.values()), target)
+    count = 0
+    if mappings:
+        _, count = await execute_edit_with_data("recolor_by_luminance", {
+            "layer_name": sampled.layer_name, "region": sampled.region.model_dump(), "mappings": mappings,
+            "start_frame": start_frame, "end_frame": end_frame or None,
+        }, int, filename=filename)
+    return ToolOutput(
+        summary=f"Recolored {count} pixels by luminance",
+        data=PixelEditReceipt(filename=filename, layer_paths=[sampled.layer_name], frame=start_frame, changed_pixels=count),
+    )
+
+
 async def quantize_to_palette(
     filename: str = "",
     layer_name: LayerRef = "",
@@ -287,8 +371,8 @@ async def quantize_to_palette(
 ) -> ToolOutput[EditReceipt]:
     """Snap every pixel to the nearest color in the sprite's palette.
 
-    Walks the chosen cels and replaces each opaque pixel with the
-    closest palette color (RGB distance). Run after apply_palette_preset
+    Walks the chosen cels and maps visible RGB to the closest palette color
+    by Redmean distance, preserving alpha. Run after apply_palette_preset
     or set_palette to make existing art conform to the palette.
 
     Args:

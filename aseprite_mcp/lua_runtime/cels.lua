@@ -33,4 +33,20 @@ function cels.normalize(sprite, cel)
     return cel.image
 end
 
+function cels.unlink_for_edit(layer, cel)
+    local image_id = cel.image.id
+    for _, other in ipairs(layer.cels) do
+        if other ~= cel and other.image.id == image_id then
+            app.range:clear()
+            app.activeLayer = layer
+            app.activeFrame = cel.frame
+            app.command.UnlinkCel()
+            if cel.image.id == image_id then
+                error("Could not unlink the target cel before editing its pixels")
+            end
+            return
+        end
+    end
+end
+
 return cels

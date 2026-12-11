@@ -11,9 +11,8 @@ import tempfile
 from typing import Annotated, Literal
 import uuid
 
-from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from .colors import parse_hex_color
 from .contracts import (
@@ -22,9 +21,12 @@ from .contracts import (
 )
 from .image_read import is_raster_image, read_raster_rgba
 from .editing import EditExecution
-from .operations import read_operation_result, run_operation
-from .preview_render import ParsedBackground, PreviewScale, ThumbnailSize, parse_backgrounds, plan_frame_preview
-from .region_read import MAX_REGION_PIXELS, read_region_rgba, region_pixels
+from .operations import read_operation_result
+from .pixel_sample import MAX_LAYER_REVIEW_PIXELS, LayerSample, ReviewSample, read_frame_sample, review_sample_arguments, sample_frame
+from .preview_render import (
+    DiagnosticView, ParsedBackground, PreviewScale, PreviewView, ThumbnailSize, parse_backgrounds, plan_frame_preview,
+)
+from .region_read import region_pixels
 from .results import PixelChanges, SpriteMap
 from .review_snapshots import ReviewBaseline, ReviewSnapshots
 from .sprite_grid import SpriteMapCapacityError, compare_region_pixels, decode_sprite_map, encode_sprite_map, parse_sprite_map
@@ -32,7 +34,6 @@ from .state import get_review_directory, prepare_filename, preview_png_path
 
 
 MAX_REVIEW_LAYERS = 8
-MAX_LAYER_REVIEW_PIXELS = 65_536
 
 
 class ReviewedCel(ContractModel):
@@ -72,6 +73,7 @@ class ReviewPreview(ContractModel):
     kind: Literal["composite", "layer"]
     layer_name: LayerPath | None
     png: str
+    view: PreviewView
 
 
 class FrameReview(FrameReviewSnapshot):
@@ -92,6 +94,17 @@ type PreviewMode = Literal["composite", "layer", "both"]
 type GridMode = Literal["full", "composite", "none"]
 
 
+def _unique_diagnostic_views(views: list[DiagnosticView]) -> list[DiagnosticView]:
+    if len(set(views)) != len(views):
+        raise ValueError("diagnostic_views must not contain duplicates")
+    return views
+
+
+type DiagnosticViews = Annotated[
+    list[DiagnosticView], Field(max_length=2, json_schema_extra={"uniqueItems": True}), AfterValidator(_unique_diagnostic_views),
+]
+
+
 class EditReview(ContractModel):
     frame_index: FrameIndex
     region: Region | None = None
@@ -103,6 +116,8 @@ class EditReview(ContractModel):
     backgrounds: ReviewBackgrounds | None = None
     preview_scale: PreviewScale = "auto"
     thumbnail_sizes: list[ThumbnailSize] | None = None
+    diagnostic_views: DiagnosticViews | None = None
+    tile_preview: bool = False
     show_grid: bool = False
     grid_mode: GridMode = "none"
     save_preview_to: str = ""
@@ -147,16 +162,6 @@ class RenderedFrameReview:
     frame: FrameReview
     images: list[bytes]
     warnings: list[ReviewWarning]
-
-
-class _LayerSample(ContractModel):
-    layer_name: LayerPath
-    has_cel: bool
-
-
-class _ReviewSample(ContractModel):
-    region: Region
-    layers: list[_LayerSample] = Field(default_factory=list)
 
 
 def resolve_save_preview_path(save_preview_to: str) -> Path | None:
@@ -250,18 +255,18 @@ async def render_frame_review(request: PreparedFrameReview, *, diagnose: bool = 
     frame_index, region, refs = options.frame_index, options.region, request.refs
     if is_raster_image(filename):
         selected_region, rgba = read_raster_rgba(filename, region)
-        sample = _ReviewSample(region=selected_region, layers=[])
+        sample = ReviewSample(region=selected_region, layers=[])
         cel_rgba: list[bytes | None] = []
     else:
-        sample, rgba, cel_rgba = await _sample_frame(
+        sample, rgba, cel_rgba = await sample_frame(
             filename, frame_index, region, refs,
-            bounded=options.layer_names is not None or options.preview_mode != "composite",
+            max_pixels=MAX_LAYER_REVIEW_PIXELS if options.layer_names is not None or options.preview_mode != "composite" else None,
         )
     return _render_sample(request, sample, rgba, cel_rgba, diagnose=diagnose)
 
 
 def _render_sample(
-    request: PreparedFrameReview, sample: _ReviewSample, rgba: bytes, cel_rgba: list[bytes | None], *, diagnose: bool,
+    request: PreparedFrameReview, sample: ReviewSample, rgba: bytes, cel_rgba: list[bytes | None], *, diagnose: bool,
 ) -> RenderedFrameReview:
     filename, options, baseline, cache = request.filename, request.options, request.baseline, request.cache
     frame_index = options.frame_index
@@ -326,15 +331,25 @@ def _render_sample(
         if preview_mode != "composite":
             preview_targets.extend((layer.layer_name, raw) for layer, raw in zip(sample.layers, cel_rgba, strict=True))
 
-        layout = plan_frame_preview(
+        extra_views: tuple[PreviewView, ...] = tuple(options.diagnostic_views or ())
+        if options.tile_preview:
+            extra_views += ("tile",)
+        layouts = plan_frame_preview(
             size, scale=options.preview_scale, backgrounds=request.backgrounds, show_grid=options.show_grid,
             origin=(selected.x, selected.y), thumbnails=options.thumbnail_sizes, image_count=len(preview_targets),
+            extra_views=extra_views,
         )
+        targets: list[tuple[PreviewView, LayerPath | None, bytes | None]] = [
+            ("color", path, raw) for path, raw in preview_targets
+        ]
+        for layer_path, raw in preview_targets:
+            targets.extend((view, layer_path, raw) for view in extra_views)
         images: list[bytes] = []
-        for index, (layer_path, raw) in enumerate(preview_targets):
+        for index, (view, layer_path, raw) in enumerate(targets):
+            layout = layouts[view]
             preview = directory / f"{review_id}-{index}-{layout.scale}x.png"
             previews.append(ReviewPreview(kind="composite" if layer_path is None else "layer",
-                                          layer_name=layer_path, png=str(preview)))
+                                          layer_name=layer_path, png=str(preview), view=view))
             layout.render(raw).save(preview)
             images.append(preview.read_bytes())
 
@@ -359,7 +374,7 @@ def _render_sample(
                 map_unavailable=map_unavailable,
                 cel=single_cel, cels=cels if layer_names is not None else [], changes=changes,
                 previews=previews, preview_png=previews[0].png, saved_preview_png=saved_preview,
-                preview_scale=layout.scale, snapshot_id=snapshot_id,
+                preview_scale=layouts["color"].scale, snapshot_id=snapshot_id,
             )
             warnings = _review_warnings(rgba, sample.layers, cel_rgba) if diagnose else []
             return RenderedFrameReview(frame, images, warnings)
@@ -388,14 +403,14 @@ async def edit_and_sample(
         directory = Path(staging)
         arguments = review_sample_arguments(
             options.frame_index, options.region, request.refs, directory,
-            bounded=options.layer_names is not None or options.preview_mode != "composite",
+            max_pixels=MAX_LAYER_REVIEW_PIXELS if options.layer_names is not None or options.preview_mode != "composite" else None,
         )
         execution = await edit(arguments)
         status: WriteStatus = "committed" if execution.committed else "unchanged"
         try:
             if execution.review_error is not None:
                 raise execution.review_error
-            sample = read_operation_result(directory / "review.json", _ReviewSample, "sample_frame")
+            sample = read_operation_result(directory / "review.json", ReviewSample, "sample_frame")
             raw = read_frame_sample(sample, directory, options.region, len(request.refs))
             rendered = _render_sample(request, *raw, diagnose=True)
         except (ToolError, OSError) as exc:
@@ -403,7 +418,7 @@ async def edit_and_sample(
     return execution, EditReviewResult(write_status=status, review=rendered.frame, warnings=rendered.warnings), rendered.images
 
 
-def _review_warnings(rgba: bytes, layers: list[_LayerSample], cels: list[bytes | None]) -> list[ReviewWarning]:
+def _review_warnings(rgba: bytes, layers: list[LayerSample], cels: list[bytes | None]) -> list[ReviewWarning]:
     warnings = []
     if not any(rgba[3::4]):
         warnings.append(ReviewWarning(code="transparent_composite", message="The visible composite is transparent in the reviewed region."))
@@ -413,49 +428,6 @@ def _review_warnings(rgba: bytes, layers: list[_LayerSample], cels: list[bytes |
         elif not any(raw[3::4]):
             warnings.append(ReviewWarning(code="transparent_cel", layer_name=layer.layer_name, message="This cel is transparent in the reviewed region. Check the edited layer and region."))
     return warnings
-
-
-def review_sample_arguments(
-    frame_index: int, region: Region | None, refs: list[LayerRef], directory: Path, *, bounded: bool,
-) -> dict[str, object]:
-    return {
-        "frame_index": frame_index,
-        "region": region.model_dump() if region is not None else None,
-        "refs": refs,
-        "directory": str(directory),
-        "max_layer_pixels": MAX_LAYER_REVIEW_PIXELS if bounded else None,
-        "max_raw_pixels": MAX_REGION_PIXELS,
-    }
-
-
-def read_frame_sample(
-    sample: _ReviewSample, directory: Path, expected_region: Region | None, layer_count: int,
-) -> tuple[_ReviewSample, bytes, list[bytes | None]]:
-    if expected_region is not None and sample.region != expected_region:
-        raise ToolError("Aseprite returned an unexpected sample region")
-    if len(sample.layers) != layer_count:
-        raise ToolError("Aseprite returned incomplete frame review metadata")
-    cels = [
-        read_region_rgba(directory / f"cel-{index}.rgba", sample.region) if layer.has_cel else None
-        for index, layer in enumerate(sample.layers, 1)
-    ]
-    try:
-        with Image.open(directory / "composite.png", formats=["PNG"]) as image:
-            if image.size != (sample.region.width, sample.region.height):
-                raise ToolError("Aseprite returned unexpected composite dimensions")
-            return sample, image.convert("RGBA").tobytes(), cels
-    except OSError as exc:
-        raise ToolError(f"Aseprite did not save a readable composite PNG: {exc}") from exc
-
-
-async def _sample_frame(
-    filename: str, frame_index: int, region: Region | None, refs: list[LayerRef], *, bounded: bool,
-) -> tuple[_ReviewSample, bytes, list[bytes | None]]:
-    with tempfile.TemporaryDirectory(prefix="aseprite-frame-sample-") as staging:
-        directory = Path(staging)
-        arguments = review_sample_arguments(frame_index, region, refs, directory, bounded=bounded)
-        sample = await run_operation("sample_frame", arguments, _ReviewSample, filename=filename)
-        return read_frame_sample(sample, directory, region, len(refs))
 
 
 def _require_baseline_region(before: FrameReviewSnapshot | ReviewBaseline, region: Region) -> None:

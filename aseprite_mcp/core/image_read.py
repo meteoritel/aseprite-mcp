@@ -7,6 +7,7 @@ from PIL import Image, UnidentifiedImageError
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .contracts import Region
+from .region_read import check_region_budget
 from .results import ColorStats, ExtractedPalette
 
 RASTER_IMAGE_EXTENSIONS = frozenset({".png", ".bmp", ".webp"})
@@ -25,15 +26,23 @@ def _open_rgba(path: str) -> Image.Image:
         raise ToolError(f"Could not read image '{path}': {exc}") from exc
 
 
-def read_raster_rgba(path: str, region: Region | None = None) -> tuple[Region, bytes]:
+def read_raster_rgba(path: str, region: Region | None = None, *, max_pixels: int | None = None) -> tuple[Region, bytes]:
     """Read RGBA bytes for a raster image, transparent-padding out-of-bounds regions."""
-    rgba = _open_rgba(path)
-    if region is None:
-        selected = Region(x=0, y=0, width=rgba.width, height=rgba.height)
-        return selected, rgba.tobytes()
-    cropped = Image.new("RGBA", (region.width, region.height), (0, 0, 0, 0))
-    cropped.paste(rgba, (-region.x, -region.y))
-    return region, cropped.tobytes()
+    try:
+        with Image.open(path) as image:
+            selected = region or Region(width=image.width, height=image.height)
+            if max_pixels is not None:
+                check_region_budget(selected, max_pixels)
+            if region is None:
+                return selected, image.convert("RGBA").tobytes()
+            cropped = Image.new("RGBA", (region.width, region.height))
+            left, top = max(0, region.x), max(0, region.y)
+            right, bottom = min(image.width, region.x + region.width), min(image.height, region.y + region.height)
+            if right > left and bottom > top:
+                cropped.paste(image.crop((left, top, right, bottom)).convert("RGBA"), (left - region.x, top - region.y))
+            return selected, cropped.tobytes()
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ToolError(f"Could not read image '{path}': {exc}") from exc
 
 
 def raster_color_stats(path: str, *, frame_index: int = 1, top: int = 16) -> ColorStats:

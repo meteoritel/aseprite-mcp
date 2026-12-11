@@ -1,5 +1,6 @@
 local cels = require("lua_runtime.cels")
 local layers = require("lua_runtime.layers")
+local region_pixels = require("lua_runtime.pixels")
 local project = require("lua_runtime.project")
 local palette = {}
 local pixels = app.pixelColor
@@ -37,22 +38,55 @@ local function require_frame_range(sprite, first, last)
     end
 end
 
-local function remap_image(image, mappings)
-    for y = 0, image.height - 1 do
-        for x = 0, image.width - 1 do
-            local value = image:getPixel(x, y)
-            local alpha = pixels.rgbaA(value)
-            if alpha > 0 then
-                local red, green, blue = pixels.rgbaR(value), pixels.rgbaG(value), pixels.rgbaB(value)
-                for _, mapping in ipairs(mappings) do
-                    if red == mapping[1] and green == mapping[2] and blue == mapping[3] then
-                        image:putPixel(x, y, pixels.rgba(mapping[4], mapping[5], mapping[6], alpha))
-                        break
-                    end
+local function rgb_key(red, green, blue)
+    return red * 65536 + green * 256 + blue
+end
+
+local function color_lookup(mappings)
+    local lookup = {}
+    for _, mapping in ipairs(mappings) do
+        local key = rgb_key(mapping[1], mapping[2], mapping[3])
+        if lookup[key] == nil then
+            lookup[key] = {mapping[4], mapping[5], mapping[6]}
+        end
+    end
+    return lookup
+end
+
+local function remapped_value(value, lookup)
+    local alpha = pixels.rgbaA(value)
+    if alpha == 0 then return nil end
+    local color = lookup[rgb_key(pixels.rgbaR(value), pixels.rgbaG(value), pixels.rgbaB(value))]
+    if not color then return nil end
+    local replacement = pixels.rgba(color[1], color[2], color[3], alpha)
+    if replacement ~= value then return replacement end
+    return nil
+end
+
+local function remap_cel(cel, lookup, region, unlink)
+    local image = cel.image
+    local x0, y0, x1, y1 = 0, 0, image.width - 1, image.height - 1
+    if region then
+        local position = cel.position
+        x0, y0 = math.max(0, region.x - position.x), math.max(0, region.y - position.y)
+        x1 = math.min(image.width, region.x + region.width - position.x) - 1
+        y1 = math.min(image.height, region.y + region.height - position.y) - 1
+    end
+    local count = 0
+    for y = y0, y1 do
+        for x = x0, x1 do
+            local replacement = remapped_value(image:getPixel(x, y), lookup)
+            if replacement then
+                if unlink and count == 0 then
+                    cels.unlink_for_edit(cel.layer, cel)
+                    image = cel.image
                 end
+                image:putPixel(x, y, replacement)
+                count = count + 1
             end
         end
     end
+    return count
 end
 
 function palette.remap_colors_in_cel_range(args, output)
@@ -63,6 +97,7 @@ function palette.remap_colors_in_cel_range(args, output)
     local source_index = args.source_frame_index or args.start_frame
     if source_index < 1 or source_index > #sprite.frames then error("Source frame out of range") end
     local source = sprite.frames[source_index]
+    local lookup = color_lookup(args.mappings)
     app.transaction(function()
         for index = args.start_frame, args.end_frame do
             local frame = sprite.frames[index]
@@ -75,10 +110,28 @@ function palette.remap_colors_in_cel_range(args, output)
                     cel = cels.require_cel(sprite, target, frame, true)
                 end
             end
-            if cel then remap_image(cel.image, args.mappings) end
+            if cel then remap_cel(cel, lookup, nil, false) end
         end
     end)
     return project.save(sprite, output, {layers.path(target)})
+end
+
+function palette.recolor_by_luminance(args, output)
+    local sprite = assert(app.activeSprite, "No active sprite")
+    local target = region_pixels.require_rgb_layer(sprite, args.layer_name)
+    local last = args.end_frame or #sprite.frames
+    require_frame_range(sprite, args.start_frame, last)
+    local lookup = color_lookup(args.mappings)
+    local count = 0
+    app.transaction(function()
+        for index = args.start_frame, last do
+            local cel = target:cel(sprite.frames[index])
+            if cel then count = count + remap_cel(cel, lookup, args.region, true) end
+        end
+    end)
+    local paths = {layers.path(target)}
+    if count == 0 then return {changed = false, layer_paths = paths, data = 0} end
+    return project.save(sprite, output, paths, count)
 end
 
 local function quantize_image(image, nearest)
@@ -125,12 +178,13 @@ function palette.quantize_to_palette(args, output)
     end
     local cache = {}
     local function nearest(r, g, b)
-        local key = r * 65536 + g * 256 + b
+        local key = rgb_key(r, g, b)
         if cache[key] then return cache[key] end
         local best, distance = colors[1], math.huge
         for _, color in ipairs(colors) do
             local dr, dg, db = r - color[1], g - color[2], b - color[3]
-            local squared = dr * dr + dg * dg + db * db
+            local red_sum = r + color[1]
+            local squared = (1024 + red_sum) * dr * dr + 2048 * dg * dg + (1534 - red_sum) * db * db
             if squared < distance then best, distance = color, squared end
         end
         cache[key] = best

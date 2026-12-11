@@ -149,8 +149,10 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
             ("draw_sprite_maps", 2),
             ("review_frame", 3),
             ("export_frame", 4),
+            ("call_tool", 3),
         ]
         assert step3["next"][1]["args"]["before_id"] == snap_id
+        assert step3["next"][3]["args"]["name"] == "inspect_pixel_quality"
 
         # Step 2 with inline review success -> next gives Step 2 iterate (with new snapshot) and Step 4 export.
         step2_reviewed = invoke(
@@ -242,6 +244,7 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         assert [(item["tool"], item["step"]) for item in ext_review["next"]] == [
             ("create_canvas", 1),
             ("review_contact_sheet", 3),
+            ("call_tool", 3),
         ]
 
         # Step 4 terminal export returns empty next list.

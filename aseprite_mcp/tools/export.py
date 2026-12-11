@@ -9,17 +9,21 @@ import uuid
 from contextlib import contextmanager
 from ntpath import isreserved
 from pathlib import Path
+import tempfile
 from typing import Annotated, Literal
 
 from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from ..core.colors import parse_hex_color
 from ..core.commands import AsepriteCommand
-from ..core.contracts import ContractModel, ExportScale, FrameIndex, LayerRef, ToolOutput, validate_export_scale
+from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, HexColor, LayerRef, PositiveInt, Region, ToolOutput, validate_export_scale
 from ..core.editing import edit_output, execute_edit_operation, native_project_path, validate_native_project
 from ..core.inspection import read_sprite_info
 from ..core.operations import run_operation
+from ..core.pixel_metrics import PixelGrid, isolated_replacements
+from ..core.region_read import MAX_REGION_PIXELS, check_region_budget
 from ..core.results import EditReceipt, ExportReceipt, SliceTextureDelivery, TextureDelivery
 from ..core.state import get_review_directory, prepare_filename
 from ..core.workflow import build_next_steps
@@ -482,7 +486,11 @@ async def export_slices_to_minecraft(
 
 
 async def import_image_as_layer(*, filename: str = "", image_path: str, layer_name: LayerRef,
-                                frame_index: FrameIndex, x: int = 0, y: int = 0) -> ToolOutput[EditReceipt]:
+                                frame_index: FrameIndex, x: int = 0, y: int = 0,
+                                target_width: PositiveInt | None = None, target_height: PositiveInt | None = None,
+                                chroma_key: HexColor | None = None, chroma_tolerance: Byte | None = None,
+                                alpha_threshold: Annotated[int, Field(ge=1, le=255)] | None = None,
+                                preserve_alpha: bool = True, remove_isolated: bool = False) -> ToolOutput[EditReceipt]:
     """Import an image into an explicit layer/frame of a native project.
 
     Args:
@@ -492,12 +500,74 @@ async def import_image_as_layer(*, filename: str = "", image_path: str, layer_na
         frame_index: Target frame, 1-based
         x: Image left edge, sprite-global
         y: Image top edge, sprite-global
+        target_width: Optional output width. Supply both dimensions for nearest-neighbor resizing.
+        target_height: Optional output height.
+        chroma_key: Optional RGB background color to remove before resizing.
+        chroma_tolerance: Maximum channel difference from chroma_key, 0-255. Defaults to exact matching.
+        alpha_threshold: Remove pixels with alpha below this value before resizing, 1-255.
+        preserve_alpha: Keep the alpha of retained pixels. False makes them opaque and requires alpha_threshold.
+        remove_isolated: Run one diagonal-preserving isolated-pixel cleanup pass after other transforms.
     """
+    if (target_width is None) != (target_height is None):
+        raise ToolError("Provide target_width and target_height together")
+    if chroma_tolerance is not None and chroma_key is None:
+        raise ToolError("chroma_tolerance requires chroma_key")
+    if not preserve_alpha and alpha_threshold is None:
+        raise ToolError("preserve_alpha=false requires alpha_threshold")
+    key = None
+    if chroma_key is not None:
+        color = parse_hex_color(chroma_key)
+        if color is None or color[3] != 255:
+            raise ToolError("chroma_key must be an RGB color")
+        key = color[:3]
+
     filename = prepare_filename(filename)
     image_path = prepare_filename(image_path, anchor=False)
-    execution = await execute_edit_operation(
-        "import_image_as_layer",
-        {"image_path": image_path, "layer_name": layer_name, "frame_index": frame_index, "x": x, "y": y},
-        filename,
-    )
+    arguments = {"image_path": image_path, "layer_name": layer_name, "frame_index": frame_index, "x": x, "y": y}
+    resize_to = (target_width, target_height) if target_width is not None and target_height is not None else None
+    if resize_to is not None or key is not None or alpha_threshold is not None or remove_isolated:
+        with tempfile.TemporaryDirectory(prefix="aseprite-import-") as staging:
+            prepared_path = Path(staging) / "image.png"
+            _prepare_layer_image(image_path, prepared_path, resize_to=resize_to, key=key,
+                                 tolerance=chroma_tolerance or 0, threshold=alpha_threshold,
+                                 preserve_alpha=preserve_alpha, remove_isolated=remove_isolated)
+            execution = await execute_edit_operation("import_image_as_layer", {**arguments, "image_path": str(prepared_path)}, filename)
+    else:
+        execution = await execute_edit_operation("import_image_as_layer", arguments, filename)
     return edit_output(f"Image {image_path} imported on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
+
+
+def _prepare_layer_image(
+    source: str, destination: Path, *, resize_to: tuple[int, int] | None, key: tuple[int, int, int] | None,
+    tolerance: int, threshold: int | None, preserve_alpha: bool, remove_isolated: bool,
+) -> None:
+    try:
+        with Image.open(source, formats=["PNG", "BMP", "WEBP"]) as raster:
+            check_region_budget(Region(width=raster.width, height=raster.height), MAX_REGION_PIXELS)
+            if resize_to is not None:
+                check_region_budget(Region(width=resize_to[0], height=resize_to[1]), MAX_REGION_PIXELS)
+            image = raster.convert("RGBA")
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ToolError(f"Could not read import image '{source}': {exc}") from exc
+
+    if key is not None or threshold is not None:
+        rgba = bytearray(image.tobytes())
+        for offset in range(0, len(rgba), 4):
+            alpha = rgba[offset + 3]
+            matches_key = key is not None and all(abs(rgba[offset + i] - channel) <= tolerance for i, channel in enumerate(key))
+            if matches_key or (threshold is not None and alpha < threshold):
+                rgba[offset + 3] = 0
+            elif not preserve_alpha:
+                rgba[offset + 3] = 255
+        image = Image.frombytes("RGBA", image.size, bytes(rgba))
+    if resize_to is not None:
+        image = image.resize(resize_to, Image.Resampling.NEAREST)
+    if remove_isolated:
+        region = Region(width=image.width, height=image.height)
+        grid = PixelGrid(region, image.tobytes())
+        for x, y, replacement in isolated_replacements(grid, region, protect_diagonals=True):
+            image.putpixel((x, y), replacement)
+    try:
+        image.save(destination)
+    except OSError as exc:
+        raise ToolError(f"Could not stage the processed import image: {exc}") from exc
