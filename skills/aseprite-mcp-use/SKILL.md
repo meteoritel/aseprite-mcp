@@ -1,6 +1,6 @@
 ---
 name: aseprite-mcp-use
-description: Author, edit, review, and export pixel art, sprites, animations, spritesheets, tilemaps, GUI panels, and game textures with the Aseprite MCP server. Trigger whenever creating or modifying .aseprite/.ase files, inspecting external reference PNGs via Aseprite MCP, or delivering pixel-art or UI assets.
+description: Author, edit, review, and export pixel art, sprites, animations, spritesheets, tilemaps, GUI panels, and game textures with the Aseprite MCP server. Trigger whenever creating or modifying .aseprite/.ase files, inspecting or importing external reference PNGs via Aseprite MCP, or delivering pixel-art, animation, or UI assets.
 ---
 
 # Aseprite MCP Workflow
@@ -9,86 +9,95 @@ Author, edit, inspect, and deliver pixel art natively inside `.aseprite` project
 
 ## Invocation Channels & Path Discipline
 
-- **Server MCP tools (`invocation="direct"`)**: Call tools exposed by the `aseprite` MCP server (`create_canvas`, `generate_color_ramp`, `draw_sprite_maps`, `review_frame`, `export_frame`, `search_tools`, `call_tool`, etc.) through your host's MCP tool caller (directly if registered flat, or through the host's MCP dispatcher when MCP tools are lazy-loaded).
-- **Extension tools (`invocation="call_tool"`)**: Discover with `search_tools` and run via the `call_tool` MCP tool (`{"name": "<tool>", "arguments": {...}}`).
-- **Explicit `filename`**: Creating a new sprite updates the session `active_file`. Pass explicit `filename` on every call whenever a session touches more than one sprite.
+- **Server MCP tools (`invocation="direct"`)**: Call tools exposed directly by the `aseprite` MCP server (`create_canvas`, `get_sprite_info`, `add_layer`, `add_group`, `rename_layer`, `delete_layer`, `set_layer_visibility`, `add_frames`, `set_frame_duration_all`, `set_tag`, `get_palette`, `set_palette`, `generate_color_ramp`, `extract_palette`, `draw_sprite_maps`, `draw_sprite_map`, `get_sprite_map`, `get_color_stats`, `import_image_as_layer`, `review_frame`, `review_contact_sheet`, `export_frame`, `export_sprite`, `export_tag`, `run_lua_script`, `search_tools`, `call_tool`).
+- **Extension tools (`invocation="call_tool"`)**: Discover with `search_tools` and run via `call_tool` (`{"name": "<tool>", "arguments": {...}}`).
+- **Explicit project paths**: Creating a new sprite updates the session `active_file`. When working with multiple sprites, pass `filename` to tools that default to the active project. For tools with dedicated path arguments, use those arguments, such as `filenames` on `review_contact_sheet` when comparing files.
 
 ## Branch Before Step 1
 
-Choose project layout and drawing mode from the task shape before initializing:
+Choose project layout, entry path, and drawing mode before initializing:
 
-1. **Single sprite vs. multi-piece set**:
-   - **Single item or character**: Initialize one canvas with `initial_layers`.
-   - **Multi-piece set (equipment set, icon pack, UI kit)**: Author all pieces on **one shared canvas** (e.g., `16x64` vertical or `64x16` horizontal) using `layer_groups` to isolate each piece's layers, `create_slice` to mark each region, `review_contact_sheet(slice_names=...)` to compare side-by-side, and slice export to emit separate PNGs.
+1. **New sprite vs. resuming an existing `.aseprite`**:
+   - **New single sprite or animation**: Initialize one canvas with `create_canvas` (`initial_layers` and `palette` when known).
+   - **New multi-piece set (equipment set, icon pack, UI kit)**: Author all pieces on **one shared canvas** (e.g., `16x64` vertical or `64x16` horizontal) using `layer_groups` to isolate each piece's layers, `create_slice` to mark each region, `review_contact_sheet(slice_names=...)` to compare side-by-side, and slice export to emit separate PNGs.
+   - **Resuming or editing an existing `.aseprite`**: Call `get_sprite_info` first to read the canvas dimensions, frame count, tags, and exact layer paths in `layers[].path`.
 2. **Resolution tier**:
    - **`<=16x16` crisp pixel icons**: Author pixel clusters, selective colored outlines, and shading directly with `draw_sprite_maps` and `generate_color_ramp`. Keep `apply_dither_pattern` and `outline_cel` scoped to isolated masks or larger art where 4-neighbor outlines and noise patterns fit the scale.
    - **`>=32x32` sprites & panels**: Block silhouettes with `draw_geometry` / `draw_polygon` / `draw_ellipse_at` or `draw_bevel_panel`, shade with `generate_color_ramp` / dither tools, and refine details locally with `draw_sprite_map`.
 
 ## 4-Step Pipeline
 
-1. **Step 1 — Init**: Initialize and anchor the `.aseprite` file with `create_canvas` (`initial_layers`, `layer_groups`, and `palette` when known) or `call_tool` -> `create_layered_sprite`.
-   - *Done when*: Receipt returns the exact `filename` and expected `layer_paths`.
-2. **Step 2 — Draw / Edit**: Build shading ramps (`generate_color_ramp`), block geometry or UI frames, and write pixels layer-by-layer (`draw_sprite_maps` / `draw_sprite_map`).
-   - *Done when*: All target cels hold clean silhouettes, separated values, and bounded layers.
-3. **Step 3 — Review**: Render inline PNGs across contrast backgrounds (`review_frame` / `review_contact_sheet`) and track `snapshot_id` via `before_id`.
-   1. **Silhouette and contour**. In `review_frame`, inspect the shape at its intended size and use the grid to locate unintended bumps, gaps, or uneven steps. Fix the base cel or geometry before refining the shading.
-   2. **Values and 1× defects**. Check that the main lit and shadow shapes read at native size. If volume or edges flatten, revise the affected clusters and check the value transitions again.
-   3. **Backgrounds and edit boundaries**. Check the intended background and a contrasting one. Match the baseline region and cels when passing `before_id`. Repair edges that merge into the background and restore pixels outside the requested edit.
-   4. **Asset-specific checks**. Check set alignment, repeating surfaces, or animation when the asset uses them. Repair the affected layer, edge, or frame and repeat the checks that change touches. [Pixel Art Craft](references/pixel-art-craft.md)
-4. **Step 4 — Export**: Deliver PNGs, strips, spritesheets, or slices (`export_frame`, `export_sprite`, `export_tag`, or `call_tool` -> `export_spritesheet` / `export_layers` / `export_minecraft_texture` / `export_slices_to_minecraft`).
-   - *Done when*: Published file paths and expected pixel dimensions are confirmed in the receipt.
+1. **Step 1 — Init / Inspect**: Create and anchor a new `.aseprite` file with `create_canvas` (or `call_tool` -> `create_layered_sprite`), or inspect an existing project with `get_sprite_info`.
+   - *Done when* the project is ready to edit. Creation receipts return `filename` and `layer_paths`. Use `get_sprite_info` to inspect saved canvas dimensions and layer paths.
+2. **Step 2 — Draw / Edit**: Build and store palettes (`generate_color_ramp`, `set_palette`), expand layers or timeline (`add_layer`, `add_group`, `add_frames`, `set_frame_duration_all`, `set_tag`), block geometry or UI frames, and write pixels layer-by-layer (`draw_sprite_maps` / `draw_sprite_map`).
+   - *Done when*: Target cels hold clean silhouettes, separated value groups, and bounded layers.
+3. **Step 3 — Review (Sequential Gates)**: Run `review_frame` / `review_contact_sheet` and track `snapshot_id` via `before_id`. Combine views in one call where possible to avoid redundant round-trips:
+   1. **Gate 1 — Silhouette & contour**: Run `review_frame` with `layer_name="base"`, `preview_mode="layer"`, `diagnostic_views=["silhouette"]`, `show_grid=true`, and `preview_scale="auto"`. For symmetric parts, run `call_tool` -> `inspect_pixel_quality` with `checks=["symmetry"]` and `symmetry_axis`. Shade and add highlights once silhouette negative spaces, step lengths, and symmetry read cleanly.
+   2. **Gate 2 — Values & 1× defects**: Run `review_frame` with `diagnostic_views=["grayscale"]`, `thumbnail_sizes=["native"]`, `preview_scale="auto"` (and temporarily hide `highlight` via `set_layer_visibility` if needed to confirm base/shade volume). *Stop rule*: Fix flat values, pillow/pancake shading, or banding by reshaping clusters—not by adding noise or heavy black outlines.
+   3. **Gate 3 — Backgrounds, quality readings & edit boundaries**: Check target and contrasting `backgrounds` (e.g., `["dark", "light", "checker"]`), pass `before_id` for local edits, and run `call_tool` -> `inspect_pixel_quality` (default checks: `alpha`, `isolated`, `outline`) to catch semi-transparent fringe, edge contrast drops, or stray pixels. Keep intentional single-pixel accents (eye glints, rivets, stars).
+   4. **Gate 4 — Asset-specific checks**: Run only what applies—sets/variants via `review_contact_sheet(scale=1)`, repeating tiles via `review_frame(tile_preview=true, preview_scale="auto")` + `inspect_pixel_quality(checks=["seams"])`, or animations via [Animation & Spritesheets](references/animation-and-spritesheets.md). See [Pixel Art Craft](references/pixel-art-craft.md) for diagnosis and repair rules.
+4. **Step 4 — Export**: Hide or remove scratch/reference layers (`set_layer_visibility` / `delete_layer`), then deliver via `export_frame`, `export_sprite`, `export_tag`, or `call_tool` -> `export_spritesheet` / `export_layers` / `export_minecraft_texture` / `export_slices_to_minecraft`.
+   - *Done when* you have confirmed the published paths in the receipt and checked the exported image dimensions.
 
-## Layer Stack, Shading & Localized Patching
+## Layer Stack, Palettes, Patching & External Images
 
-### Semantic Layer Stack & Isolation
+### Semantic Layer Stack & Management
 
 - Order layers bottom-to-top by visual role: `base` -> `shade` -> `highlight` -> `accents` / `outline`.
 - **Occlusion boundary**: Place `outline` **below** `accents` when decorative accessories protrude past the main silhouette; place `outline` **above** `highlight` when accessories sit strictly inside the contour.
-- **Per-piece group isolation**: In `create_canvas`, pass `layer_groups` (e.g., `[{"name": "helmet", "layers": ["base", "shade", "highlight", "accents", "outline"]}]`) so `outline_cel`, `drop_shadow`, and color adjustments stay isolated to `["helmet", "base"]` without bleeding into adjacent slices.
+- **Per-piece group isolation**: Pass `layer_groups` to `create_canvas` (or expand later with `add_group` and `add_layer`) so `outline_cel`, `drop_shadow`, and color adjustments stay isolated to paths such as `["helmet", "base"]`.
+- **Housekeeping & isolation**: Use `rename_layer` to keep semantic roles clear, `set_layer_visibility` to isolate base/shade layers during review or hide guide overlays, and `delete_layer` to remove scratch layers before export.
 
-### Shading Ramps & GUI Panels
+### Shading Ramps, Stored Palettes & GUI Panels
 
-- `generate_color_ramp` defaults to `tone_mode="cool_shadow"` and `preserve_endpoint_contrast=True`, shifting shadows toward cool hues and protecting light/dark endpoints from collapsing into repeated `#FFFFFF` or `#000000` values (safe for pale fur or pastel creams such as `#F4E6D6`). Switch to `tone_mode="warm_shadow"` or `tone_mode="linear"` when warm shadows or fixed linear hue offsets are desired.
-- For pixel UI panels and slots, call `call_tool` -> `draw_bevel_panel` (`preset`: `"custom"`, `"mc_slot"`, `"mc_panel"`, `"mc_button"`), or define a template slice with `create_slice` + `set_slice_center` and render arbitrary panel sizes via `call_tool` -> `draw_nine_slice_panel`.
+- `generate_color_ramp` defaults to `tone_mode="cool_shadow"` and `preserve_endpoint_contrast=True`, shifting shadows toward cool hues and keeping pale endpoints from collapsing into repeated `#FFFFFF` or `#000000`. Switch to `tone_mode="warm_shadow"` or `tone_mode="linear"` when warm shadows or fixed linear hue offsets are desired.
+- Use `set_palette` to store a planned palette (such as one from `generate_color_ramp`), or pass `sync_palette=true` on `draw_sprite_maps` to store the colors used by that batch. `extract_palette` stores the extracted palette when run on a native project. `quantize_to_palette` uses the sprite's stored palette.
+- For pixel UI panels and slots, call `call_tool` -> `draw_bevel_panel` (`preset`: `"custom"`, `"mc_slot"`, `"mc_panel"`, `"mc_button"`), or define a template slice with `create_slice` + `set_slice_center` and render arbitrary sizes via `call_tool` -> `draw_nine_slice_panel`.
 
 ### Localized Patching & Diff Review (Primary Iteration Loop)
 
-1. Run `review_frame` (`frame_index=1, layer_names=[["base"], ["detail"]], preview_mode="both"`) to inspect composite + raw cels and save `snapshot_id`.
-2. Copy `cel.edit` or target a tight sub-rectangle (`x`, `y`, `rows`, `erase_transparent=true`, `create_if_missing=false`) via `draw_sprite_map` / `draw_sprite_maps` instead of rewriting full canvases.
-3. Combine edit + visual verification in one round-trip with `review={"frame_index": 1, "before_id": "<snapshot_id>", "grid_mode": "none"}` (`EditReview` also supports `show_grid`, `preview_mode`, `layer_name`, `layer_names`, `palette`, `backgrounds`, and `save_preview_to`).
+1. Run `review_frame` with `frame_index=1`, `preview_mode="both"`, and either `layer_name="base"` for one cel or `layer_names=[["base"], ["detail"]]` for several. Save `snapshot_id` for the diff.
+2. Reuse `cel.edit` from a single-layer review or `cels[].edit` from a multi-layer review. For a local patch, set `x`, `y`, and `rows` to the edit rectangle. Set `erase_transparent=true` to clear transparent cells inside it and `create_if_missing=false` to require an existing cel.
+3. Pass the edit to `draw_sprite_map` for a single patch or to `draw_sprite_maps` for a batch. To review a batch in the same call, pass `review={"frame_index": 1, "before_id": "<snapshot_id>", "grid_mode": "none"}` to `draw_sprite_maps`. Include the same `region` for a cropped baseline and select the same layers if you want per-cel diffs.
 
-### External Reference Images (Read-Only)
+### External Reference Images & Draft Import
 
-Pass `.png`, `.bmp`, or `.webp` paths to `review_frame`, `get_sprite_map`, `get_color_stats`, `extract_palette`, or `review_contact_sheet` to inspect references read-only without changing `active_file`.
+- **Read-only reference inspection**: Pass `.png`, `.bmp`, or `.webp` paths to `review_frame`, `get_sprite_map`, `get_color_stats`, `extract_palette`, `review_contact_sheet`, or `call_tool` -> `inspect_pixel_quality` without changing `active_file`.
+- **Import reference or draft onto a layer**: Use `import_image_as_layer` to place an external image into a target layer/frame with optional preprocessing (`target_width` + `target_height` for nearest-neighbor resize, `chroma_key` + `chroma_tolerance` for background removal, `alpha_threshold` + `preserve_alpha` for crisp edges, `remove_isolated=true`). Trace or refine onto native layers, then hide (`set_layer_visibility`) or remove (`delete_layer`) the reference layer before export.
 
 ## Minimal Payload Reference
 
 | Step | Tool | Payload |
 | --- | --- | --- |
 | 1 | `create_canvas` | `{"width": 16, "height": 16, "filename": "D:/art/hero.aseprite", "initial_layers": ["base", "shade", "highlight", "outline"], "palette": ["#1E1428", "#6DC2CA"]}` |
-| 1 (set) | `create_canvas` | `{"width": 16, "height": 64, "filename": "D:/art/set.aseprite", "layer_groups": [{"name": "item_a", "layers": ["base", "shade", "outline"]}, {"name": "item_b", "layers": ["base", "shade", "outline"]}]}` |
+| 1 (resume) | `get_sprite_info` | `{"filename": "D:/art/hero.aseprite"}` |
 | 2 | `draw_sprite_maps` | `{"filename": "D:/art/hero.aseprite", "palette": {"A": "#8B5A2B", "B": "#F2C48D"}, "sync_palette": true, "maps": [{"layer_name": "base", "frame_index": 1, "x": 0, "y": 0, "rows": [".AA.", "AAAA"]}]}` |
-| 2 (patch) | `draw_sprite_map` | `{"filename": "D:/art/hero.aseprite", "layer_name": "highlight", "frame_index": 1, "x": 4, "y": 4, "rows": ["B."], "palette": {"B": "#F2C48D"}, "erase_transparent": true, "create_if_missing": false}` |
-| 3 | `review_frame` | `{"filename": "D:/art/hero.aseprite", "frame_index": 1, "backgrounds": ["dark", "light", "checker"], "preview_scale": "auto", "grid_mode": "none"}` |
+| 2 (patch) | `draw_sprite_map` | `{"filename": "D:/art/hero.aseprite", "layer_name": "base", "frame_index": 1, "x": 1, "y": 0, "rows": ["B."], "palette": {"B": "#F2C48D"}, "erase_transparent": true, "create_if_missing": false}` |
+| 3 (diag) | `review_frame` | `{"filename": "D:/art/hero.aseprite", "frame_index": 1, "backgrounds": ["dark", "light", "checker"], "diagnostic_views": ["silhouette", "grayscale"], "thumbnail_sizes": ["native"], "preview_scale": "auto", "grid_mode": "none"}` |
 | 3 (diff) | `review_frame` | `{"filename": "D:/art/hero.aseprite", "frame_index": 1, "before_id": "<snapshot_id>", "grid_mode": "none"}` |
+| 3 (QA) | `call_tool` (`inspect_pixel_quality`) | `{"name": "inspect_pixel_quality", "arguments": {"filename": "D:/art/hero.aseprite", "frame_index": 1, "checks": ["alpha", "isolated", "outline"]}}` |
 | 4 | `export_frame` | `{"filename": "D:/art/hero.aseprite", "frame_index": 1, "output_filename": "D:/art/hero.png", "scale": 1}` |
 
 ## Scenario Routing
 
 | Scenario | Channel | Tool |
 | --- | --- | --- |
-| Compare sprites, frames, slices, or PNG references side-by-side | MCP | `review_contact_sheet` |
-| Inspect used colors vs. stored palette | MCP | `get_color_stats` / `get_palette` |
-| Measure alpha, isolated colors, exterior edges, seams, and symmetry | `call_tool` | `inspect_pixel_quality` |
+| Inspect canvas size, layer paths, frame count, and tags | MCP | `get_sprite_info` |
+| Manage layers, groups, renaming, deletion, and visibility | MCP | `add_layer` / `add_group` / `rename_layer` / `delete_layer` / `set_layer_visibility` |
+| Build animation frames, uniform timing, and loop tags | MCP | `add_frames` / `set_frame_duration_all` / `set_tag` |
+| Inspect, extract, or lock sprite palettes and color counts | MCP | `get_palette` / `set_palette` / `extract_palette` / `get_color_stats` |
 | Generate shading color ramps (cool/warm shadow or linear) | MCP | `generate_color_ramp` |
-| Recolor a material layer or clean isolated pixels in a selected cel | `call_tool` | `recolor_by_luminance` / `clean_isolated_pixels` |
+| Import external draft/reference PNG with optional resize or chroma-key | MCP | `import_image_as_layer` |
+| Compare sprites, frames, slices, or PNG references side-by-side | MCP | `review_contact_sheet` |
+| Measure alpha, isolated pixels, exterior edges, seams, and symmetry | `call_tool` | `inspect_pixel_quality` |
+| Recolor by luminance rank or clean isolated pixels on a cel | `call_tool` | `recolor_by_luminance` / `clean_isolated_pixels` |
 | Copy layers across `.aseprite` files | `call_tool` | `copy_layers_between_sprites` |
 | 1px outlines & clipped drop shadows | `call_tool` | `outline_native` / `outline_cel` / `drop_shadow` |
 | HSL, brightness/contrast, blur/sharpen/emboss | `call_tool` | `adjust_hsl_native` / `adjust_brightness_contrast` / `apply_convolution` |
 | Bayer dither fills, accents & gradients | `call_tool` | `draw_dither_detail` / `apply_dither_pattern` / `apply_dither_gradient` |
 | Beveled UI panels, slots & 9-slice rendering | `call_tool` | `draw_bevel_panel` / `draw_nine_slice_panel` |
 | Slice bounds, 9-patch metadata, spritesheets & split layers | `call_tool` | `create_slice` / `set_slice_center` / `export_spritesheet` / `export_layers` |
-| Eased animation tweening, oscillation & QA | `call_tool` | `tween_cel_positions_eased` / `oscillate_cel_positions` / `validate_scene` / `audit_animation` / `animation_sanitize` |
+| Eased animation tweening, onion skin, frame diff & QA | `call_tool` | `tween_cel_positions_eased` / `oscillate_cel_positions` / `render_onion_skin` / `compare_frames` / `validate_scene` / `audit_animation` / `animation_sanitize` |
 | Bitmap/TTF pixel text, tilemaps & local HTTP preview | `call_tool` | `draw_text` / `create_tilemap_layer` / `start_preview_server` |
 
 ## Extension Discovery & Lua Escape Hatch
@@ -98,5 +107,6 @@ Pass `.png`, `.bmp`, or `.webp` paths to `review_frame`, `get_sprite_map`, `get_
 
 ## Specialized References
 
-- **Pixel art craft**. Use the review examples when diagnosing 1× defects, aligning variants, or checking repeat and animation continuity. [Pixel Art Craft](references/pixel-art-craft.md)
-- **Minecraft Java Edition textures, item/armor sets & GUI**: Read [`references/minecraft-textures.md`](references/minecraft-textures.md) when authoring MC item/block textures, resolving 16x16 item icons vs. 64x32 worn armor (`layer_1`/`layer_2`), building single-canvas sliced sets, animating `.png.mcmeta` strips, or creating/checking MC HUD/slot GUI assets.
+- **Pixel art craft, quality readings & variants**: Read [Pixel Art Craft](references/pixel-art-craft.md) before authoring new pixel art, diagnosing 1× defects, interpreting `inspect_pixel_quality` metrics, checking repeating tiles, or creating asset variants.
+- **Animation timelines, motion checks & spritesheets**: Read [Animation & Spritesheets](references/animation-and-spritesheets.md) when creating multi-frame animations, applying eased tweens or oscillations, auditing loops with onion skin / `compare_frames` / `audit_animation`, or exporting GIFs, tags, and spritesheets.
+- **Minecraft Java Edition textures, item/armor sets & GUI**: Read [Minecraft Textures](references/minecraft-textures.md) when authoring MC item/block textures, resolving 16x16 item icons vs. 64x32 worn armor (`layer_1`/`layer_2`), building single-canvas sliced sets, animating `.png.mcmeta` strips, or creating/checking MC HUD/slot GUI assets.

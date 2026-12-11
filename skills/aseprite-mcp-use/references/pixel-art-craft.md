@@ -1,39 +1,59 @@
 # Pixel Art Craft
 
-## Silhouette and contour
+Use this guide for static pixel-art craft decisions, 1× visual diagnosis, `inspect_pixel_quality` interpretation, repeating tiles, and asset variants across canvas sizes. For multi-frame timelines and spritesheets, see [Animation & Spritesheets](animation-and-spritesheets.md).
 
-Block the silhouette in a middle color. Reserve the negative spaces that separate parts at the intended viewing size. Use `review_frame` with `thumbnail_sizes=["native"]` for the unscaled read and `show_grid=true` to locate specific steps on the enlarged panel. Use `preview_mode="layer"` and the exact base layer path to inspect a component on its own.
+## Scale Strategy by Canvas Size
 
-Follow the edge across the grid. Keep a straight diagonal's steps regular and let a curved run change step length gradually between designed corners. Inspect both halves of a part whose projection is intentionally symmetric. Adjust the affected coordinates with `draw_sprite_map` or revise the geometry that defines the contour.
+| Scale | Contour & outline | Value clusters & palette | Dithering & surface detail |
+| --- | --- | --- | --- |
+| `<=16×16` | Selective colored outline (Sel-Out) or internal dark border; reserve 1–2px negative spaces that define identity | Tight connected clusters; every color must separate two planes at 1× | Avoid global dithering; use single-pixel specular accents only where they clarify form |
+| `32×32` | Mix crisp outer Sel-Out with lighter internal creases to separate overlapping limbs or parts | Add one midtone transition step per major material before adding surface noise | Keep `draw_dither_detail` / `apply_dither_pattern` scoped to rough materials (stone, cloth, soil) |
+| `64×64+` | Vary outline weight or drop outer outlines in favor of strong silhouette-to-background value contrast | Group broad lit, mid, and shadow planes first; inspect per-group silhouettes via `layer_groups` | Use `apply_dither_gradient` or localized Bayer patterns only after large value shapes read cleanly |
 
-Use `review_frame` on the target frame with `diagnostic_views=["silhouette"]` and `preview_scale="auto"` to isolate the contour. For a symmetric part, call the `inspect_pixel_quality` extension with `checks=["symmetry"]` and a `symmetry_axis` in source coordinates. Review the reported endpoints and inspect interior holes separately.
+## Gate 1: Silhouette & Contour
 
-## Large values at 1×
+Block the silhouette in a middle color on `base`. Reserve the negative spaces and notches that separate parts at the intended viewing size.
 
-Read the large lit, middle, and shadow shapes before adding texture. Inspect the base and shade cels to see whether the form still reads without the highlight layer. In a small sprite, preserve connected clusters and give isolated pixels a specific job. In larger art, use broad value groups to support small details.
+- **Single-call check**: Run `review_frame` with `preview_mode="layer"`, `layer_name="base"`, `diagnostic_views=["silhouette"]`, `thumbnail_sizes=["native"]`, `show_grid=true`, `preview_scale="auto"`.
+- **Contour steps**: Follow edges across the grid—straight diagonals keep uniform step lengths; smooth curves change step length monotonically between intentional corners. Fix bumps or creases by moving coordinates with `draw_sprite_map` or revising base geometry before shading.
+- **Intentional symmetry**: Only mirror projections that are genuinely symmetric; shade and surface markings still follow the scene light. Check symmetric extents with `call_tool` -> `inspect_pixel_quality`:
+  - Pass `checks=["symmetry"]` and `symmetry_axis={"orientation": "vertical", "coordinate": 7.5}` (use `.5` for even-width centers, e.g., `7.5` on a `16`-wide sprite, or integer coordinates for odd-width centers; coordinates are 0-based in source space).
+  - Inspect sampled pairs of deviating edge coordinates and verify interior cutouts visually.
 
-Request `diagnostic_views=["grayscale"]` in `review_frame` and use `preview_scale=1` when it fits the image budget. The default `inspect_pixel_quality` checks report alpha, isolated colors, and exterior edge values. Use those readings to locate areas for visual review and keep intentional isolated accents.
+## Gate 2: Large Values & 1× Defects
 
-| At 1× | Local edit |
+Establish large lit, middle, and shadow planes before adding texture. Temporarily hide `highlight` with `set_layer_visibility(layer_name="highlight", visible=false)` to confirm the form still reads without specular accents, then restore visibility.
+
+- **Single-call check**: Run `review_frame` with `diagnostic_views=["grayscale"]`, `thumbnail_sizes=["native"]`, `preview_scale="auto"`, `grid_mode="none"`.
+
+| Symptom at 1× | Local grid fix |
 | --- | --- |
-| The center bulges everywhere and the light seems to follow the border (pillow shading). | Give the turning or shaded side one broad cluster and merge bands that add no useful form. |
-| Bright and dark halves meet but the changing surface looks flat (pancake shading). | Change the width or direction of the light cluster at the surface turn. |
-| Adjacent stair ends align into a thick stripe (banding). | Offset one cluster end or join it to a larger value shape. |
-| A diagonal looks jagged in color while its silhouette reads cleanly. | Try one intermediate color where two long steps meet. Keep it if both clusters still read distinctly at 1×. |
-| A gradient looks grainy or loses the edge. | Rejoin the large clusters. Apply `draw_dither_detail` through `call_tool` only where the material needs a textured transition. |
+| Center bulges everywhere; light hugs the entire border (**pillow shading**). | Assign one broad shadow cluster to the side turning away from the light and merge concentric bands back into their parent planes. |
+| Lit and dark halves meet, yet a curved or angled surface reads flat (**pancake shading**). | Shift, taper, or redirect the lit cluster where the surface angle turns. |
+| Adjacent stair-step ends align into a thick staircased ribbon (**banding**). | Offset one cluster's step boundary or merge the narrow band into the larger value plane. |
+| An interior diagonal looks jagged in color while its silhouette is smooth. | Place one intermediate value pixel at the meeting point of two long steps; revert if adjacent planes fuse at 1×. |
+| A transition looks grainy or borders turn muddy gray. | Restore solid clusters first, then apply `call_tool` -> `draw_dither_detail` only on rough materials that need grain. |
 
-## Backgrounds and change review
+## Gate 3: Backgrounds, Quality Metrics & Edit Boundaries
 
-Use `review_frame` with the actual scene color, a contrasting dark or light background, and a checker where transparency matters. Locate a disappearing edge before changing its neighboring values. For a local patch, capture a baseline that covers the entire area to protect. Keep file, frame, region, and cel selection consistent when reviewing with `before_id`. The reported changes should be confined to the intended area.
+- **Contrast backgrounds**: Run `review_frame` with the actual scene color (`#RRGGBB` or preset), a contrasting dark/light background, and `"checker"` whenever transparency matters. If a contour segment disappears against a background, adjust only the border value contrast along that segment.
+- **Interpreting `inspect_pixel_quality`** (default `checks=["alpha", "isolated", "outline"]`):
+  - `alpha`: Check `semi_transparent` (`0 < alpha < 255`) whenever hard-edged cutout transparency is required; semi-transparent pixels are expected only for intentional glass, glow, fog, or soft shadows.
+  - `outline`: Compare top/bottom/left/right exterior edge averages against your intended light direction—lit edges should read brighter than shaded edges, and avoid flat uniform `#000000` outlines unless the style specifically calls for ink black.
+  - `isolated`: Review reported coordinates before cleaning. Keep intentional isolated pixels (eye glints, metal rivets, stars, 1px speculars). Only call `call_tool` -> `clean_isolated_pixels` with an explicit `layer_name` (and tight `region` on larger canvases) with `protect_diagonals=true` to remove genuine stray noise.
+- **Localized edit boundaries**: Keep `filename`, `frame_index`, `region`, and cel selection consistent when reviewing with `before_id`. Confirm reported `changes` stay inside the requested edit area and original thickness is preserved.
 
-## Asset-specific checks
+## Gate 4: Repeating Tiles & Asset Variants
 
-- **Sets and variants**. Use `review_contact_sheet(scale=1)` with the applicable file, frame, or slice selection. Compare alignment, outline thickness, and anchors at the same scale.
-- **Repeating surfaces**. Choose one complete repeat unit as the region. Run `review_frame` on the target frame with `tile_preview=true` and `preview_scale="auto"` and trace lines across joins. Use `inspect_pixel_quality` with `checks=["seams"]` to locate opposite-edge differences. Inspect the repeated pattern visually for periodic bright or dark clusters.
-- **Animation**. Review selected frames with `review_contact_sheet(frame_indices=...)`. Use `compare_frames` through `call_tool` to locate changed pixels across key frames. Check that fixed anchors stay in place and review the last-to-first transition at the intended playback timing.
+- **Repeating surfaces (tiles & seamless backgrounds)**:
+  - Set `region` to one complete repeat unit and run `review_frame` with `tile_preview=true`, `preview_scale="auto"`, `grid_mode="none"`.
+  - Trace major veins/lines across opposite edges and scan for periodic bright or dark spots.
+  - Run `call_tool` -> `inspect_pixel_quality` with `checks=["seams"]` on the tile `region` to measure left/right and top/bottom edge jumps.
+- **Sets & variants**:
+  - Compare pieces at native scale with `review_contact_sheet(scale=1)` (using `filenames`, `frame_indices`, or `slice_names`) to verify silhouette footprint, outline weight, and shared anchors.
 
-| Variant | Preserve | Verify |
+| Variant type | What to preserve & tool to use | How to verify |
 | --- | --- | --- |
-| Same shape, different colors | Keep contours, Alpha, and cluster positions. Use `recolor_by_luminance` through `call_tool` for a target ramp, or `remap_colors_in_cel_range` for explicit color pairs. | Compare corresponding value groups and check that major planes remain distinct. |
-| Local state | Use the same canvas and edit the selected region with `draw_sprite_map`. | Compare against `before_id` and check that the unedited area stays pixel-identical. |
-| Shape change | Keep the intentional anchor and shared material colors. Draw the new silhouette and exposed surfaces on the relevant cels. | Compare silhouettes first, then inspect new edges and overlaps in color. |
+| **Same shape, new color** | Keep silhouette, alpha, and cluster layout. Use `call_tool` -> `recolor_by_luminance` with a `target_palette` from `generate_color_ramp` on the target leaf image layer. Use `remap_colors_in_cel_range` for explicit color pairs. | Compare side-by-side at 1× and confirm major value planes stay separated if the target ramp has fewer steps. |
+| **Local state change** | Edit a tight rectangle with `draw_sprite_map` using `x`, `y`, and `rows`. | Review the full canvas before and after the patch using `before_id`. Check that `changed_bounds` stays within the edit rectangle. |
+| **Shape / stage change** | Keep the shared anchor and material palette; redraw the new silhouette and exposed faces on the relevant cels. | Compare silhouettes first (`diagnostic_views=["silhouette"]`), then check new overlaps and anchors at 1×. |

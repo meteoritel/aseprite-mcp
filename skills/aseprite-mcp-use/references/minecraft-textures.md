@@ -1,6 +1,6 @@
 # Minecraft Java Edition Texture & GUI Guide
 
-Consult this reference when authoring Minecraft Java Edition item/block textures, armor/equipment sets, animated strips, or HUD/GUI panels.
+Consult this reference when authoring Minecraft Java Edition item/block textures, armor/equipment sets, animated strips, or HUD/GUI panels. For general pixel craft, 1× defect diagnosis, and seamless tile checks, see [Pixel Art Craft](pixel-art-craft.md); for general animation authoring and QA, see [Animation & Spritesheets](animation-and-spritesheets.md).
 
 ## Disambiguate Deliverable Scope First
 
@@ -9,16 +9,17 @@ When a request asks for a **Minecraft armor or equipment set**, confirm which re
 - **Inventory item icons (`16x16`)**: `textures/item/<piece>.png` (helmet, chestplate, leggings, boots icons displayed in hotbar/inventory).
 - **Worn entity armor maps (`64x32`)**: `textures/models/armor/<name>_layer_1.png` (helmet, chestplate, boots) and `<name>_layer_2.png` (leggings) UV-mapped onto the player armor model.
 
-## Craft Guidelines by Resolution
+## JAPPA Style & Resolution Guidelines
 
-### `16x16` Item Icons
+### `16x16` Item Icons & Standard Blocks
 
-- **Margins & silhouette**: Leave 1-2px transparent breathing room around outer edges unless the item deliberately extends to corners (e.g., long swords/tools).
-- **Lighting & outlines**: Anchor primary light from top-left and apply selective colored outlines (shift outline hue darker/cooler from adjacent fill) instead of uniform heavy black borders.
+- **Vanilla 1× side-by-side calibration**: Run `review_contact_sheet` with `{"filenames": ["D:/art/item.aseprite", "D:/art/vanilla_ref.png"], "scale": 1, "backgrounds": ["mc_hud", "mc_slot"]}` using a same-version, same-use vanilla texture. Compare silhouette footprint, major value shapes, and contrast against neighboring pack assets.
+- **Soft color density reference**: Start with roughly up to 8 visible colors for a standalone `16x16` item icon, up to 16 for a standard block face, or 16–28 for a `32x32` asset. Confirm each color separates two planes at 1×.
+- **Margins & lighting**: Leave 1–2px transparent breathing room around `16x16` item icons unless the item deliberately extends to corners (e.g., long swords/tools). Anchor primary icon light from top-left and apply selective colored outlines (darker/cooler than adjacent fill) instead of uniform heavy `#000000` borders.
 - **Material cues**:
   - **Fur / plush / cloth**: Break rigid straight contour runs with 1px stepped notches and soft cool-tinted shadow transitions (`generate_color_ramp` with default `tone_mode="cool_shadow"`).
   - **Metal / gem / glass**: Use crisp specular highlights and higher value contrast between midtone and highlight steps.
-  - **Wood / stone**: Follow directional grain clusters; reserve Bayer dithering (`apply_dither_pattern`) for `>=32x32` surfaces or tightly scoped single-item regions so small icons stay crisp.
+  - **Wood / stone**: Follow directional grain clusters; reserve Bayer dithering (`apply_dither_pattern`) for `>=32x32` surfaces or tightly scoped regions so small icons stay crisp.
 
 ### `32x32+` Textures & GUI Surfaces
 
@@ -42,25 +43,24 @@ Author multi-piece `16x16` sets on **one stacked canvas** (`16x64` or `64x16`) s
 ## MC GUI Authoring & Multi-Background Preview
 
 - **Author MC slots & frames**:
-  - `call_tool` -> `draw_bevel_panel` with `preset="mc_slot"` (`18x18` recessed slot: `#8B8B8B` fill, `#373737` top-left bevel, `#FFFFFF` bottom-right bevel), `preset="mc_panel"` (`#C6C6C6` panel with `cut_1px` `#000000` border and 2px highlight/shadow bevel), or `preset="mc_button"`.
+  - Pass `width` and `height` to `call_tool` -> `draw_bevel_panel`, such as `width=18, height=18` for a slot. Use `preset="mc_slot"` for `#8B8B8B` fill, `#373737` top-left bevel, and `#FFFFFF` bottom-right bevel. Use `preset="mc_panel"` for a `#C6C6C6` panel with a `cut_1px` `#000000` border and 2px bevel, or use `preset="mc_button"` for a button.
   - For custom reusable UI textures, mark center stretch bounds with `create_slice` + `set_slice_center` and render arbitrary panel dimensions via `call_tool` -> `draw_nine_slice_panel`.
 - **Preview presets**:
   - `mc_hud`: Dark HUD panel background (`#303034`).
   - `mc_slot`: Standard inventory slot gray (`#8B8B8B`).
   - `mc_dark`: Deep dark background (`#0E161C`).
   - Item/icon inspection: `review_frame` -> `{"filename": "D:/art/item.aseprite", "frame_index": 1, "backgrounds": ["mc_dark", "mc_slot", "light", "checker"], "preview_scale": "auto", "thumbnail_sizes": ["native", 32], "grid_mode": "none"}`.
-  - Side-by-side reference check at 1×. Run `review_contact_sheet` with `{"filenames": ["D:/art/item.aseprite", "D:/art/vanilla_ref.png"], "scale": 1, "backgrounds": ["mc_hud", "mc_slot"]}`. Choose a reference from the target game version and the same asset use. Compare silhouette footprint, major value shapes, and contrast with neighboring pack assets.
 
-## Review by Asset Use
+## Minecraft-Specific Asset Checks
 
-- **JAPPA-style color density**. Use the original assets and the project's own palette as the guide. For an initial comparison, try up to roughly 16 visible colors for a standard block face, up to 8 for a standalone item icon, or 16–28 for a 32×32 asset. Check what each color contributes at the intended size.
-- **Continuous block faces**. Set `region` to one complete tile and run `review_frame` on the target frame with `tile_preview=true` and `preview_scale="auto"`. Trace the major texture lines across the applicable axes and look for repeating spots. Use `call_tool` → `inspect_pixel_quality` with `checks=["seams"]` to locate differences. For connected textures, assemble the actual configured tiles in an editable proof and check isolated, horizontal, vertical, and supported corner combinations.
-- **Entity UVs and worn armor**. Check texel density and orientation on the target model. Reinspect each face that shares UV coordinates after a localized edit. Rotate through the six viewing directions to check shared edges, face values, and how the game's lighting reads across surfaces.
-- **Animated textures and fluids**. Review keys and the last-to-first transition with `review_contact_sheet(frame_indices=...)` or `call_tool` → `compare_frames`. Check that still and flowing assets retain their intended direction and speed at their own display scale. Verify the actual playback order and frame timing in the game or pack preview.
+- **Connected textures (CTM)**: Beyond single-tile `tile_preview=true` and `checks=["seams"]` (see [Pixel Art Craft](pixel-art-craft.md)), assemble actual configured tiles in an editable proof to verify isolated, horizontal, vertical, and supported corner joins.
+- **Entity UVs & worn armor**: Verify texel density and face orientation on the target model. Re-check every face sharing UV coordinates after localized edits, and inspect all six viewing directions—the top-left of a flat UV sheet is not the universal light direction for every 3D face.
+- **Animated blocks & fluids**: Check `still` and `flowing` variants at their respective display scales for flow direction, speed, and loop wrap-around (see [Animation & Spritesheets](animation-and-spritesheets.md)), and confirm playback order/timing in-game.
 
 ## Java Edition Delivery Rules
 
 - **Single static or animated texture (`export_minecraft_texture`)**:
-  - Single frame outputs a canvas-sized `.png`; pass `emit_mcmeta="always"` when an empty `{}` `.png.mcmeta` sidecar is required for a static frame.
-  - Multi-frame timelines or `tag_name` export an unpadded vertical strip with `.png.mcmeta` using 0-based frame indices and exact game ticks (`duration_ms` MUST be a positive multiple of `50` ms via `set_frame_duration` / `set_frame_duration_all`).
+  - `frame_index` selects a single frame and `tag_name` selects a tag. Pass at most one of these to choose a subset. By default, the tool selects the full timeline.
+  - A single selected frame produces a canvas-sized `.png`. Pass `emit_mcmeta="always"` to also write an empty `{}` `.png.mcmeta` sidecar.
+  - Multiple selected frames produce an unpadded vertical strip with `.png.mcmeta` using 0-based strip indices and exact game ticks. Set `duration_ms` to a positive multiple of 50 using `call_tool` -> `set_frame_duration` or the core `set_frame_duration_all` tool.
 - **Mod icons / documentation renders**: Use `export_frame` (`{"filename": "...", "frame_index": 1, "output_filename": "...", "scale": 4}`) or `export_sprite` rather than `export_minecraft_texture`.
