@@ -156,6 +156,10 @@ def lock_frame_review(args: Mapping[str, Any]) -> ResourceLocks:
     ])
 
 
+def lock_onion_skin(args: Mapping[str, Any]) -> ResourceLocks:
+    return _merge_locks([(_canonical_key(args["filename"]), False), _preview_lock(args["output_filename"])])
+
+
 def lock_contact_sheet(args: Mapping[str, Any]) -> ResourceLocks:
     filenames = args["filenames"]
     if filenames:
@@ -217,6 +221,14 @@ def lock_group_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
         (_canonical_key(args["filename"]), False),
         *((_canonical_key(target.output_filename, allow_active=False), True) for target in args["targets"]),
     ])
+
+
+def lock_animation_gif_export(args: Mapping[str, Any]) -> ResourceLocks:
+    locks = lock_group_sprite_export(args)
+    for target in args["targets"]:
+        if target.preview is not None:
+            locks.append((_canonical_key(target.preview.output_filename, allow_active=False), True))
+    return _merge_locks(locks)
 
 
 def lock_sprite_copy(args: Mapping[str, Any]) -> ResourceLocks:

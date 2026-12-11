@@ -99,6 +99,22 @@ function animation.set_frame_duration_all(args, output)
     return project.save(spr, output, {})
 end
 
+function animation.set_frame_durations(args, output)
+    local sprite = assert(app.activeSprite, "No active sprite")
+    local selected = {}
+    for _, entry in ipairs(args.frames) do
+        local frame = cels.require_frame(sprite, entry.frame_index)
+        if selected[entry.frame_index] then error("Duplicate frame index: " .. entry.frame_index) end
+        selected[entry.frame_index] = {frame = frame, seconds = entry.duration_ms / 1000}
+    end
+    app.transaction(function()
+        for _, edit in pairs(selected) do
+            edit.frame.duration = edit.seconds
+        end
+    end)
+    return project.save(sprite, output, {})
+end
+
 function animation.set_layer_visibility(args, output)
     local spr = assert(app.activeSprite, "No active sprite")
 
@@ -209,24 +225,33 @@ end
 function animation.offset_cel_positions(args, output)
     local spr = assert(app.activeSprite, "No active sprite")
 
-    local target_layer = layers.require_existing(spr, args.layer_name)
-
     local start_idx = args.start_frame
     local end_idx = args.end_frame
     require_frame_range(spr, start_idx, end_idx)
+    local frames = spr.frames
+    local targets, paths, seen = {}, {}, {}
+    for index, ref in ipairs(args.layer_names) do
+        local layer = layers.require_existing(spr, ref)
+        local path = layers.path(layer)
+        local key = layers.ref_text(path)
+        if seen[key] then error("Duplicate layer: " .. key) end
+        seen[key] = true
+        targets[index], paths[index] = layer, path
+    end
 
     app.transaction(function()
-        for fi = start_idx, end_idx do
-            local frame = spr.frames[fi]
-            local cel = target_layer:cel(frame)
-            if cel then
-                local pos = cel.position
-                cel.position = Point(pos.x + args.dx, pos.y + args.dy)
+        for _, layer in ipairs(targets) do
+            for fi = start_idx, end_idx do
+                local cel = layer:cel(frames[fi])
+                if cel then
+                    local pos = cel.position
+                    cel.position = Point(pos.x + args.dx, pos.y + args.dy)
+                end
             end
         end
     end)
 
-    return project.save(spr, output, {layers.path(target_layer)})
+    return project.save(spr, output, paths)
 end
 
 function animation.create_cel(args, output)

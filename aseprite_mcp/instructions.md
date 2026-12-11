@@ -7,7 +7,7 @@
 - **FOLLOW THE 4-STEP ORDER**:
   1. **Step 1 (Init)**: Run `create_canvas`, or discover `create_layered_sprite` or `create_atlas_project` and invoke it with `call_tool`, to create and anchor an active `.aseprite` project. (Skip Step 1 only when inspecting an existing `.aseprite` file or read-only `.png`/`.bmp`/`.webp` image with an explicit `filename`.)
   2. **Step 2 (Draw / Edit)**: Run `draw_sprite_maps`, `draw_sprite_map`, `add_layer`, `add_group`, `add_frames`, or extension tools via `call_tool`. Search `search_tools` before writing `run_lua_script`.
-  3. **Step 3 (Review)**: Run `review_frame` (or `review_contact_sheet`) to inspect rendered PNGs and verify visual output. Reuse `snapshot_id` via `before_id` when iterating.
+  3. **Step 3 (Review)**: Run `review_frame` or `review_contact_sheet` to inspect rendered PNGs. For frame diffs, pass the `snapshot_id` from `review_frame` as `before_id`. Contact sheets return comparison entries and an inline PNG.
   4. **Step 4 (Export)**: Run `export_sprite`, `export_frame`, `export_tag`, or discover specialized exports using `search_tools` with category `export`.
 - **EXPLICIT `filename` DISCIPLINE**: Omit `filename` only in sequential single-file edits. Pass explicit `filename` on every call whenever multiple projects exist or run in parallel.
 - **FOLLOW `next` & RECOVERY**: Successful responses include machine-readable `next` suggestions; out-of-order calls return the missing prerequisite and target step.

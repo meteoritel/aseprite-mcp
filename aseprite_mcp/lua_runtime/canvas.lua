@@ -182,11 +182,4 @@ function canvas.add_frame(_, output)
     return project.save(sprite, output, {})
 end
 
-function canvas.set_frame_duration(args, output)
-    local sprite = assert(app.activeSprite, "No active sprite")
-    local frame = cels.require_frame(sprite, args.frame_index)
-    app.transaction(function() frame.duration = args.duration_ms / 1000 end)
-    return project.save(sprite, output, {})
-end
-
 return canvas

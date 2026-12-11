@@ -1,6 +1,9 @@
-from mcp.server.mcpserver.exceptions import ToolError
+from typing import Annotated
 
-from ..core.contracts import Byte, FrameIndex, LayerRef, PositiveInt, ToolOutput
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from ..core.contracts import OFFSET_LAYER_SELECTION, Byte, ContractModel, FrameIndex, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.inspection import read_sprite_info
 from ..core.results import EditReceipt, SpriteInfo
@@ -40,6 +43,28 @@ async def set_frame_duration_all(filename: str = "", *, duration_ms: PositiveInt
         "set_frame_duration_all", {"duration_ms": duration_ms,}, filename,
     )
     return edit_output(f"Set duration of all frames to {duration_ms}ms in {filename}", filename, execution, None)
+
+
+class FrameDurationEdit(ContractModel):
+    frame_index: FrameIndex
+    duration_ms: PositiveInt
+
+
+async def set_frame_durations(
+    filename: str = "", *, frames: Annotated[list[FrameDurationEdit], Field(min_length=1)],
+) -> ToolOutput[EditReceipt]:
+    """Set individual durations for multiple frames in one native edit.
+
+    Args:
+        filename: Aseprite file to modify, defaulting to the active project.
+        frames: Distinct 1-based frame indices and positive durations in milliseconds.
+    """
+    filename = prepare_filename(filename)
+    execution = await execute_edit_operation(
+        "set_frame_durations", {"frames": [frame.model_dump() for frame in frames]}, filename,
+    )
+    return edit_output(f"Set frame durations in {filename}", filename, execution)
+
 
 async def set_layer_visibility(filename: str = "", *, layer_name: LayerRef, visible: bool = True) -> ToolOutput[EditReceipt]:
     """Set layer visibility by name.
@@ -148,24 +173,33 @@ async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start
     )
     return edit_output(f"Tweened cel positions on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
 
-async def offset_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, dx: int, dy: int) -> ToolOutput[EditReceipt]:
+async def offset_cel_positions(
+    filename: str = "", *, layer_name: LayerRef | None = None,
+    layer_names: Annotated[list[LayerRef], Field(min_length=1)] | None = None,
+    start_frame: FrameIndex, end_frame: FrameIndex, dx: int, dy: int,
+) -> ToolOutput[EditReceipt]:
     """Offset cel positions by a delta across a frame range.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
-        layer_name: Layer name to target
+        layer_name: Single layer name or exact path. Mutually exclusive with layer_names.
+        layer_names: Multiple layer names or exact paths. Missing cels are skipped.
         start_frame: Starting frame index (1-based)
         end_frame: Ending frame index (1-based, inclusive)
         dx: X delta in pixels
         dy: Y delta in pixels
     """
+    selection = OFFSET_LAYER_SELECTION.select({"layer_name": layer_name, "layer_names": layer_names})
+    selected_layers = [layer_name] if selection == "layer_name" else layer_names
     filename = prepare_filename(filename)
 
     execution = await execute_edit_operation(
-        "offset_cel_positions", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame, "dx": dx,
-         "dy": dy,}, filename,
+        "offset_cel_positions",
+        {"layer_names": selected_layers, "start_frame": start_frame, "end_frame": end_frame, "dx": dx, "dy": dy},
+        filename,
     )
-    return edit_output(f"Offset cel positions by ({dx}, {dy}) on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
+    return edit_output(f"Offset cel positions by ({dx}, {dy}) in frames {start_frame}-{end_frame} of {filename}",
+                       filename, execution)
 
 async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int=0, y: int=0) -> ToolOutput[EditReceipt]:
     """Create an empty cel on a layer/frame.
@@ -277,7 +311,11 @@ async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_f
     execution = await execute_edit_operation(
         "set_tag", {"from_frame": from_frame, "to_frame": to_frame, "name": name, "direction": ani_dirs[direction],}, filename,
     )
-    return edit_output(f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}", filename, execution, None)
+    next_steps = build_next_steps("set_tag", arguments={
+        "filename": filename, "from_frame": from_frame, "to_frame": to_frame,
+    })
+    return edit_output(f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}",
+                       filename, execution, next_steps=next_steps)
 
 async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, replace: bool = True) -> ToolOutput[EditReceipt]:
     """Copy cels from a source frame to a range of frames for specific layers.

@@ -1,56 +1,60 @@
-import os
-from typing import Literal
+from pathlib import Path
+from typing import Annotated, Literal
+import uuid
 
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult
 
-from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, NonnegativeInt, PositiveInt, ToolOutput, validate_export_scale
+from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, NonnegativeInt, PositiveInt, ToolOutput, image_tool_result
+from ..core.frame_review import publish_preview, resolve_save_preview_path
 from ..core.image_read import is_raster_image, raster_color_stats
 from ..core.operations import run_operation
+from ..core.preview_render import AUTO_PREVIEW_MAX_PIXELS
 from ..core.results import ChangedBounds, ColorStats, ExportReceipt, FrameDifference
-from ..core.state import prepare_filename
+from ..core.state import get_review_directory, prepare_filename
 
 
-async def render_onion_skin(filename: str = "", *, frame_index: FrameIndex, output_filename: str, before: NonnegativeInt = 1, after: NonnegativeInt = 1, scale: ExportScale = 4, ghost_opacity: Byte = 100) -> ToolOutput[ExportReceipt]:
-    """Render a frame with neighboring frames as translucent onion-skin ghosts.
+class OnionSkinReview(ExportReceipt):
+    preview_png: str
+    preview_scale: int
+    preview_lifetime: Literal["session"] = "session"
 
-    Produces a PNG of the given frame composited over ghosted copies of
-    the surrounding frames — the batch-mode equivalent of Aseprite's
-    onion skinning. Essential for checking motion continuity while
-    animating: export it, open the PNG, and verify the in-between
-    positions line up.
+
+async def render_onion_skin(
+    filename: str = "", *, frame_index: FrameIndex, output_filename: str = "", before: NonnegativeInt = 1,
+    after: NonnegativeInt = 1, scale: ExportScale = 4, ghost_opacity: Byte = 100,
+) -> Annotated[CallToolResult, ToolOutput[OnionSkinReview]]:
+    """Review a frame over translucent neighboring frames in an inline PNG.
 
     Args:
         filename: Aseprite file to read (optional; defaults to the session's active file)
         frame_index: Frame to render, starting at 1
-        output_filename: Output PNG path
+        output_filename: Optional persistent PNG path. The inline preview also lives for the session.
         before: Number of previous frames to ghost (default 1)
         after: Number of following frames to ghost (default 1)
         scale: Integer nearest-neighbor scale factor (default 4)
         ghost_opacity: Opacity of ghost frames, 0-255 (default 100)
     """
     filename = prepare_filename(filename)
-    if not output_filename:
-        raise ToolError("output_filename is required")
-    output_filename = prepare_filename(output_filename, must_exist=False, anchor=False)
-    validate_export_scale(scale)
-    if not (0 <= ghost_opacity <= 255):
-        raise ToolError("ghost_opacity must be between 0 and 255")
-    if before < 0 or after < 0:
-        raise ToolError("before and after must be >= 0")
-    if not output_filename.lower().endswith(".png"):
-        output_filename = f"{output_filename}.png"
-
-    await run_operation(
-        "render_onion_skin",
-        {"frame_index": frame_index, "output": os.path.abspath(output_filename), "before": before,
-         "after": after, "scale": scale, "ghost_opacity": ghost_opacity},
-        Literal[True], filename=filename,
-    )
-    if not os.path.isfile(output_filename):
-        raise ToolError("Aseprite did not save the onion-skin PNG")
-    return ToolOutput(summary=f"Onion-skin render of frame {frame_index} "
-                      f"(-{before}/+{after} ghosts) saved to {output_filename} at {scale}x",
-                      data=ExportReceipt(files=[output_filename]))
+    saved_preview = resolve_save_preview_path(output_filename)
+    preview = Path(get_review_directory()) / f"onion-{uuid.uuid4().hex}.png"
+    try:
+        await run_operation(
+            "render_onion_skin",
+            {"frame_index": frame_index, "output": str(preview), "before": before, "after": after,
+             "scale": scale, "ghost_opacity": ghost_opacity, "max_pixels": AUTO_PREVIEW_MAX_PIXELS},
+            Literal[True], filename=filename,
+        )
+        if not preview.is_file():
+            raise ToolError("Aseprite did not save the onion-skin PNG")
+        encoded = preview.read_bytes()
+        if saved_preview is not None:
+            publish_preview(preview, saved_preview)
+        data = OnionSkinReview(files=[str(saved_preview or preview)], preview_png=str(preview), preview_scale=scale)
+        return image_tool_result(ToolOutput(summary=f"Onion-skin review of frame {frame_index} at {scale}x", data=data), [encoded])
+    except BaseException:
+        preview.unlink(missing_ok=True)
+        raise
 
 
 class _FrameComparison(ContractModel):

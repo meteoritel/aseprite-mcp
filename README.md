@@ -7,7 +7,7 @@
 - **绘制与编辑**：绘制像素、图形和字符网格，一步建布并同步色板，从复合网格创建可编辑的分层工程，跨工程复用图层，管理调色板与特效，导入图片。
 - **制作动画**：编辑帧和图层内容，设置帧时长、播放区间与缓动补间。
 - **读取与审阅**：回读像素，支持多背景模拟（深暗 HUD / 物品槽 / 棋盘格）与坐标网格、`review_contact_sheet` 多文件/多帧/参考图横向拼图对比、外部 `.png` 零冷启动只读检查，以及帧间差异与颜色统计。
-- **导出交付**：输出 PNG、GIF、精灵表及 Minecraft Java Edition 纹理。单件静态纹理默认发布 PNG，动画和命名切片同时发布 `.png.mcmeta`。
+- **导出交付**：输出 PNG、GIF、精灵表及 Minecraft Java Edition 纹理。图层组和命名切片可批量导出 GIF，支持独立的最近邻放大动画预览。Minecraft 动画和静态切片纹理含 `.png.mcmeta`。 [动画导出](skills/aseprite-mcp-use/references/animation-and-spritesheets.md#4-exporting-animations--spritesheets)
 - **文字与瓦片**：绘制文字，编辑 tilemap 和 slice。
 
 核心工具的定义由 MCP `tools/list` 提供。`search_tools` 浏览目录和调用入口，指定 `detail="full"` 可查参数和示例。配套的运行时指令与独立安装技能见 [运行指令](aseprite_mcp/instructions.md) 与 [配套 Skill](skills/aseprite-mcp-use/SKILL.md)。

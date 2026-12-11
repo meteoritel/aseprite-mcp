@@ -185,6 +185,8 @@ async def set_frame_duration(filename: str = "", *, frame_index: FrameIndex, dur
     if duration_ms <= 0:
         raise ToolError("Duration must be > 0")
 
-    execution = await execute_edit_operation("set_frame_duration", {"frame_index": frame_index, "duration_ms": duration_ms}, filename)
+    execution = await execute_edit_operation(
+        "set_frame_durations", {"frames": [{"frame_index": frame_index, "duration_ms": duration_ms}]}, filename,
+    )
 
     return edit_output(f"Frame {frame_index} duration set to {duration_ms}ms in {filename}", filename, execution, frame_index)

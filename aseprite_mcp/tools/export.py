@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from hashlib import file_digest
 from ntpath import isreserved
 from pathlib import Path
-import tempfile
 from typing import Annotated, Literal
 
 from PIL import Image
@@ -21,12 +20,17 @@ from pydantic import Field
 from ..core.colors import parse_hex_color
 from ..core.commands import AsepriteCommand
 from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor, LayerPath, LayerRef, Point, PositiveInt, Region, ToolOutput, validate_export_scale
-from ..core.editing import edit_output, execute_edit_operation, native_project_path, validate_native_project
+from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operation, native_project_path, validate_native_project
+from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info
 from ..core.operations import run_operation
 from ..core.pixel_metrics import PixelGrid, isolated_replacements
+from ..core.preview_render import AUTO_PREVIEW_MAX_PIXELS
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget
-from ..core.results import EditReceipt, ExportReceipt, SliceTextureDelivery, TextureDelivery
+from ..core.results import (
+    AnimationGifDelivery, AnimationGifExportReceipt, EditReceipt, ExportReceipt, GifArtifact, GifExportReceipt,
+    SliceTextureDelivery, TextureDelivery,
+)
 from ..core.state import get_review_directory, prepare_filename
 from ..core.workflow import build_next_steps
 
@@ -148,13 +152,21 @@ def _read_sheet_data(path: Path, expected_frames: int) -> dict:
         raise ToolError(f"Aseprite returned invalid sheet metadata: {exc}") from exc
 
 
-async def export_sprite(*, filename: str = "", output_filename: str, format: str = "png") -> ToolOutput[ExportReceipt]:
-    """Export to an image or image sequence; report the exact published files.
+def _export_receipt(files: list[tuple[Path, Path]]) -> ExportReceipt | GifExportReceipt:
+    filenames = [str(target) for _, target in files]
+    gifs = [read_gif(staged, published_path=target) for staged, target in files if is_gif(target)]
+    if gifs:
+        return GifExportReceipt(files=filenames, gif_artifacts=gifs)
+    return ExportReceipt(files=filenames)
+
+
+async def export_sprite(*, filename: str = "", output_filename: str, format: str = "png") -> ToolOutput[GifExportReceipt | ExportReceipt]:
+    """Export the sprite as GIF or still images.
 
     Args:
-        filename: Native project (defaults to the active file)
-        output_filename: Output path; numbered siblings are used for still sequences
-        format: Aseprite-writable image format, such as png or gif
+        filename: Native project, defaults to active.
+        output_filename: Destination. Still sequences are numbered.
+        format: Output format, e.g. png or gif.
     """
     filename = prepare_filename(filename)
     target = _output_path(output_filename, "." + format.lower())
@@ -163,8 +175,9 @@ async def export_sprite(*, filename: str = "", output_filename: str, format: str
         await AsepriteCommand.run_command(["--batch", filename, "--save-as", str(staged)])
         produced = _generated_images(directory, staged)
         files = [(path, target.parent / path.name) for path in produced]
+        receipt = _export_receipt(files)
         _publish_files(files)
-    return ToolOutput(summary="Sprite exported to " + ", ".join(str(target) for _, target in files), data=ExportReceipt(files=[str(path) for _, path in files]))
+    return ToolOutput(summary="Sprite exported to " + ", ".join(receipt.files), data=receipt)
 
 
 async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bool = False) -> ToolOutput[ExportReceipt]:
@@ -324,14 +337,14 @@ async def export_group_sprites(
     return ToolOutput(summary="Exported isolated group sprites", data=ExportReceipt(files=[str(path) for path in outputs]))
 
 
-async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: ExportScale = 1) -> ToolOutput[ExportReceipt]:
-    """Export an existing tag as GIF or PNG sequence.
+async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: ExportScale = 1) -> ToolOutput[GifExportReceipt | ExportReceipt]:
+    """Export a tag as GIF or numbered PNGs.
 
     Args:
-        filename: Source project (defaults to the active file)
-        tag_name: Existing animation tag
-        output_filename: Output GIF or PNG path
-        scale: Nearest-neighbor scale factor, 1..64
+        filename: Native project, defaults to active.
+        tag_name: Animation tag.
+        output_filename: GIF or PNG path.
+        scale: Nearest-neighbor enlargement, 1..64.
     """
     filename = prepare_filename(filename)
     validate_export_scale(scale)
@@ -344,8 +357,9 @@ async def export_tag(*, filename: str = "", tag_name: str, output_filename: str,
                                            "--scale", str(scale), "--save-as", str(staged)])
         produced = _generated_images(directory, staged)
         files = [(path, target.parent / path.name) for path in produced]
+        receipt = _export_receipt(files)
         _publish_files(files)
-    return ToolOutput(summary=f"Tag '{tag_name}' exported to " + ", ".join(str(path) for _, path in files), data=ExportReceipt(files=[str(path) for _, path in files]))
+    return ToolOutput(summary=f"Tag '{tag_name}' exported to " + ", ".join(receipt.files), data=receipt)
 
 
 def _playback_indices(count: int, direction: str) -> list[int]:
@@ -355,6 +369,114 @@ def _playback_indices(count: int, direction: str) -> list[int]:
     if direction in ("pingpong", "pingpong_reverse"):
         order += order[-2:0:-1]
     return order
+
+
+class GifPreview(ContractModel):
+    output_filename: str = Field(min_length=1, description="Separate preview destination ending in .gif.")
+    scale: Annotated[int, Field(ge=2, le=64)] = Field(default=4, description="Integer nearest-neighbor enlargement.")
+
+
+class GifTarget(ContractModel):
+    output_filename: str = Field(min_length=1, description="Original-size destination ending in .gif.")
+    preview: GifPreview | None = Field(default=None, description="Optional enlarged, playable GIF preview.")
+
+
+class SliceGifTarget(GifTarget):
+    slice_name: str = Field(min_length=1, description="Exact named slice to crop.")
+
+
+class GroupGifTarget(GifTarget):
+    group_path: LayerPath = Field(description="Exact path to a top-level or nested layer group.")
+    slice_name: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, description="Use a named slice instead of the union of the group's visible frame bounds.",
+    )
+
+
+async def export_animation_gifs(
+    *,
+    filename: str = "",
+    targets: Annotated[list[SliceGifTarget | GroupGifTarget], Field(min_length=1)],
+    tag_name: str = "",
+    start_frame: FrameIndex | None = None,
+    end_frame: FrameIndex | None = None,
+) -> ToolOutput[AnimationGifExportReceipt]:
+    """Export multiple layer groups or named slices from an Aseprite timeline as separate GIFs.
+
+    Args:
+        filename: Native source project, defaulting to the active file.
+        targets: Exact group paths or named slices, each with its GIF destination and optional enlarged preview.
+        tag_name: Existing animation tag, including its playback direction. Mutually exclusive with the frame range.
+        start_frame: First source frame, 1-based. Supply both range endpoints, or omit them for the entire timeline.
+        end_frame: Last source frame, inclusive.
+    """
+    if (start_frame is None) != (end_frame is None) or (tag_name and start_frame is not None):
+        raise ToolError("Select tag_name or provide both start_frame and end_frame")
+    filename = prepare_filename(filename, anchor=False)
+    if Path(filename).suffix.lower() not in NATIVE_EXTENSIONS:
+        raise ToolError("Animation export requires a native .aseprite or .ase project")
+    destinations = [
+        (_output_path(target.output_filename), _output_path(target.preview.output_filename) if target.preview else None)
+        for target in targets
+    ]
+    outputs = [path for pair in destinations for path in pair if path is not None]
+    for path in outputs:
+        if not is_gif(path):
+            raise ToolError(f"Animation output must end in .gif: {path}")
+    _require_distinct_paths([Path(filename), *outputs])
+
+    info = await read_sprite_info(filename)
+    if start_frame is not None and end_frame is not None:
+        if not start_frame <= end_frame <= info["frames"]:
+            raise ToolError(f"Invalid frame range {start_frame}–{end_frame} for a {info['frames']}-frame sprite")
+        frames = list(range(start_frame, end_frame + 1))
+    else:
+        selected, direction = _select_frames(info, tag_name=tag_name)
+        frames = [selected[index] for index in _playback_indices(len(selected), direction)]
+
+    with _export_directory(outputs[0]) as staging:
+        files = []
+        render_targets = []
+        deliveries = []
+        for index, (target, (destination, preview_destination)) in enumerate(zip(targets, destinations, strict=True)):
+            staged = staging / f"{index}.gif"
+            files.append((staged, destination))
+            render_target = target.model_dump(include={"group_path", "slice_name"}, exclude_none=True)
+            render_target["path"] = str(staged)
+            if target.preview is not None:
+                staged_preview = staging / f"{index}-preview.gif"
+                files.append((staged_preview, preview_destination))
+                render_target["preview"] = {"path": str(staged_preview), "scale": target.preview.scale}
+            render_targets.append(render_target)
+            deliveries.append(AnimationGifDelivery(
+                group_path=target.group_path if isinstance(target, GroupGifTarget) else None,
+                slice_name=target.slice_name, output_filename=str(destination),
+                preview_filename=str(preview_destination) if preview_destination else None,
+            ))
+        sizes = await run_operation(
+            "export_animation_gifs",
+            {"frames": frames, "targets": render_targets, "preview_max_pixels": AUTO_PREVIEW_MAX_PIXELS},
+            list[tuple[PositiveInt, PositiveInt]], filename=filename,
+        )
+        artifacts = [read_gif(staged, published_path=path) for staged, path in files]
+        if [(gif.width, gif.height) for gif in artifacts] != sizes:
+            raise ToolError("Aseprite returned GIFs with unexpected dimensions")
+        _publish_files(files)
+    receipt = AnimationGifExportReceipt(
+        files=[str(path) for path in outputs], gif_artifacts=artifacts, targets=deliveries,
+    )
+    return ToolOutput(summary="Exported animation GIFs", data=receipt)
+
+
+async def inspect_gif(*, filename: str) -> ToolOutput[GifArtifact]:
+    """Read an exported GIF's encoded dimensions, frame durations, loop and transparency.
+
+    Args:
+        filename: Existing .gif file. Read without changing the active project.
+    """
+    if not is_gif(filename):
+        raise ToolError("Specify an existing .gif file")
+    artifact = read_gif(Path(prepare_filename(filename, anchor=False)))
+    return ToolOutput(summary="GIF metadata", data=artifact)
 
 
 def _check_static_sidecar(sidecar: Path) -> None:

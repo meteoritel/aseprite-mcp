@@ -1,11 +1,13 @@
 """Decode delivered images and metadata, preserving projects and previous outputs on failure."""
 
+import base64
+from io import BytesIO
 import json
 from pathlib import Path
 
 import pytest
 from jsonschema import validate
-from PIL import Image
+from PIL import Image, ImageSequence
 from mcp.server.mcpserver.exceptions import ToolError
 
 from aseprite_mcp.core.commands import AsepriteCommand
@@ -526,3 +528,146 @@ def test_export_tag_gif(sprite, tmp_path):
         image.seek(1)
         assert image.info["duration"] == 150
         assert image.convert("RGBA").getpixel((0, 0)) == (0, 255, 0, 255)
+
+
+def test_slice_animation_gifs_use_fixed_bounds_and_tag_playback(new_sprite, tmp_path):
+    source = animated_project(new_sprite)
+    run(slices.create_slice(filename=source, name="left", x=0, y=0, width=2, height=2))
+    run(slices.create_slice(filename=source, name="right", x=2, y=0, width=2, height=2))
+    run(drawing.draw_pixels_at(filename=source, layer_name="ink", frame_index=3,
+                               pixels=[{"x": 2, "y": 0, "color": "#ff00ff"}]))
+    colors = ["#00ff00", "#0000ff", "#ffff00"]
+    durations = [50, 100, 150]
+    left, right = tmp_path / "left.gif", tmp_path / "right.gif"
+    arguments = {"filename": source, "targets": [
+        {"slice_name": "left", "output_filename": str(left)},
+        {"slice_name": "right", "output_filename": str(right)},
+    ]}
+
+    with connected_server() as (send, receive):
+        def extension(name, **kwargs):
+            return call(send, receive, "call_tool", {"name": name, "arguments": kwargs})
+
+        for direction, order in [
+            ("forward", [0, 1, 2]), ("reverse", [2, 1, 0]),
+            ("pingpong", [0, 1, 2, 1]), ("pingpong_reverse", [2, 1, 0, 1]),
+        ]:
+            edited = call(send, receive, "set_tag", {
+                "filename": source, "name": "clip", "from_frame": 2, "to_frame": 4, "direction": direction,
+            })
+            assert not edited.get("isError"), edited
+            assert edited["structuredContent"]["next"][1]["args"]["query"] == "export_animation_gifs"
+            tagged = digest(source)
+            exported = extension("export_animation_gifs", **arguments, tag_name="clip")
+            assert not exported.get("isError"), exported
+            data = exported["structuredContent"]["data"]
+            assert data["files"] == [str(left), str(right)]
+            artifact, other = data["gif_artifacts"]
+            assert artifact["loop"] == 0 and artifact["has_transparency"]
+            assert (other["width"], other["height"]) == (2, 2)
+            with Image.open(left) as gif:
+                assert gif.size == (2, 2)
+                frames = [frame.convert("RGBA") for frame in ImageSequence.Iterator(gif)]
+            pixels = [frame.getpixel((0, 0)) for frame in frames]
+            assert ["#%02x%02x%02x" % pixel[:3] for pixel in pixels] == [colors[index] for index in order]
+            assert all(frame.getpixel((1, 0))[3] == 0 for frame in frames)
+            assert artifact["durations_ms"] == [durations[index] for index in order]
+            assert digest(source) == tagged
+        with Image.open(right) as gif:
+            assert [frame.convert("RGBA").getpixel((0, 0))[3] for frame in ImageSequence.Iterator(gif)] == [0, 255, 0, 255]
+
+        default = extension("export_animation_gifs", **arguments)
+        assert default["structuredContent"]["data"]["gif_artifacts"][0]["frame_count"] == 4
+        ranged = extension("export_animation_gifs", **arguments, start_frame=2, end_frame=3)
+        actual = ranged["structuredContent"]["data"]["gif_artifacts"][0]
+        assert actual["durations_ms"] == [50, 100]
+        inspected = extension("inspect_gif", filename=str(left))
+        assert inspected["structuredContent"]["data"] == actual
+
+        existing = digest(left), digest(right)
+        invalid_targets = [arguments["targets"][0], {"slice_name": "missing", "output_filename": str(right)}]
+        for bad_targets, reason in [(invalid_targets, "Slice not found"), ([arguments["targets"][0]] * 2, "distinct paths")]:
+            rejected = extension("export_animation_gifs", filename=source, targets=bad_targets)
+            assert rejected["isError"] and reason in rejected["content"][0]["text"]
+            assert (digest(left), digest(right)) == existing
+        assert digest(source) == tagged
+
+
+def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
+    source = str(tmp_path / "groups.aseprite")
+    run(canvas.create_canvas(
+        8, 4, filename=source,
+        layer_groups=[
+            {"name": "top", "layers": ["paint", "hidden"]},
+            {"name": "left", "groups": [{"name": "piece", "layers": ["ink"]}]},
+            {"name": "right", "groups": [{"name": "piece", "layers": ["ink"]}]},
+            {"name": "empty", "layers": ["ink"]},
+        ],
+    ))
+    run(animation.add_frames(filename=source, count=2, duration_ms=80))
+    run(sprite_map.draw_sprite_maps(filename=source, maps=[
+        {"layer_name": ["top", "paint"], "frame_index": 1, "x": 1, "y": 1, "rows": ["R"]},
+        {"layer_name": ["top", "paint"], "frame_index": 3, "x": 3, "y": 1, "rows": ["R"]},
+        {"layer_name": ["top", "hidden"], "frame_index": 1, "x": 0, "y": 1, "rows": ["G"]},
+        {"layer_name": ["left", "piece", "ink"], "frame_index": 1, "x": 1, "y": 1, "rows": ["B"]},
+        {"layer_name": ["right", "piece", "ink"], "frame_index": 1, "x": 1, "y": 1, "rows": ["G"]},
+    ], palette={"R": "#ff0000", "G": "#00ff00", "B": "#0000ff"}))
+    run(animation.set_layer_visibility(filename=source, layer_name=["top", "hidden"], visible=False))
+    run(slices.create_slice(filename=source, name="margin", x=0, y=0, width=4, height=3))
+    top, preview, left, right, composite = [
+        tmp_path / f"{name}.gif" for name in ("top", "preview", "left", "right", "composite")
+    ]
+    inputs = {"filename": source, "targets": [
+        {"group_path": ["top"], "output_filename": str(top), "preview": {"output_filename": str(preview)}},
+        {"group_path": ["left", "piece"], "slice_name": "margin", "output_filename": str(left)},
+        {"group_path": ["right", "piece"], "output_filename": str(right)},
+        {"slice_name": "margin", "output_filename": str(composite)},
+    ]}
+    original = digest(source)
+    with connected_server() as (send, receive):
+        for query in ("export gif slice", "按切片导出 GIF", "按图层组导出 GIF"):
+            discovery = call(send, receive, "search_tools", {"query": query, "limit": 1})
+            assert discovery["structuredContent"]["data"]["tools"][0]["name"] == "export_animation_gifs"
+        result = call(send, receive, "call_tool", {"name": "export_animation_gifs", "arguments": inputs})
+        assert not result.get("isError"), result
+        data = result["structuredContent"]["data"]
+        assert data["files"] == [str(path) for path in (top, preview, left, right, composite)]
+        assert data["targets"][0]["preview_filename"] == str(preview)
+        original_info, preview_info, *_ = data["gif_artifacts"]
+        assert original_info["durations_ms"] == preview_info["durations_ms"] == [100, 80, 80]
+        assert original_info["loop"] == preview_info["loop"] == 0
+        with Image.open(top) as gif, Image.open(preview) as zoom:
+            assert gif.size == (3, 1)
+            assert zoom.size == (12, 4)
+            frames = [frame.convert("RGBA") for frame in ImageSequence.Iterator(gif)]
+            assert [frame.getbbox() for frame in frames] == [(0, 0, 1, 1), None, (2, 0, 3, 1)]
+            for frame, enlarged in zip(frames, ImageSequence.Iterator(zoom), strict=True):
+                assert enlarged.convert("RGBA").tobytes() == frame.resize(zoom.size, Image.Resampling.NEAREST).tobytes()
+        contact = call(send, receive, "review_contact_sheet", {"filenames": [str(preview)], "frame_index": 3, "scale": 2})
+        assert not contact.get("isError"), contact
+        assert contact["structuredContent"]["data"]["entries"][0]["frame"] == 3
+        [panel] = [base64.b64decode(item["data"]) for item in contact["content"] if item["type"] == "image"]
+        with Image.open(BytesIO(panel)) as sheet:
+            assert sheet.getpixel((36, 25)) == (255, 0, 0, 255)
+            assert sheet.getpixel((20, 25))[3] == 0
+        missing_frame = call(send, receive, "review_contact_sheet", {"filenames": [str(preview)], "frame_index": 4})
+        assert missing_frame["isError"] and "out of range" in missing_frame["content"][0]["text"]
+        collision = call(send, receive, "call_tool", {"name": "export_animation_gifs", "arguments": {
+            "filename": source, "targets": [inputs["targets"][0] | {"preview": {"output_filename": str(top)}}],
+        }})
+        assert collision["isError"] and "distinct paths" in collision["content"][0]["text"]
+        for path, size, point, color in [
+            (left, (4, 3), (1, 1), (0, 0, 255, 255)),
+            (right, (1, 1), (0, 0), (0, 255, 0, 255)),
+            (composite, (4, 3), (1, 1), (0, 255, 0, 255)),
+        ]:
+            with Image.open(path) as gif:
+                assert gif.size == size
+                assert gif.convert("RGBA").getpixel(point) == color
+        before_failure = digest(top)
+        rejected = call(send, receive, "call_tool", {"name": "export_animation_gifs", "arguments": {
+            "filename": source, "targets": [inputs["targets"][0], {"group_path": ["empty"], "output_filename": str(left)}],
+        }})
+        assert rejected["isError"] and "No visible pixels" in rejected["content"][0]["text"]
+        assert digest(top) == before_failure
+        assert digest(source) == original

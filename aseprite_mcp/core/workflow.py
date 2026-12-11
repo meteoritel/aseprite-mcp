@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..tool_catalog import TOOL_CATALOG
 from .contracts import LayerPath, NextStep
+from .gif import is_gif
 from .image_read import is_raster_image
 from .pixel_metrics import PixelQualityReport
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS
@@ -232,12 +233,22 @@ def build_next_steps(
 
     if tool_name == "review_contact_sheet":
         native_entries = dict.fromkeys(
-            (entry.source, entry.frame) for entry in data.entries if not is_raster_image(entry.source)
+            (entry.source, entry.frame) for entry in data.entries
+            if not is_raster_image(entry.source) and not is_gif(entry.source)
         )
         return [
             _next_step("review_frame", when="choose a project frame from the comparison",
                        args={"filename": source, "frame_index": frame})
             for source, frame in native_entries
+        ]
+
+    if tool_name == "set_tag":
+        frames = list(dict.fromkeys([arguments["from_frame"], arguments["to_frame"]]))
+        return [
+            _next_step("review_contact_sheet", when="review tagged animation keyframes",
+                       args={"filename": target_filename, "frame_indices": frames}),
+            _search_step(when="find how to export layer groups or slices as GIFs",
+                         args={"query": "export_animation_gifs", "detail": "full", "limit": 1}),
         ]
 
     if tool_name == "run_lua_script":

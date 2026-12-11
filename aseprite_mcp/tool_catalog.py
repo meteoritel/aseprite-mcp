@@ -9,6 +9,7 @@ from .core import concurrency as locks
 from .core.contracts import (
     CONTACT_SHEET_FILE_PATHS,
     CONTACT_SHEET_SOURCE,
+    OFFSET_LAYER_SELECTION,
     REVIEW_BASELINE,
     REVIEW_BATCH_BASELINE,
     REVIEW_LAYER_SELECTION,
@@ -94,6 +95,11 @@ _TOOLS = (
         "canvas", "set_frame_duration", "extension", Stage.EDIT,
         terms=('单帧时长', 'frame duration'),
         examples=({'frame_index': 1, 'duration_ms': 100},),
+    ),
+    ToolSpec(
+        "animation", "set_frame_durations", "extension", Stage.EDIT,
+        terms=("批量设置帧时长", "动画定时", "batch frame durations"),
+        examples=({"frames": [{"frame_index": 1, "duration_ms": 240}, {"frame_index": 2, "duration_ms": 100}]},),
     ),
     # drawing
     ToolSpec(
@@ -509,10 +515,10 @@ _TOOLS = (
     # analysis
     ToolSpec(
         "analysis", "render_onion_skin", "extension", Stage.REVIEW,
-        resources=locks.lock_export,
+        resources=locks.lock_onion_skin,
         role="terminal",
         terms=("洋葱皮", "残影", "动画连续性", "onion"),
-        examples=({'frame_index': 1, 'output_filename': 'onion.png'},),
+        examples=({'frame_index': 2, 'scale': 4}, {'frame_index': 2, 'output_filename': 'onion.png'}),
     ),
     ToolSpec(
         "analysis", "compare_frames", "extension", Stage.INSPECT,
@@ -592,6 +598,30 @@ _TOOLS = (
         examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "output_filename": "button.png"}]},),
     ),
     ToolSpec(
+        "export", "export_animation_gifs", "extension", Stage.EXPORT,
+        resources=locks.lock_animation_gif_export,
+        role="terminal",
+        terms=(
+            "按切片导出 GIF", "按图层组导出 GIF", "切片动画", "分组动画导出", "放大 GIF 预览",
+            "export gif slice", "export group gif", "animated gif", "scaled gif preview",
+        ),
+        examples=(
+            {"tag_name": "walk", "targets": [{"slice_name": "hero", "output_filename": "hero.gif"}]},
+            {"targets": [
+                {"group_path": ["hero"], "slice_name": "hero_slot", "output_filename": "hero.gif",
+                 "preview": {"output_filename": "hero-preview.gif", "scale": 4}},
+                {"group_path": ["variants", "rival"], "output_filename": "rival.gif"},
+            ]},
+        ),
+    ),
+    ToolSpec(
+        "export", "inspect_gif", "extension", Stage.INSPECT,
+        resources=locks.lock_read,
+        role="inspect",
+        terms=("GIF 元数据", "inspect gif frames", "gif frame duration"),
+        examples=({"filename": "hero.gif"},),
+    ),
+    ToolSpec(
         "export", "export_slices_to_minecraft", "extension", Stage.EXPORT,
         resources=locks.lock_export,
         role="terminal",
@@ -623,7 +653,11 @@ _TOOLS = (
     ToolSpec(
         "animation", "offset_cel_positions", "extension", Stage.EDIT,
         terms=("批量偏移", "整体移动", "nudge", "offset"),
-        examples=({'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4, 'dx': 2, 'dy': -1},),
+        exclusive_arguments=(OFFSET_LAYER_SELECTION,),
+        examples=(
+            {'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4, 'dx': 2, 'dy': -1},
+            {'layer_names': [["calico", "head"], ["tabby", "head"]], 'start_frame': 4, 'end_frame': 5, 'dx': 0, 'dy': 1},
+        ),
     ),
     ToolSpec(
         "animation", "tween_cel_positions_eased", "extension", Stage.EDIT,

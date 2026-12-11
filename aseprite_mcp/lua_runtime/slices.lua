@@ -29,7 +29,7 @@ local function describe(slice)
     }
 end
 
-local function require_bounded_slice(sprite, name)
+function slices.require_bounded(sprite, name)
     local slice = assert(slices.find(sprite, name, true), "Slice not found: " .. name)
     if not slices.inside_canvas(sprite, slice.bounds) then error("Slice outside the canvas: " .. name) end
     return slice
@@ -38,7 +38,7 @@ end
 function slices.snapshot(sprite, names)
     local selected = {}
     for index, name in ipairs(names) do
-        selected[index] = describe(require_bounded_slice(sprite, name))
+        selected[index] = describe(slices.require_bounded(sprite, name))
     end
     return selected
 end
@@ -46,7 +46,7 @@ end
 function slices.crop_boxes(sprite, names)
     local boxes = {}
     for index, name in ipairs(names) do
-        local bounds = require_bounded_slice(sprite, name).bounds
+        local bounds = slices.require_bounded(sprite, name).bounds
         boxes[index] = {bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height}
     end
     return boxes

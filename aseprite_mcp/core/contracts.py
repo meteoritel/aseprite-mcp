@@ -170,6 +170,13 @@ class ExclusiveArguments:
         return selected[0] if selected else None
 
 
+OFFSET_LAYER_SELECTION = ExclusiveArguments(
+    fields=("layer_name", "layer_names"),
+    error="Specify exactly one of layer_name or layer_names",
+    required=True,
+)
+
+
 CONTACT_SHEET_SOURCE = ExclusiveArguments(
     ("filenames", "frame_indices", "slice_names"),
     "Specify exactly one of filenames, frame_indices, or slice_names",

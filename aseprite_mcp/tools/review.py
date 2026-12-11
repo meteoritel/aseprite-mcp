@@ -21,9 +21,13 @@ from ..core.frame_review import (
     DiagnosticViews, FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
     prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
 )
+from ..core.gif import is_gif, open_gif
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
-from ..core.preview_render import DEFAULT_PREVIEW_SCALE, ContactSheetItem, PreviewScale, ThumbnailSize, parse_backgrounds, render_contact_sheet
+from ..core.preview_render import (
+    AUTO_PREVIEW_MAX_PIXELS, DEFAULT_PREVIEW_SCALE, ContactSheetItem, PreviewScale, ThumbnailSize,
+    parse_backgrounds, render_contact_sheet,
+)
 from ..core.review_snapshots import ReviewSnapshots
 from ..core.state import get_review_directory, prepare_filename, resolve_filename
 from ..core.workflow import build_next_steps
@@ -204,9 +208,9 @@ async def review_contact_sheet(
     in one Aseprite process and one inline image. Does not change the active file.
 
     Args:
-        filenames: Compare 1-12 files side-by-side (may mix .aseprite/.ase and external .png/.bmp/.webp reference images).
+        filenames: Compare 1-12 files side-by-side (may mix native projects, GIFs and external PNG/BMP/WebP references).
         filename: Single source project for frame_indices or slice_names mode (defaults to active file).
-        frame_index: Frame number (1-based, default 1) used in filenames or slice_names mode.
+        frame_index: Native or decoded GIF frame number (1-based, default 1) used in filenames or slice_names mode.
         frame_indices: Compare 1-16 frames of one project side-by-side.
         slice_names: Compare 1-16 named slices of one project side-by-side.
         labels: Optional custom labels matching the item count.
@@ -248,6 +252,15 @@ async def review_contact_sheet(
                 if is_raster_image(path):
                     selected_region, rgba = read_raster_rgba(path)
                     sampled[idx] = ((selected_region.width, selected_region.height), rgba)
+                elif is_gif(path):
+                    with open_gif(Path(path)) as gif:
+                        if gif.width * gif.height * scale**2 > AUTO_PREVIEW_MAX_PIXELS:
+                            raise ToolError(f"Contact sheet GIF exceeds the image budget at {scale}x: {path}")
+                        try:
+                            gif.seek(frame_index - 1)
+                        except EOFError as exc:
+                            raise ToolError(f"GIF frame {frame_index} is out of range: {path}") from exc
+                        sampled[idx] = (gif.size, gif.convert("RGBA").tobytes())
                 else:
                     native_slots.append(idx)
                     native_targets.append((path, frame_index))

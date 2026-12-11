@@ -5,6 +5,10 @@ local analysis = {}
 function analysis.render_onion_skin(args)
     local spr = assert(app.activeSprite, "No active sprite")
     local idx = cels.require_frame(spr, args.frame_index).frameNumber
+    if spr.width * spr.height * args.scale ^ 2 > args.max_pixels then
+        error("Onion-skin preview exceeds the image budget; choose a smaller scale")
+    end
+    local flattened = composite.flatten_visible(spr)
     local white = app.pixelColor.rgba(255, 255, 255, 255)
     local comp = Image(spr.width, spr.height, ColorMode.RGB)
     for py = 0, comp.height - 1 do
@@ -14,19 +18,17 @@ function analysis.render_onion_skin(args)
     end
 
     -- Ghosts: oldest first so closer frames draw on top
-    for offset = args.before, 1, -1 do
-        local fi = idx - offset
-        if fi >= 1 then
-            comp:drawImage(composite.frame(spr, fi), Point(0, 0), args.ghost_opacity, BlendMode.NORMAL)
-        end
+    for offset = math.min(args.before, idx - 1), 1, -1 do
+        local image = composite.flattened_frame(flattened, idx - offset, spr.bounds)
+        comp:drawImage(image, Point(0, 0), args.ghost_opacity, BlendMode.NORMAL)
     end
-    for offset = args.after, 1, -1 do
-        local fi = idx + offset
-        if fi <= #spr.frames then
-            comp:drawImage(composite.frame(spr, fi), Point(0, 0), args.ghost_opacity, BlendMode.NORMAL)
-        end
+    for offset = math.min(args.after, #spr.frames - idx), 1, -1 do
+        local image = composite.flattened_frame(flattened, idx + offset, spr.bounds)
+        comp:drawImage(image, Point(0, 0), args.ghost_opacity, BlendMode.NORMAL)
     end
-    comp:drawImage(composite.frame(spr, idx), Point(0, 0), 255, BlendMode.NORMAL)
+    comp:drawImage(composite.flattened_frame(flattened, idx, spr.bounds), Point(0, 0), 255, BlendMode.NORMAL)
+    flattened:close()
+    app.activeSprite = spr
 
     local s = args.scale
     local big = Image(comp.width * s, comp.height * s, ColorMode.RGB)

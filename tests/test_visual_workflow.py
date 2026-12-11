@@ -1,5 +1,8 @@
 """Visible readback, frame analysis and review images agree with saved pixels."""
 
+import base64
+from pathlib import Path
+
 from PIL import Image
 
 from aseprite_mcp.tools import analysis, animation, canvas, drawing, fx, pixel_read, sprite_map
@@ -186,8 +189,20 @@ def test_visible_readback_analysis_and_review_images(new_sprite, tmp_path):
     assert changed["changed_bounds"] == {"x": 4, "y": 4, "width": 1, "height": 1}
 
     review = tmp_path / "onion.png"
-    run(analysis.render_onion_skin(filename=filename, frame_index=2, output_filename=str(review),
-                                   before=0, after=0, scale=1))
+    with connected_server() as (send, receive):
+        arguments = {"filename": filename, "frame_index": 2, "before": 0, "after": 0, "scale": 1}
+        result = call(send, receive, "call_tool", {
+            "name": "render_onion_skin", "arguments": arguments | {"output_filename": str(review)},
+        })
+        assert not result.get("isError"), result
+        assert result["structuredContent"]["data"]["files"] == [str(review)]
+        [preview] = [base64.b64decode(item["data"]) for item in result["content"] if item["type"] == "image"]
+        assert preview == review.read_bytes()
+        inline = call(send, receive, "call_tool", {"name": "render_onion_skin", "arguments": arguments})
+        assert not inline.get("isError"), inline
+        temporary = Path(inline["structuredContent"]["data"]["preview_png"])
+        assert temporary.is_file()
+    assert not temporary.exists()
     expected = Image.new("RGBA", (32, 32), (255, 255, 255, 255))
     expected.paste((0, 0, 255, 255), (0, 0, 16, 32))
     expected.putpixel((4, 4), (0, 255, 0, 255))

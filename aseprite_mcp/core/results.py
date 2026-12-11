@@ -25,6 +25,31 @@ class ExportReceipt(ContractModel):
     files: list[str]
 
 
+class GifArtifact(ContractModel):
+    filename: str
+    width: int
+    height: int
+    frame_count: int
+    durations_ms: list[int | None]
+    loop: int | None = Field(description="GIF repeat count, zero for infinite and null if unspecified.")
+    has_transparency: bool
+
+
+class GifExportReceipt(ExportReceipt):
+    gif_artifacts: list[GifArtifact]
+
+
+class AnimationGifDelivery(ContractModel):
+    group_path: list[str] | None
+    slice_name: str | None
+    output_filename: str
+    preview_filename: str | None
+
+
+class AnimationGifExportReceipt(GifExportReceipt):
+    targets: list[AnimationGifDelivery]
+
+
 class PixelColor(TypedDict):
     x: int
     y: int

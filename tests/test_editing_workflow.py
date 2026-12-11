@@ -13,6 +13,50 @@ from aseprite_mcp.tools import animation, canvas, drawing, export, layers, pixel
 from support import call, connected_server, digest, frame_image, paint, run
 
 
+def test_batch_timeline_edits_validate_all_frames_and_layer_paths(tmp_path):
+    source = str(tmp_path / "variants.aseprite")
+    paths = [["calico", "head"], ["tabby", "head"]]
+    run(canvas.create_canvas(8, 8, filename=source, layer_groups=[
+        {"name": name, "layers": ["head"]} for name, _ in paths
+    ]))
+    run(animation.add_frames(filename=source, count=7, duration_ms=100))
+    run(sprite_map.draw_sprite_maps(filename=source, maps=[
+        {"layer_name": path, "frame_index": frame, "x": x, "y": 1, "rows": ["X"]}
+        for x, path in zip((1, 4), paths, strict=True) for frame in (3, 4, 6)
+    ], palette={"X": "#ff0000"}))
+    durations = [240, 100, 90, 170, 210, 100, 100, 150]
+    with connected_server() as (send, receive):
+        def extension(name, **arguments):
+            return call(send, receive, "call_tool", {"name": name, "arguments": {"filename": source} | arguments})
+
+        edits = [{"frame_index": index, "duration_ms": duration} for index, duration in enumerate(durations, 1)]
+        result = extension("set_frame_durations", frames=edits)
+        assert not result.get("isError"), result
+        info = call(send, receive, "get_sprite_info", {"filename": source})
+        assert info["structuredContent"]["data"]["durations_ms"] == durations
+
+        offset = {"start_frame": 4, "end_frame": 5, "dx": 0, "dy": 1}
+        result = extension("offset_cel_positions", layer_names=paths, **offset)
+        assert result["structuredContent"]["data"]["layer_paths"] == paths
+        for frame, y in [(3, 1), (4, 2), (6, 1)]:
+            image = frame_image(source, frame, tmp_path)
+            assert image.getpixel((1, y)) == image.getpixel((4, y)) == (255, 0, 0, 255)
+            assert image.getpixel((1, 3 - y))[3] == 0
+        assert not frame_image(source, 5, tmp_path).getbbox()
+
+        original = digest(source)
+        for result, message in [
+            (extension("set_frame_durations", frames=[edits[0], {"frame_index": 9, "duration_ms": 100}]), "out of range"),
+            (extension("set_frame_durations", frames=[edits[0]] * 2), "Duplicate frame index"),
+            (extension("offset_cel_positions", layer_names=[paths[0], ["missing"]], **offset), "not found"),
+            (extension("offset_cel_positions", layer_names=[paths[0], "head"], **offset), "Duplicate layer"),
+        ]:
+            assert result["isError"] and message in result["content"][0]["text"]
+        assert digest(source) == original
+        legacy = extension("offset_cel_positions", layer_name=paths[0], **offset)
+        assert legacy["structuredContent"]["data"]["layer_paths"] == paths[:1]
+
+
 def test_create_atlas_project_imports_regions_and_publishes_only_valid_batches(tmp_path):
     image_path, project = tmp_path / "source.png", tmp_path / "atlas.aseprite"
     source = Image.new("RGBA", (8, 5))

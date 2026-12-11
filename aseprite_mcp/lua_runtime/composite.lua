@@ -1,7 +1,7 @@
 local layers = require("lua_runtime.layers")
 local composite = {}
 
-local function visible_clone(spr, layer_path)
+function composite.flatten_visible(spr, layer_path)
     local clone = Sprite(spr)
 
     -- flatten() needs a layer to produce, and this also keeps the sprite from
@@ -30,18 +30,39 @@ local function visible_clone(spr, layer_path)
     return clone
 end
 
+function composite.flattened_frame(clone, frame_index, bounds)
+    local img = Image(bounds.width, bounds.height, ColorMode.RGB)
+    local layer = clone.layers[#clone.layers]
+    local cel = layer:cel(clone.frames[frame_index])
+    if cel then
+        img:drawImage(cel.image, Point(cel.position.x - bounds.x, cel.position.y - bounds.y))
+    end
+    return img
+end
+
 function composite.frame(spr, frame_idx, layer_path)
     local previous = app.activeSprite
-    local clone = visible_clone(spr, layer_path)
-    local img = Image(spr.width, spr.height, ColorMode.RGB)
-    local layer = clone.layers[#clone.layers]
-    local cel = layer:cel(clone.frames[frame_idx])
-    if cel then
-        img:drawImage(cel.image, cel.position)
-    end
+    local clone = composite.flatten_visible(spr, layer_path)
+    local img = composite.flattened_frame(clone, frame_idx, spr.bounds)
     clone:close()
     app.activeSprite = previous
     return img
+end
+
+function composite.visible_bounds(image)
+    local left, top, right, bottom = image.width, image.height, -1, -1
+    local alpha = app.pixelColor.rgbaA
+    for y = 0, image.height - 1 do
+        for x = 0, image.width - 1 do
+            if alpha(image:getPixel(x, y)) > 0 then
+                left, top = math.min(left, x), math.min(top, y)
+                right, bottom = math.max(right, x), math.max(bottom, y)
+            end
+        end
+    end
+    if right >= left then
+        return Rectangle(left, top, right - left + 1, bottom - top + 1)
+    end
 end
 
 function composite.group_item(sprite, container, item_name)
@@ -53,18 +74,7 @@ function composite.group_item(sprite, container, item_name)
         error("Expected an image layer or group: " .. label)
     end
     local image = composite.frame(sprite, 1, path)
-    local left, top, right, bottom = image.width, image.height, -1, -1
-    local alpha = app.pixelColor.rgbaA
-    for y = 0, image.height - 1 do
-        for x = 0, image.width - 1 do
-            if alpha(image:getPixel(x, y)) > 0 then
-                left, top = math.min(left, x), math.min(top, y)
-                right, bottom = math.max(right, x), math.max(bottom, y)
-            end
-        end
-    end
-    if right < left then error("No visible pixels for " .. label) end
-    return image, Rectangle(left, top, right - left + 1, bottom - top + 1)
+    return image, assert(composite.visible_bounds(image), "No visible pixels for " .. label)
 end
 
 return composite
