@@ -142,6 +142,13 @@ def lock_create(args: Mapping[str, Any]) -> ResourceLocks:
     ])
 
 
+def lock_atlas_create(args: Mapping[str, Any]) -> ResourceLocks:
+    return _merge_locks([
+        (_canonical_key(args["filename"], allow_active=False, native_default=True), True),
+        (_canonical_key(args["image_path"], allow_active=False), False),
+    ])
+
+
 def lock_frame_review(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks([
         (_canonical_key(args["filename"]), False),
@@ -194,6 +201,22 @@ def lock_export(args: Mapping[str, Any]) -> ResourceLocks:
         if target := args.get(field):
             locks.append((_canonical_key(target, allow_active=False), True))
     return _merge_locks(locks)
+
+
+def lock_gui_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
+    locks = lock_export(args)
+    root = _canonical_key(args["output_directory"], allow_active=False)
+    if root and root != _INVALID_KEY:
+        for target in args["targets"]:
+            locks.extend((os.path.normcase(str(path.resolve())), True) for path in target.output_paths(Path(root)))
+    return _merge_locks(locks)
+
+
+def lock_group_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
+    return _merge_locks([
+        (_canonical_key(args["filename"]), False),
+        *((_canonical_key(target.output_filename, allow_active=False), True) for target in args["targets"]),
+    ])
 
 
 def lock_sprite_copy(args: Mapping[str, Any]) -> ResourceLocks:

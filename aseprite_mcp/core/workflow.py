@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..tool_catalog import TOOL_CATALOG
-from .contracts import NextStep
+from .contracts import LayerPath, NextStep
 from .image_read import is_raster_image
 from .pixel_metrics import PixelQualityReport
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS
+
+if TYPE_CHECKING:
+    from .frame_review import FrameReview, ReviewFailure
 
 
 def _next_step(target: str, *, when: str, args: dict[str, Any]) -> NextStep:
@@ -29,22 +32,27 @@ def _attr(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
-def _first_layer(data: Any) -> str | list[str]:
-    paths = _attr(data, "layer_paths") or []
-    if paths:
-        tuple_paths = [tuple(path) for path in paths if isinstance(path, list) and path]
-        for path in paths:
-            if not isinstance(path, list) or not path:
-                continue
-            prefix = tuple(path)
-            is_group_prefix = any(len(other) > len(prefix) and other[:len(prefix)] == prefix for other in tuple_paths)
-            if not is_group_prefix:
-                return path[0] if len(path) == 1 else path
-        first = paths[0]
-        if isinstance(first, list) and len(first) == 1:
-            return first[0]
-        return first
-    return "Layer 1"
+def _edit_target_next(
+    filename: str, frame: int, layer_path: LayerPath | None, *, snapshot_id: str | None = None, initialize: bool = False,
+) -> NextStep:
+    if layer_path is None:
+        return _next_step("get_sprite_info", when="choose a drawable layer in the project",
+                          args={"filename": filename})
+    args: dict[str, Any] = {
+        "filename": filename,
+        "maps": [{"layer_name": layer_path, "frame_index": frame, "rows": ["A" if initialize else "."]}],
+    }
+    if initialize:
+        args["palette"] = {"A": "#000000"}
+    if snapshot_id is not None:
+        args["review"] = {"frame_index": frame, "before_id": snapshot_id}
+    return _next_step("draw_sprite_maps", when="edit the identified image layer", args=args)
+
+
+def _reviewed_layer(review: FrameReview) -> LayerPath | None:
+    if review.cel is not None:
+        return review.cel.layer_name
+    return next((cel.layer_name for cel in review.cels), None)
 
 
 def _frame_from_args(arguments: Mapping[str, Any] | None, data: Any) -> int:
@@ -79,36 +87,25 @@ def _with_filename(args: dict[str, Any], filename: str | None) -> dict[str, Any]
 
 
 def _inline_review_next(
-    data: Any, frame: int, layer_hint: str | list[str], target_filename: str | None = None,
+    review: FrameReview | ReviewFailure, frame: int, filename: str, edited_layer: LayerPath | None = None,
 ) -> list[NextStep]:
-    review_payload = _attr(data, "review")
-    if review_payload is None:
-        return []
-    if _attr(review_payload, "error") is not None:
+    from .frame_review import ReviewFailure
+
+    if isinstance(review, ReviewFailure):
         return [
             _next_step(
                 "review_frame",
                 when="inline review failed after write; retry review separately",
-                args=_with_filename({"frame_index": frame}, target_filename),
+                args={"filename": filename, "frame_index": frame},
             )
         ]
-    snapshot_id = _attr(review_payload, "snapshot_id")
-    review_arg: dict[str, Any] = {"frame_index": frame}
-    if snapshot_id:
-        review_arg["before_id"] = snapshot_id
+    layer_path = _reviewed_layer(review) or edited_layer
     return [
-        _next_step(
-            "draw_sprite_maps",
-            when="iterate on layers and compare against the latest snapshot",
-            args=_with_filename({
-                "maps": [{"layer_name": layer_hint, "frame_index": frame, "rows": ["."]}],
-                "review": review_arg,
-            }, target_filename),
-        ),
+        _edit_target_next(filename, review.frame, layer_path, snapshot_id=review.snapshot_id),
         _next_step(
             "export_frame",
             when="export the reviewed frame once pixels are finalized",
-            args=_with_filename({"frame_index": frame, "output_filename": "output.png", "scale": 1}, target_filename),
+            args={"filename": filename, "frame_index": review.frame, "output_filename": "output.png", "scale": 1},
         ),
     ]
 
@@ -142,6 +139,7 @@ def build_next_steps(
     *,
     arguments: Mapping[str, Any] | None = None,
     data: Any = None,
+    initialized_layer: LayerPath | None = None,
 ) -> list[NextStep]:
     """Return machine-readable follow-up actions for a completed tool call."""
     role = TOOL_CATALOG[tool_name].role if tool_name not in (None, "search_tools") else "default"
@@ -154,54 +152,34 @@ def build_next_steps(
     target_filename = _resolve_target_filename(arguments, data)
 
     if tool_name == "create_canvas":
-        first_layer = _first_layer(data)
         return [
-            _next_step(
-                "draw_sprite_maps",
-                when="draw pixels onto the initialized layers",
-                args=_with_filename({
-                    "palette": {"A": "#000000"},
-                    "maps": [{"layer_name": first_layer, "frame_index": 1, "rows": ["A"]}],
-                }, target_filename),
-            ),
+            _edit_target_next(data.filename, 1, initialized_layer, initialize=True),
             _next_step(
                 "add_frames",
                 when="add another animation frame if animating",
-                args=_with_filename({"count": 1}, target_filename),
+                args={"filename": data.filename, "count": 1},
             ),
         ]
 
     if tool_name == "create_layered_sprite":
-        first_layer = _first_layer(data)
         return [
             _next_step(
                 "review_frame",
                 when="visually inspect the created layered sprite",
-                args=_with_filename({"frame_index": 1, "preview_scale": "auto", "grid_mode": "none"}, target_filename),
+                args={"filename": data.filename, "frame_index": 1, "preview_scale": "auto", "grid_mode": "none"},
             ),
-            _next_step(
-                "draw_sprite_maps",
-                when="refine individual layers",
-                args=_with_filename({
-                    "palette": {"A": "#000000"},
-                    "maps": [{"layer_name": first_layer, "frame_index": 1, "rows": ["A"]}],
-                }, target_filename),
-            ),
+            _edit_target_next(data.filename, 1, next(iter(data.layer_paths), None), initialize=True),
         ]
 
     if tool_name == "copy_sprite":
-        copied = (_attr(data, "files") or [""])[0]
+        copied = data.files[0]
         return [
             _next_step(
                 "review_frame",
                 when="inspect the copied project",
                 args={"filename": copied, "frame_index": 1},
             ),
-            _next_step(
-                "draw_sprite_maps",
-                when="edit the copied project without altering the original",
-                args={"filename": copied, "maps": [{"layer_name": "Layer 1", "frame_index": 1, "rows": ["."]}]},
-            ),
+            _edit_target_next(copied, 1, None),
         ]
 
     if tool_name == "review_frame":
@@ -233,17 +211,7 @@ def build_next_steps(
                 *inspections,
             ]
         snapshot_id = data.snapshot_id
-        layer_hint = data.cel.layer_name if data.cel is not None else "Layer 1"
-        steps: list[NextStep] = [
-            _next_step(
-                "draw_sprite_maps",
-                when="apply pixel refinements to layers",
-                args=_with_filename({
-                    "maps": [{"layer_name": layer_hint, "frame_index": frame, "rows": ["."]}],
-                    **({"review": {"frame_index": frame, "before_id": snapshot_id}} if snapshot_id else {}),
-                }, filename),
-            )
-        ]
+        steps = [_edit_target_next(filename, frame, _reviewed_layer(data), snapshot_id=snapshot_id)]
         if snapshot_id:
             steps.append(
                 _next_step(
@@ -263,58 +231,50 @@ def build_next_steps(
         return steps
 
     if tool_name == "review_contact_sheet":
+        native_entries = dict.fromkeys(
+            (entry.source, entry.frame) for entry in data.entries if not is_raster_image(entry.source)
+        )
         return [
-            _next_step(
-                "draw_sprite_maps",
-                when="adjust a sprite after comparing proportions or colors",
-                args={"filename": "target.aseprite", "maps": [{"layer_name": "Layer 1", "frame_index": 1, "rows": ["."]}]},
-            ),
-            _next_step(
-                "export_sprite",
-                when="export finalized sprites",
-                args={"output_filename": "output.png"},
-            ),
+            _next_step("review_frame", when="choose a project frame from the comparison",
+                       args={"filename": source, "frame_index": frame})
+            for source, frame in native_entries
         ]
 
     if tool_name == "run_lua_script":
-        frame = 1
-        if arguments and isinstance(arguments.get("review"), Mapping):
-            frame = arguments["review"].get("frame_index") or 1
-        inline = _inline_review_next(data, frame, "Layer 1", target_filename)
-        if inline:
-            return inline
+        review = _attr(data, "review")
+        if review is not None:
+            return _inline_review_next(review, arguments["review"].frame_index, data.filename)
         if target_filename:
             return [
                 _next_step(
                     "review_frame",
                     when="inspect sprite pixels if the script modified a project",
-                    args=_with_filename({"frame_index": 1}, target_filename),
+                    args={"filename": target_filename, "frame_index": 1},
                 )
             ]
         return []
 
     if tool_name == "draw_sprite_maps":
         frame = _frame_from_args(arguments, data)
-        layer_hint = _first_layer(data)
-        inline = _inline_review_next(data, frame, layer_hint, target_filename)
-        if inline:
-            return inline
+        review = _attr(data, "review")
+        if review is not None:
+            return _inline_review_next(review, arguments["review"].frame_index, data.filename,
+                                       next(iter(data.layer_paths), None))
         return [
             _next_step(
                 "review_frame",
                 when="inspect the composite preview and capture snapshot_id",
-                args=_with_filename({"frame_index": frame, "preview_scale": "auto", "grid_mode": "none"}, target_filename),
+                args={"filename": data.filename, "frame_index": frame, "preview_scale": "auto", "grid_mode": "none"},
             ),
             _next_step(
                 "export_frame",
                 when="export frame once reviewed",
-                args=_with_filename({"frame_index": frame, "output_filename": "output.png", "scale": 1}, target_filename),
+                args={"filename": data.filename, "frame_index": frame, "output_filename": "output.png", "scale": 1},
             ),
         ]
 
     if role == "inspect":
-        filename = (arguments or {}).get("filename", "") if arguments else ""
-        if isinstance(filename, str) and filename and is_raster_image(filename):
+        if target_filename and is_raster_image(target_filename):
             return [
                 _next_step(
                     "create_canvas",
@@ -324,22 +284,23 @@ def build_next_steps(
                 _next_step(
                     "review_contact_sheet",
                     when="compare reference side-by-side",
-                    args={"filenames": [filename]},
+                    args={"filenames": [target_filename]},
                 ),
             ]
-        frame = _frame_from_args(arguments, data)
-        return [
-            _next_step(
-                "draw_sprite_maps",
-                when="edit target layers or frames",
-                args=_with_filename({"maps": [{"layer_name": "Layer 1", "frame_index": frame, "rows": ["."]}]}, target_filename),
-            ),
-            _next_step(
-                "review_frame",
-                when="visually preview the frame",
-                args=_with_filename({"frame_index": frame}, target_filename),
-            ),
-        ]
+        if tool_name == "get_sprite_info":
+            steps = []
+            if data["color_mode"] == "rgb":
+                image_layer = next((layer["path"] for layer in data["layers"] if layer["type"] == "image"), None)
+                if image_layer is not None:
+                    steps.append(_edit_target_next(target_filename, 1, image_layer))
+                else:
+                    steps.append(_next_step("add_layer", when="create a drawable image layer",
+                                            args={"filename": target_filename, "layer_name": "base"}))
+        else:
+            steps = [_edit_target_next(target_filename, 1, None)] if target_filename else []
+        steps.append(_next_step("review_frame", when="visually preview the frame",
+                                args=_with_filename({"frame_index": _frame_from_args(arguments, data)}, target_filename)))
+        return steps
 
     if tool_name == "search_tools":
         tools = _attr(data, "tools") or []
@@ -374,11 +335,6 @@ def build_next_steps(
                 when="create a new project with this palette",
                 args={"width": 16, "height": 16, "filename": "sprite.aseprite"},
             ),
-            _next_step(
-                "draw_sprite_maps",
-                when="paint using these colors and sync the project palette",
-                args={"sync_palette": True, "palette": {"A": "#000000"}, "maps": [{"layer_name": "Layer 1", "frame_index": 1, "rows": ["A"]}]},
-            ),
         ]
 
     if tool_name in ("list_text_fonts", "measure_text"):
@@ -393,9 +349,9 @@ def build_next_steps(
     if tool_name == "list_convolution_matrices":
         return [
             _next_step(
-                "apply_convolution",
-                when="apply a convolution matrix to an existing cel",
-                args={"matrix": "sharpen-3x3", "layer_name": "Layer 1", "frame_index": 1},
+                "get_sprite_info",
+                when="locate an existing cel to filter",
+                args={},
             )
         ]
 
@@ -410,13 +366,14 @@ def build_next_steps(
         ]
 
     if tool_name in ("add_layer", "add_group", "add_frame", "add_frames"):
-        layer_hint = _first_layer(data)
+        if tool_name == "add_group":
+            target = _next_step("add_layer", when="create an image layer inside the added group",
+                                args={"filename": data.filename, "group": data.layer_paths[0], "layer_name": "base"})
+        else:
+            layer_path = next(iter(data.layer_paths), None) if tool_name == "add_layer" else None
+            target = _edit_target_next(data.filename, 1, layer_path, initialize=True)
         return [
-            _next_step(
-                "draw_sprite_maps",
-                when="draw into the added layer or frame",
-                args=_with_filename({"palette": {"A": "#000000"}, "maps": [{"layer_name": layer_hint, "frame_index": 1, "rows": ["A"]}]}, target_filename),
-            ),
+            target,
             _next_step(
                 "review_frame",
                 when="inspect the updated sprite",

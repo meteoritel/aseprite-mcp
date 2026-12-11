@@ -114,11 +114,11 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         send("tools/list", {}, 10)
         schemas = {tool["name"]: tool["outputSchema"] for tool in receive(10)["tools"]}
 
-        def invoke(name, **arguments):
-            reply = call(send, receive, name, arguments)
+        def invoke(tool, **arguments):
+            reply = call(send, receive, tool, arguments)
             assert not reply["isError"], reply
             payload_doc = reply["structuredContent"]
-            validate(payload_doc, schemas[name])
+            validate(payload_doc, schemas[tool])
             assert json.loads(reply["content"][0]["text"]) == payload_doc
             return payload_doc
 
@@ -131,7 +131,7 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         step1 = invoke("create_canvas", width=8, height=8, filename=str(project), initial_layers=["base", "detail"])
         assert step1["next"][0]["tool"] == "draw_sprite_maps"
         assert step1["next"][0]["step"] == 2
-        assert step1["next"][0]["args"]["maps"][0]["layer_name"] == "base"
+        assert step1["next"][0]["args"]["maps"][0]["layer_name"] == ["base"]
 
         # Step 2 -> next points to Step 3 review_frame.
         step2 = invoke("draw_sprite_maps", palette={"A": "#ff0000"}, maps=[
@@ -141,12 +141,12 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         assert step2["next"][0]["step"] == 3
         assert step2["next"][0]["args"]["frame_index"] == 1
 
-        # Step 3 (native) -> next gives Step 2 iterate, Step 3 diff with before_id, and Step 4 export.
+        # Composite review leads to layer inspection and keeps the diff and export actions.
         step3 = invoke("review_frame", frame_index=1)
         snap_id = step3["data"]["snapshot_id"]
         assert snap_id
         assert [(item["tool"], item["step"]) for item in step3["next"]] == [
-            ("draw_sprite_maps", 2),
+            ("get_sprite_info", 3),
             ("review_frame", 3),
             ("export_frame", 4),
             ("call_tool", 3),
@@ -211,6 +211,37 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         assert str(project) in grouped["summary"]
         assert grouped["next"][0]["args"]["filename"] == str(second_project)
         assert grouped["next"][0]["args"]["maps"][0]["layer_name"] == ["helmet", "base"]
+        grouped_filename = str(second_project)
+        opened_group = invoke("add_group", filename=grouped_filename, group_name="empty")
+        assert opened_group["next"][0]["tool"] == "add_layer"
+        assert opened_group["next"][0]["args"]["group"] == ["empty"]
+        inspected = invoke("get_sprite_info", filename=grouped_filename)
+        assert inspected["next"][0]["args"]["maps"][0]["layer_name"] == ["helmet", "base"]
+        for layer_selection in ({"layer_name": ["helmet", "outline"]},
+                                {"layer_names": [["helmet", "outline"], ["helmet", "base"]]}):
+            reviewed = invoke("review_frame", filename=grouped_filename, frame_index=1, **layer_selection)
+            assert reviewed["next"][0]["args"]["maps"][0]["layer_name"] == ["helmet", "outline"]
+        invoke("add_frames", filename=grouped_filename, count=1)
+        sheet = invoke("review_contact_sheet", filename=grouped_filename, frame_indices=[2])
+        assert sheet["next"][0]["args"] == {"filename": grouped_filename, "frame_index": 2}
+        copy_target = str(tmp_path / "copy.aseprite")
+        for name, arguments in [
+            ("create_slice", {"name": "icon", "x": 1, "y": 2, "width": 8, "height": 8}),
+            ("set_slice_center", {"name": "icon", "x": 1, "y": 2, "width": 4, "height": 4}),
+            ("set_slice_pivot", {"name": "icon", "x": 3, "y": 4}),
+        ]:
+            invoke("call_tool", name=name, arguments={"filename": grouped_filename, **arguments})
+        copied = invoke("call_tool", name="copy_sprite", arguments={"filename": grouped_filename, "output_filename": copy_target})
+        assert copied["next"][1]["args"] == {"filename": copy_target}
+        copied_slices = invoke("call_tool", name="list_slices", arguments={"filename": copy_target})["data"]
+        assert copied_slices == [{"name": "icon", "x": 1, "y": 2, "width": 8, "height": 8,
+                                  "center": {"x": 1, "y": 2, "width": 4, "height": 4}, "pivot": {"x": 3, "y": 4}}]
+        assert invoke("get_sprite_info", filename=copy_target)["data"]["layers"] == inspected["data"]["layers"]
+        lua_group_review = invoke("run_lua_script", filename=grouped_filename, script='print("ok")',
+                                  review={"frame_index": 2})
+        assert lua_group_review["next"][0]["tool"] == "get_sprite_info"
+        assert lua_group_review["next"][0]["args"] == {"filename": grouped_filename}
+        assert lua_group_review["next"][1]["args"]["frame_index"] == 2
 
         # Step 2 with failed inline review -> next falls back to Step 3 review_frame.
         step2_review_fail = invoke(
@@ -234,6 +265,10 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
             ("get_sprite_map", {"layer_name": "detail", "frame_index": 2, "x": 0, "y": 0, "width": 1, "height": 1}, ("add_frames (step 2)",)),
             ("review_frame", {"frame_index": 1, "before_id": "expired-id"}, ("review_frame (step 3)",)),
         ]:
+            if tool_name == "call_tool":
+                args["arguments"]["filename"] = str(project)
+            else:
+                args["filename"] = str(project)
             err = call(send, receive, tool_name, args)
             assert err["isError"] is True, (tool_name, args, err)
             msg = err["content"][0]["text"]

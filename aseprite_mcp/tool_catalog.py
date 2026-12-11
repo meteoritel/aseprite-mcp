@@ -73,6 +73,16 @@ _TOOLS = (
             },
         ),
     ),
+    ToolSpec(
+        "canvas", "create_atlas_project", "extension", Stage.INIT,
+        resources=locks.lock_atlas_create,
+        terms=("PNG 图集迁移", "分区导入", "create atlas project", "import regions"),
+        examples=({
+            "filename": "D:/art/ui.aseprite", "image_path": "D:/art/ui.png",
+            "regions": [{"source": {"x": 0, "y": 0, "width": 16, "height": 16},
+                         "layer_path": ["icons", "base"], "slice": {"name": "icon"}}],
+        },),
+    ),
     ToolSpec("canvas", "add_layer", "core", Stage.EDIT),
     ToolSpec("canvas", "add_group", "core", Stage.EDIT),
     ToolSpec(
@@ -554,6 +564,13 @@ _TOOLS = (
     ),
     # export
     ToolSpec(
+        "export", "export_atlas", "extension", Stage.EXPORT,
+        resources=locks.lock_export,
+        role="terminal",
+        terms=("命名切片", "图集导出", "UV 清单", "atlas", "manifest"),
+        examples=({"output_filename": "atlas.png", "data_filename": "atlas.json", "slice_names": ["button"]},),
+    ),
+    ToolSpec(
         "export", "export_spritesheet", "extension", Stage.EXPORT,
         resources=locks.lock_export,
         role="terminal",
@@ -568,6 +585,13 @@ _TOOLS = (
         examples=({"output_directory": "D:/art/layers"},),
     ),
     ToolSpec(
+        "export", "export_group_sprites", "extension", Stage.EXPORT,
+        resources=locks.lock_group_sprite_export,
+        role="terminal",
+        terms=("隔离导出", "分组散图", "group sprite export"),
+        examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "output_filename": "button.png"}]},),
+    ),
+    ToolSpec(
         "export", "export_slices_to_minecraft", "extension", Stage.EXPORT,
         resources=locks.lock_export,
         role="terminal",
@@ -577,6 +601,16 @@ _TOOLS = (
         "output_directory": "D:/art/textures/item",
         "slice_names": ["cat_helmet", "cat_chestplate", "cat_leggings", "cat_boots"],
     },),
+    ),
+    ToolSpec(
+        "export", "export_minecraft_gui_sprites", "extension", Stage.EXPORT,
+        resources=locks.lock_gui_sprite_export,
+        role="terminal",
+        terms=("原版 GUI", "九宫格导出", "gui.scaling", "gui sprites", "nine slice"),
+        examples=({
+            "output_directory": "assets/minecraft/textures/gui/sprites",
+            "targets": [{"slice_name": "BUTTON", "resource_path": "widget/button"}],
+        },),
     ),
     # animation
     ToolSpec(
@@ -753,6 +787,11 @@ _TOOLS = (
     },),
     ),
     # slices
+    ToolSpec(
+        "slices", "create_group_slices", "extension", Stage.EDIT,
+        terms=("分组切片", "生成切片", "create slices from group"),
+        examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "slice_name": "BUTTON"}]},),
+    ),
     ToolSpec(
         "slices", "create_slice", "extension", Stage.EDIT,
         terms=("切片", "命名切片", "九宫格", "slice", "9-slice"),

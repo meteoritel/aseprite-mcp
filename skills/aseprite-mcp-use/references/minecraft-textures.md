@@ -64,3 +64,9 @@ Author multi-piece `16x16` sets on **one stacked canvas** (`16x64` or `64x16`) s
   - A single selected frame produces a canvas-sized `.png`. Pass `emit_mcmeta="always"` to also write an empty `{}` `.png.mcmeta` sidecar.
   - Multiple selected frames produce an unpadded vertical strip with `.png.mcmeta` using 0-based strip indices and exact game ticks. Set `duration_ms` to a positive multiple of 50 using `call_tool` -> `set_frame_duration` or the core `set_frame_duration_all` tool.
 - **Mod icons / documentation renders**: Use `export_frame` (`{"filename": "...", "frame_index": 1, "output_filename": "...", "scale": 4}`) or `export_sprite` rather than `export_minecraft_texture`.
+
+### Vanilla GUI Sprite Delivery (Java Edition 1.20.2+)
+
+Java Edition **1.20.2** introduced individual vanilla GUI sprites under `assets/<namespace>/textures/gui/sprites/` and `gui.scaling` in the adjacent `<sprite>.png.mcmeta`. Use the target version's sprite path and scaling dimensions for vanilla replacements. For older versions, follow the target version's GUI texture layout. [1.20.2 resource pack changes](https://minecraft.wiki/w/Java_Edition_1.20.2) · [Vanilla 1.20.2 button metadata](https://raw.githubusercontent.com/InventivetalentDev/minecraft-assets/1.20.2/assets/minecraft/textures/gui/sprites/widget/button.png.mcmeta)
+
+For a 1× nine-slice GUI sprite, author the slice at the target sprite's logical size and set its slice-relative center with `set_slice_center`. Discover `export_minecraft_gui_sprites` and pass the GUI sprite root as `output_directory`. Supply each exact `slice_name` and its lowercase `resource_path` such as `widget/button`. The tool writes each PNG and its adjacent `.png.mcmeta` with `gui.scaling` set to `nine_slice`. Use `export_slices_to_minecraft` for flat lowercase static textures with empty sidecars.

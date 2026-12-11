@@ -1,10 +1,11 @@
 import os
+from pathlib import Path
 from typing import Annotated
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import FrameIndex, LayerGroupSpec, LayerRef, PositiveInt, StoredPaletteColors, ToolOutput
+from ..core.contracts import ContractModel, FrameIndex, LayerGroupSpec, LayerPath, LayerRef, Point, PositiveInt, Region, StoredPaletteColors, ToolOutput
 from ..core.editing import (
     compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path,
     parse_palette_colors,
@@ -12,6 +13,64 @@ from ..core.editing import (
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
 from ..core.workflow import build_next_steps
+
+
+class _CanvasCreation(ContractModel):
+    palette_size: int
+    first_image_layer: LayerPath | None = None
+
+
+class AtlasSlice(ContractModel):
+    name: str = Field(min_length=1)
+    center: Region | None = Field(default=None, description="Optional nine-slice center in slice-local pixels.")
+
+
+class AtlasRegion(ContractModel):
+    source: Region
+    layer_path: LayerPath
+    destination: Point | None = Field(default=None, description="Destination origin. Defaults to the source origin.")
+    slice: AtlasSlice | None = None
+
+
+async def create_atlas_project(
+    *,
+    filename: str,
+    image_path: str,
+    regions: Annotated[list[AtlasRegion], Field(min_length=1)],
+    overwrite: bool = False,
+) -> ToolOutput[EditReceipt]:
+    """Create and anchor a layered single-frame project from selected regions of a PNG.
+
+    Args:
+        filename: New native project path.
+        image_path: Single-frame source PNG. Its dimensions define the canvas.
+        regions: Source rectangles and exact destination layer paths, ordered bottom to top on first occurrence.
+        overwrite: Replace an existing native project only after a successful import.
+    """
+    filename = new_project_path(filename)
+    if os.path.exists(filename) and not overwrite:
+        raise ToolError(f"Project already exists: {filename}; pass overwrite=true to replace it")
+    image_path = prepare_filename(image_path, anchor=False)
+    if Path(image_path).suffix.lower() != ".png":
+        raise ToolError("Atlas source must be a PNG")
+    if Path(filename).resolve() == Path(image_path).resolve():
+        raise ToolError("Atlas source and new project must be distinct files")
+    if not regions:
+        raise ToolError("Specify at least one atlas region")
+
+    for index, region in enumerate(regions, start=1):
+        if any(not segment.strip() for segment in region.layer_path):
+            raise ToolError(f"Region {index} must use non-blank layer path segments")
+        if region.slice is not None and not region.slice.name.strip():
+            raise ToolError(f"Region {index} must use a non-blank slice name")
+
+    execution = await execute_edit_operation(
+        "create_atlas_project",
+        {"image_path": image_path, "regions": [region.model_dump(exclude_none=True) for region in regions]},
+        output_filename=filename,
+    )
+    notice = anchor_created_project(filename)
+    return edit_output(f"Atlas project created: {filename} ({notice}).", filename, execution, frame=1)
 
 async def create_canvas(
     width: PositiveInt,
@@ -49,21 +108,21 @@ async def create_canvas(
         raise ToolError("palette must contain at least one color")
     colors = parse_palette_colors(palette) if palette is not None else None
     layer_tree = compile_canvas_layers(initial_layers, layer_groups)
-    execution, palette_size = await execute_edit_with_data(
+    execution, creation = await execute_edit_with_data(
         "create_canvas", {"width": width, "height": height, **layer_tree, "palette": colors},
-        int, output_filename=filename,
+        _CanvasCreation, output_filename=filename,
     )
 
     notice = anchor_created_project(filename)
     receipt = CreateCanvasReceipt(
         filename=filename,
         layer_paths=execution.layer_paths,
-        palette_size=palette_size if palette is not None else None,
+        palette_size=creation.palette_size if palette is not None else None,
     )
     return ToolOutput(
         summary=f"Canvas created: {filename} ({notice}).",
         data=receipt,
-        next=build_next_steps("create_canvas", data=receipt),
+        next=build_next_steps("create_canvas", data=receipt, initialized_layer=creation.first_image_layer),
     )
 
 async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = "") -> ToolOutput[EditReceipt]:

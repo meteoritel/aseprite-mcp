@@ -39,6 +39,10 @@ Choose project layout, entry path, and drawing mode before initializing:
 4. **Step 4 — Export**: Hide or remove scratch/reference layers (`set_layer_visibility` / `delete_layer`), then deliver via `export_frame`, `export_sprite`, `export_tag`, or `call_tool` -> `export_spritesheet` / `export_layers` / `export_minecraft_texture` / `export_slices_to_minecraft`.
    - *Done when* you have confirmed the published paths in the receipt and checked the exported image dimensions.
 
+For an existing PNG atlas, inspect the source, then discover `create_atlas_project` to initialize a single-frame project from source rectangles and exact destination layer paths. Compare the migrated regions at 1×. Verify region coverage, visible RGBA including partial transparency, transparent margins, and named slice rectangles at their destination coordinates. Apply the silhouette and value gates to regions you redraw. Use `export_atlas` to deliver an original-size PNG and its named slice UV manifest.
+
+For a single-frame atlas with per-icon groups, discover `create_group_slices` to seed named slices from selected container children. Adjust the slices to preserve intentional margins before exporting the atlas. Use `export_group_sprites` when each PNG must isolate a child group's visible composite from overlapping artwork.
+
 ## Layer Stack, Palettes, Patching & External Images
 
 ### Semantic Layer Stack & Management
@@ -109,4 +113,4 @@ Choose project layout, entry path, and drawing mode before initializing:
 
 - **Pixel art craft, quality readings & variants**: Read [Pixel Art Craft](references/pixel-art-craft.md) before authoring new pixel art, diagnosing 1× defects, interpreting `inspect_pixel_quality` metrics, checking repeating tiles, or creating asset variants.
 - **Animation timelines, motion checks & spritesheets**: Read [Animation & Spritesheets](references/animation-and-spritesheets.md) when creating multi-frame animations, applying eased tweens or oscillations, auditing loops with onion skin / `compare_frames` / `audit_animation`, or exporting GIFs, tags, and spritesheets.
-- **Minecraft Java Edition textures, item/armor sets & GUI**: Read [Minecraft Textures](references/minecraft-textures.md) when authoring MC item/block textures, resolving 16x16 item icons vs. 64x32 worn armor (`layer_1`/`layer_2`), building single-canvas sliced sets, animating `.png.mcmeta` strips, or creating/checking MC HUD/slot GUI assets.
+- **Minecraft Java Edition textures, item/armor sets & GUI**: Read [Minecraft Textures](references/minecraft-textures.md) when authoring MC item/block textures, resolving 16x16 item icons vs. 64x32 worn armor (`layer_1`/`layer_2`), building single-canvas sliced sets, animating `.png.mcmeta` strips, or creating/checking MC HUD/slot GUI assets. Java Edition **1.20.2** introduced individual vanilla GUI sprites under `textures/gui/sprites` and `gui.scaling` metadata for nine-slice scaling. [Vanilla GUI Sprite Delivery](references/minecraft-textures.md#vanilla-gui-sprite-delivery-java-edition-1202)

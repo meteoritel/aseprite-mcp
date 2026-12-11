@@ -1,10 +1,41 @@
-from mcp.server.mcpserver.exceptions import ToolError
+from typing import Annotated
 
-from ..core.contracts import PositiveInt, ToolOutput
-from ..core.editing import edit_output, execute_edit_operation
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from ..core.contracts import ContractModel, LayerPath, PositiveInt, ToolOutput
+from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.operations import run_operation
 from ..core.results import EditReceipt, SliceInfo
 from ..core.state import prepare_filename
+
+
+class GroupSliceTarget(ContractModel):
+    layer_name: str = Field(min_length=1, description="Exact direct child name within the container.")
+    slice_name: str = Field(min_length=1, description="New slice name.")
+
+
+async def create_group_slices(
+    *,
+    filename: str = "",
+    container_group: LayerPath,
+    targets: Annotated[list[GroupSliceTarget], Field(min_length=1)],
+) -> ToolOutput[list[SliceInfo]]:
+    """Create named slices from the isolated visible bounds of container children.
+
+    Args:
+        filename: Single-frame native project, defaulting to the active file.
+        container_group: Exact path to the parent group.
+        targets: Direct image layers or subgroups and their new slice names.
+    """
+    filename = prepare_filename(filename)
+    _, created = await execute_edit_with_data(
+        "create_group_slices",
+        {"container_group": container_group, "targets": [target.model_dump() for target in targets]},
+        list[SliceInfo], filename=filename,
+    )
+    return ToolOutput(summary="Created slices from isolated group bounds", data=created)
+
 
 async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
     """Create a named slice (a rectangular region usable by game engines).

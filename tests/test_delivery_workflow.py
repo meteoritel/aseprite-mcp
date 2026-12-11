@@ -254,6 +254,182 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
         assert not (tmp_path / "animated").exists()
 
 
+def test_atlas_export_publishes_matching_png_and_named_slice_geometry(tmp_path):
+    source = str(tmp_path / "atlas.aseprite")
+    png, manifest = tmp_path / "atlas.png", tmp_path / "atlas.json"
+    with connected_server() as (send, receive):
+        def invoke(tool, **arguments):
+            reply = call(send, receive, tool, arguments)
+            assert not reply["isError"], reply
+            return reply["structuredContent"]
+
+        def extension(tool, **arguments):
+            return invoke("call_tool", name=tool, arguments={"filename": source, **arguments})
+
+        invoke("create_canvas", width=256, height=160, filename=source)
+        invoke("draw_sprite_map", filename=source, layer_name="Layer 1", frame_index=1, x=3, y=4,
+               rows=["A"], palette={"A": "#9A342180"})
+        extension("create_slice", name="WIDE", x=1, y=2, width=23, height=13)
+        extension("create_slice", name="MARK", x=3, y=4, width=1, height=1)
+        extension("set_slice_center", name="WIDE", x=4, y=2, width=14, height=8)
+        extension("set_slice_pivot", name="WIDE", x=5, y=2)
+        arguments = {"output_filename": str(png), "data_filename": str(manifest), "slice_names": ["WIDE", "MARK"]}
+
+        definition, = invoke("search_tools", query="export_atlas", detail="full", limit=1)["data"]["tools"]
+        result = extension("export_atlas", **arguments)
+        validate(result, definition["outputSchema"])
+        assert result["data"]["files"] == [str(png), str(manifest)]
+        mapping = json.loads(manifest.read_bytes())
+        assert (mapping["schema_version"], mapping["width"], mapping["height"]) == (1, 256, 160)
+        assert mapping["sha256"] == digest(png).hex()
+        assert list(mapping["sprites"]) == ["MARK", "WIDE"]
+        assert mapping["sprites"]["WIDE"] == {
+            "x": 1, "y": 2, "width": 23, "height": 13,
+            "center": {"x": 4, "y": 2, "width": 14, "height": 8}, "pivot": {"x": 5, "y": 2},
+        }
+        with Image.open(png) as image:
+            rgba = image.convert("RGBA")
+            assert rgba.getpixel((3, 4)) == (154, 52, 33, 128)
+            assert rgba.getpixel((1, 2))[3] == 0
+
+        extension("delete_slice", name="MARK")
+        extension("create_slice", name="MARK", x=11, y=12, width=1, height=1)
+        extension("export_atlas", **arguments)
+        assert json.loads(manifest.read_bytes())["sprites"]["MARK"] == {"x": 11, "y": 12, "width": 1, "height": 1}
+        previous = digest(png), digest(manifest)
+
+        extension("set_slice_center", name="WIDE", x=22, y=2, width=4, height=4)
+        failed = call(send, receive, "call_tool", {"name": "export_atlas", "arguments": {"filename": source, **arguments}})
+        assert failed["isError"] and "WIDE" in failed["content"][0]["text"] and "center" in failed["content"][0]["text"]
+        assert (digest(png), digest(manifest)) == previous
+
+
+def test_minecraft_gui_sprites_publish_native_nine_slice_metadata(tmp_path):
+    project = str(tmp_path / "gui.aseprite")
+    output = tmp_path / "assets" / "minecraft" / "textures" / "gui" / "sprites"
+    with connected_server() as (send, receive):
+        def invoke(tool, **arguments):
+            result = call(send, receive, tool, arguments)
+            assert not result["isError"], result
+            return result["structuredContent"]
+
+        def extension(tool, **arguments):
+            return invoke("call_tool", name=tool, arguments={"filename": project, **arguments})
+
+        invoke("create_canvas", width=32, height=28, filename=project)
+        for name, width, height, center in (
+            ("SYMMETRIC", 22, 22, {"x": 4, "y": 4, "width": 14, "height": 14}),
+            ("ASYMMETRIC", 9, 8, {"x": 1, "y": 2, "width": 5, "height": 3}),
+            ("EDGELESS", 8, 8, {"x": 0, "y": 0, "width": 8, "height": 8}),
+            ("UNSET", 6, 6, None),
+        ):
+            extension("create_slice", name=name, x=0, y=0, width=width, height=height)
+            if center is not None:
+                extension("set_slice_center", name=name, **center)
+        targets = [
+            {"slice_name": "SYMMETRIC", "resource_path": "widget/button"},
+            {"slice_name": "ASYMMETRIC", "resource_path": "widget/panel"},
+            {"slice_name": "EDGELESS", "resource_path": "standalone"},
+        ]
+        definition, = invoke("search_tools", query="export_minecraft_gui_sprites", detail="full", limit=1)["data"]["tools"]
+        result = extension(definition["name"], output_directory=str(output), targets=targets)
+        validate(result, definition["outputSchema"])
+        for delivery, dims, border in zip(result["data"], ((22, 22), (9, 8), (8, 8)), (
+            4, {"left": 1, "right": 3, "top": 2, "bottom": 3}, {"left": 0, "right": 0, "top": 0, "bottom": 0},
+        ), strict=True):
+            with Image.open(delivery["png"]) as image:
+                assert image.size == dims
+            metadata = json.loads(Path(delivery["mcmeta"]).read_bytes())
+            assert metadata == {"gui": {"scaling": {
+                "type": "nine_slice", "width": dims[0], "height": dims[1], "border": border,
+            }}}
+        published = output / "widget" / "button.png.mcmeta"
+        assert published.stat().st_size > 0
+        before = digest(published)
+        for invalid, message in (
+            (targets[1] | {"resource_path": "widget/button"}, "distinct paths"),
+            (targets[1] | {"resource_path": "../escape"}, "resource path"),
+            (targets[1] | {"slice_name": "UNSET"}, "UNSET"),
+        ):
+            failure = call(send, receive, "call_tool", {"name": definition["name"], "arguments": {
+                "filename": project, "output_directory": str(output), "targets": [targets[0], invalid],
+            }})
+            assert failure["isError"] and message in failure["content"][0]["text"], failure
+            assert digest(published) == before
+
+
+def test_group_slices_and_pngs_use_isolated_visible_composites(tmp_path):
+    project = str(tmp_path / "icons.aseprite")
+    png = tmp_path / "icon.png"
+    with connected_server() as (send, receive):
+        def invoke(tool, **arguments):
+            reply = call(send, receive, tool, arguments)
+            assert not reply["isError"], reply
+            return reply["structuredContent"]
+
+        def call_extension(tool, **arguments):
+            return call(send, receive, "call_tool", {"name": tool, "arguments": {"filename": project, **arguments}})
+
+        def extension(tool, **arguments):
+            reply = call_extension(tool, **arguments)
+            assert not reply["isError"], reply
+            return reply["structuredContent"]
+
+        invoke("create_canvas", width=12, height=10, filename=project, layer_groups=[
+            {"name": "icons", "layers": ["standalone", "empty"], "groups": [
+                {"name": "button", "layers": ["base", "accent", "hidden"]},
+            ]},
+            {"name": "overlay", "layers": ["paint"]},
+        ])
+        for path, x, y, color in [
+            (["icons", "standalone"], 5, 6, "#0000FF"),
+            (["icons", "button", "base"], 2, 3, "#FF0000"),
+            (["icons", "button", "accent"], 3, 4, "#00FF0080"),
+            (["icons", "button", "hidden"], 0, 0, "#FFFFFF"),
+            (["overlay", "paint"], 2, 3, "#FFFF00"),
+        ]:
+            invoke("draw_sprite_map", filename=project, layer_name=path, frame_index=1, x=x, y=y,
+                   rows=["A"], palette={"A": color})
+        invoke("set_layer_visibility", filename=project, layer_name=["icons", "button", "hidden"], visible=False)
+        container = {"container_group": ["icons"]}
+        created = extension("create_group_slices", **container, targets=[
+            {"layer_name": "button", "slice_name": "BUTTON"},
+            {"layer_name": "standalone", "slice_name": "STANDALONE"},
+        ])
+        assert created["data"] == [
+            {"name": "BUTTON", "x": 2, "y": 3, "width": 2, "height": 2},
+            {"name": "STANDALONE", "x": 5, "y": 6, "width": 1, "height": 1},
+        ]
+        saved = digest(project)
+        for name, slice_name, reason in [("empty", "NO_PIXELS", "No visible pixels"), ("button", "BUTTON", "already exists")]:
+            failure = call_extension("create_group_slices", **container, targets=[
+                {"layer_name": name, "slice_name": slice_name},
+            ])
+            assert failure["isError"] and reason in failure["content"][0]["text"]
+            assert digest(project) == saved
+
+        result = extension("export_group_sprites", **container, targets=[{"layer_name": "button", "output_filename": str(png)}])
+        assert result["data"]["files"] == [str(png)]
+        with Image.open(png) as image:
+            assert image.size == (2, 2)
+            assert image.convert("RGBA").getpixel((0, 0)) == (255, 0, 0, 255)
+            assert image.convert("RGBA").getpixel((1, 1)) == (0, 255, 0, 128)
+        assert digest(project) == saved
+        png_digest = digest(png)
+        collision = call_extension("export_group_sprites", **container, targets=[
+            {"layer_name": "button", "output_filename": str(png)},
+            {"layer_name": "standalone", "output_filename": str(png)},
+        ])
+        assert collision["isError"] and str(png) in collision["content"][0]["text"]
+        assert digest(project) == saved and digest(png) == png_digest
+
+        extension("delete_slice", name="BUTTON")
+        extension("create_slice", name="BUTTON", x=1, y=3, width=3, height=3)
+        manifest = tmp_path / "icons.json"
+        extension("export_atlas", output_filename=str(tmp_path / "icons.png"), data_filename=str(manifest), slice_names=["BUTTON"])
+        assert json.loads(manifest.read_bytes())["sprites"]["BUTTON"] == {"x": 1, "y": 3, "width": 3, "height": 3}
+
+
 def test_slice_batch_preserves_outputs_on_collision_and_publish_failure(new_sprite, tmp_path, monkeypatch):
     source = new_sprite(2, 1)
     run(slices.create_slice(filename=source, name="fresh", x=0, y=0, width=1, height=1))

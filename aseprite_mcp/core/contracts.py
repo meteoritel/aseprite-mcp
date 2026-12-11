@@ -5,13 +5,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 import inspect
+from ntpath import isreserved
+from pathlib import Path
 import re
 from typing import Annotated, Any, Generic, Literal, TypedDict, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
 from mcp.types import CallToolResult, ImageContent, TextContent
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, with_config
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, with_config
 
 T = TypeVar("T")
 
@@ -87,6 +89,24 @@ class Region(ContractModel):
     y: int = 0
     width: PositiveInt
     height: PositiveInt
+
+
+class GuiSpriteTarget(ContractModel):
+    slice_name: str = Field(min_length=1, description="Exact Aseprite slice name.")
+    resource_path: str = Field(description="Lowercase Minecraft GUI sprite path, with optional subdirectories and no .png suffix.")
+
+    @field_validator("resource_path")
+    @classmethod
+    def validate_resource_path(cls, resource_path: str) -> str:
+        if resource_path.endswith(".png") or any(
+            not re.fullmatch(r"[a-z0-9._-]+", segment) or segment in (".", "..") or isreserved(segment)
+            for segment in resource_path.split("/")
+        ):
+            raise ValueError("Invalid Minecraft GUI sprite resource path")
+        return resource_path
+
+    def output_paths(self, directory: Path) -> tuple[Path, Path]:
+        return directory / f"{self.resource_path}.png", directory / f"{self.resource_path}.png.mcmeta"
 
 
 class SpriteMapFields(ContractModel):

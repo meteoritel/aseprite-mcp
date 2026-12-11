@@ -1,7 +1,9 @@
 local cels = require("lua_runtime.cels")
+local composite = require("lua_runtime.composite")
 local layers = require("lua_runtime.layers")
 local project = require("lua_runtime.project")
 local palette = require("lua_runtime.palette")
+local slices = require("lua_runtime.slices")
 local canvas = {}
 
 local function build_group(sprite, spec, parent)
@@ -41,20 +43,107 @@ function canvas.new_sprite(args)
 end
 
 local function collect_paths(siblings, paths)
+    local first_image_layer
     for _, layer in ipairs(siblings) do
-        project.record_target(paths, layers.path(layer))
+        local path = layers.path(layer)
+        project.record_target(paths, path)
         if layer.isGroup then
-            collect_paths(layer.layers, paths)
+            local child_image_layer = collect_paths(layer.layers, paths)
+            first_image_layer = first_image_layer or child_image_layer
+        elseif layer.isImage and not first_image_layer then
+            first_image_layer = path
         end
     end
+    return first_image_layer
 end
 
 function canvas.create_canvas(args, output)
     local sprite = canvas.new_sprite(args)
     if args.palette then palette.set(sprite, args.palette) end
     local paths = {}
-    collect_paths(sprite.layers, paths)
-    return project.save(sprite, output, paths, #sprite.palettes[1])
+    local first_image_layer = collect_paths(sprite.layers, paths)
+    return project.save(sprite, output, paths, {
+        palette_size = #sprite.palettes[1],
+        first_image_layer = first_image_layer,
+    })
+end
+
+function canvas.create_atlas_project(args, output)
+    local source = assert(app.open(args.image_path), "Could not open source PNG")
+    if #source.frames ~= 1 then error("Atlas source must have one frame") end
+
+    local layer_paths, group_paths, slice_names, regions = {}, {}, {}, {}
+    for index, entry in ipairs(args.regions) do
+        local label = "Region " .. index .. " " .. layers.ref_text(entry.layer_path) .. ": "
+        local rect = entry.source
+        if not slices.inside_canvas(source, rect) then error(label .. "source rectangle is outside the PNG") end
+        local origin = entry.destination or rect
+        local target = {x = origin.x, y = origin.y, width = rect.width, height = rect.height}
+        if not slices.inside_canvas(source, target) then error(label .. "destination is outside the canvas") end
+        local path = {}
+        for depth, segment in ipairs(entry.layer_path) do
+            path[depth] = segment
+            local key = json.encode(path)
+            if layer_paths[key] then error(label .. "layer path conflicts with another region") end
+            if depth == #entry.layer_path then
+                if group_paths[key] then error(label .. "layer path is already a group") end
+                layer_paths[key] = true
+            else
+                group_paths[key] = true
+            end
+        end
+        local definition = entry.slice
+        if definition then
+            if slice_names[definition.name] then error(label .. "duplicate slice " .. definition.name) end
+            slice_names[definition.name] = true
+            if definition.center and not slices.inside_canvas(rect, definition.center) then
+                error(label .. "center is outside slice " .. definition.name)
+            end
+        end
+        regions[index] = {source = rect, target = target, path = path, slice = definition}
+    end
+
+    local pixels = composite.frame(source, 1)
+    local sprite = Sprite(source.width, source.height, ColorMode.RGB)
+    local default_layer = sprite.layers[1]
+    local groups, targets = {}, {}
+    app.transaction(function()
+        for _, entry in ipairs(regions) do
+            local parent = sprite
+            local prefix = {}
+            for index = 1, #entry.path - 1 do
+                local name = entry.path[index]
+                prefix[index] = name
+                local key = json.encode(prefix)
+                local group = groups[key]
+                if not group then
+                    group = sprite:newGroup()
+                    group.name = name
+                    group.parent = parent
+                    groups[key] = group
+                end
+                parent = group
+            end
+            local layer = sprite:newLayer()
+            layer.name = entry.path[#entry.path]
+            layer.parent = parent
+            local rect, target = entry.source, entry.target
+            local image = Image(rect.width, rect.height, ColorMode.RGB)
+            image:drawImage(pixels, Point(-rect.x, -rect.y))
+            sprite:newCel(layer, 1, image, Point(target.x, target.y))
+            targets[#targets + 1] = entry.path
+
+            local definition = entry.slice
+            if definition then
+                local slice = sprite:newSlice(Rectangle(target.x, target.y, target.width, target.height))
+                slice.name = definition.name
+                local center = definition.center
+                if center then slice.center = Rectangle(center.x, center.y, center.width, center.height) end
+            end
+        end
+        sprite:deleteLayer(default_layer)
+    end)
+    return project.save(sprite, output, targets)
 end
 
 local function add_layer(sprite, output, name, parent_ref, new_layer)

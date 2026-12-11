@@ -10,7 +10,60 @@ from mcp.server.mcpserver.exceptions import ToolError
 from aseprite_mcp.core import editing
 from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.tools import animation, canvas, drawing, export, layers, pixel_read, selection, sprite_map
-from support import digest, frame_image, paint, run
+from support import call, connected_server, digest, frame_image, paint, run
+
+
+def test_create_atlas_project_imports_regions_and_publishes_only_valid_batches(tmp_path):
+    image_path, project = tmp_path / "source.png", tmp_path / "atlas.aseprite"
+    source = Image.new("RGBA", (8, 5))
+    source.putpixel((2, 1), (100, 50, 25, 128))
+    source.putpixel((5, 2), (10, 30, 50, 255))
+    source.save(image_path)
+    original = digest(image_path)
+    regions = [
+        {"source": {"x": 1, "y": 0, "width": 3, "height": 3}, "layer_path": ["icons", "first", "base"],
+         "slice": {"name": "FIRST", "center": {"x": 1, "y": 1, "width": 1, "height": 1}}},
+        {"source": {"x": 4, "y": 1, "width": 3, "height": 3}, "layer_path": ["icons", "second"],
+         "slice": {"name": "SECOND"}},
+    ]
+    arguments = {"image_path": str(image_path), "filename": str(project), "regions": regions}
+    with connected_server() as (send, receive):
+        def invoke(tool, **kwargs):
+            reply = call(send, receive, tool, kwargs)
+            assert not reply["isError"], reply
+            return reply["structuredContent"]
+
+        def run_import(**options):
+            return call(send, receive, "call_tool", {"name": "create_atlas_project", "arguments": arguments | options})
+
+        created = run_import()
+        assert not created["isError"], created
+        receipt = created["structuredContent"]
+        assert receipt["next"][0]["args"]["filename"] == str(project)
+        assert receipt["data"]["layer_paths"] == [["icons", "first", "base"], ["icons", "second"]]
+        assert frame_image(str(project), 1, tmp_path).tobytes() == source.tobytes()
+        info = invoke("get_sprite_info")["data"]
+        assert (info["width"], info["height"], info["frames"]) == (8, 5, 1)
+        assert [item["path"] for item in info["layers"]] == [
+            ["icons"], ["icons", "first"], ["icons", "first", "base"], ["icons", "second"],
+        ]
+        saved = digest(project)
+
+        bad_region = regions[1] | {"destination": {"x": 7, "y": 1}}
+        failed = run_import(regions=[regions[0], bad_region], overwrite=True)
+        assert failed["isError"] and "Region 2" in failed["content"][0]["text"]
+        assert digest(project) == saved
+        assert invoke("get_sprite_info")["data"] == info
+
+        moved = regions[1] | {"destination": {"x": 4, "y": 2}}
+        moved_project = tmp_path / "moved.aseprite"
+        created = run_import(filename=str(moved_project), regions=[regions[0], moved])
+        assert not created["isError"], created
+        named = invoke("call_tool", name="list_slices", arguments={})["data"]
+        assert named[0]["center"] == {"x": 1, "y": 1, "width": 1, "height": 1}
+        assert named[1] == {"name": "SECOND", "x": 4, "y": 2, "width": 3, "height": 3}
+        assert frame_image(str(moved_project), 1, tmp_path).getpixel((5, 3)) == (10, 30, 50, 255)
+        assert digest(image_path) == original
 
 
 def test_same_frame_copy_preserves_project(new_sprite, tmp_path):

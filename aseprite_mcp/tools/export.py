@@ -6,7 +6,9 @@ import re
 import shutil
 import tempfile
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
+from hashlib import file_digest
 from ntpath import isreserved
 from pathlib import Path
 import tempfile
@@ -18,7 +20,7 @@ from pydantic import Field
 
 from ..core.colors import parse_hex_color
 from ..core.commands import AsepriteCommand
-from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, HexColor, LayerRef, PositiveInt, Region, ToolOutput, validate_export_scale
+from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor, LayerPath, LayerRef, Point, PositiveInt, Region, ToolOutput, validate_export_scale
 from ..core.editing import edit_output, execute_edit_operation, native_project_path, validate_native_project
 from ..core.inspection import read_sprite_info
 from ..core.operations import run_operation
@@ -71,9 +73,12 @@ def _generated_images(directory: Path, requested: Path) -> list[Path]:
 
 
 def _require_distinct_paths(paths: list[Path]) -> None:
-    canonical = {os.path.normcase(str(path.resolve())) for path in paths}
-    if len(canonical) != len(paths):
-        raise ToolError("Export outputs must have distinct paths")
+    seen = set()
+    for path in paths:
+        key = os.path.normcase(str(path.resolve()))
+        if key in seen:
+            raise ToolError(f"Export outputs must have distinct paths: {path}")
+        seen.add(key)
 
 
 def _publish_files(files: list[tuple[Path, Path]]) -> None:
@@ -163,7 +168,7 @@ async def export_sprite(*, filename: str = "", output_filename: str, format: str
 
 
 async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bool = False) -> ToolOutput[ExportReceipt]:
-    """Copy a native project, preserving layers, frames and tags.
+    """Copy a native project, preserving layers, groups, frames, tags and slices.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -175,7 +180,8 @@ async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bo
     if os.path.exists(target) and not overwrite:
         raise ToolError(f"Output file already exists: {target}")
     if os.path.exists(target) and os.path.samefile(filename, target):
-        return ToolOutput(summary=f"Sprite already at {target}", data=ExportReceipt(files=[str(target)]))
+        receipt = ExportReceipt(files=[str(target)])
+        return ToolOutput(summary=f"Sprite already at {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
     await execute_edit_operation("copy_sprite", {}, filename, output_filename=target)
     receipt = ExportReceipt(files=[str(target)])
     return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
@@ -276,6 +282,46 @@ async def export_layers(*, filename: str = "", output_directory: str, include_hi
         files = [(path, target / path.relative_to(directory)) for path in produced]
         _publish_files(files)
     return ToolOutput(summary="Layers exported to " + ", ".join(str(path) for _, path in files), data=ExportReceipt(files=[str(path) for _, path in files]))
+
+
+class GroupSpriteExport(ContractModel):
+    layer_name: str = Field(min_length=1, description="Exact direct child name within the container.")
+    output_filename: str = Field(min_length=1, description="Destination path ending in .png.")
+
+
+async def export_group_sprites(
+    *,
+    filename: str = "",
+    container_group: LayerPath,
+    targets: Annotated[list[GroupSpriteExport], Field(min_length=1)],
+) -> ToolOutput[ExportReceipt]:
+    """Export direct children of a group as isolated PNGs cropped to visible pixel bounds.
+
+    Args:
+        filename: Single-frame native project, defaulting to the active file.
+        container_group: Exact path to the parent group.
+        targets: Direct image layers or subgroups and their separate PNG destinations.
+    """
+    filename = prepare_filename(filename)
+    outputs = [_output_path(item.output_filename) for item in targets]
+    if any(path.suffix.lower() != ".png" for path in outputs):
+        raise ToolError("Group sprite output filenames must end in .png")
+    _require_distinct_paths([Path(filename), *outputs])
+    with tempfile.TemporaryDirectory(prefix="aseprite-group-export-") as directory:
+        staging = Path(directory)
+        staged = [staging / f"{index}.png" for index in range(len(outputs))]
+        rendered = await run_operation(
+            "export_group_sprites",
+            {"container_group": container_group, "targets": [
+                {"layer_name": item.layer_name, "staged_png": str(png)}
+                for item, png in zip(targets, staged, strict=True)
+            ]},
+            list[tuple[PositiveInt, PositiveInt]], filename=filename,
+        )
+        if [_image_size(path) for path in staged] != rendered:
+            raise ToolError("Aseprite returned invalid group sprite PNGs")
+        _publish_files(list(zip(staged, outputs, strict=True)))
+    return ToolOutput(summary="Exported isolated group sprites", data=ExportReceipt(files=[str(path) for path in outputs]))
 
 
 async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: ExportScale = 1) -> ToolOutput[ExportReceipt]:
@@ -421,9 +467,81 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
     ))
 
 
+class _SliceGeometry(Region):
+    name: str
+    center: Region | None = None
+    pivot: Point | None = None
+
+    @property
+    def box(self) -> tuple[int, int, int, int]:
+        return self.x, self.y, self.x + self.width, self.y + self.height
+
+    def validate_center(self) -> None:
+        center = self.center
+        if center is not None and (
+            center.x < 0 or center.y < 0
+            or center.x + center.width > self.width or center.y + center.height > self.height
+        ):
+            raise ToolError(f"Slice {self.name!r} has a center outside its bounds")
+
+
 class _SliceSnapshot(ContractModel):
-    size: tuple[int, int]
-    regions: list[tuple[int, int, int, int]]
+    size: tuple[PositiveInt, PositiveInt]
+    slices: list[_SliceGeometry]
+
+
+def _validate_slice_names(names: list[str]) -> None:
+    if not names:
+        raise ToolError("Specify at least one slice name")
+    if len(set(names)) != len(names):
+        raise ToolError("Slice names must be unique")
+
+
+async def _snapshot_slices(filename: str, names: list[str], png: Path) -> _SliceSnapshot:
+    snapshot = await run_operation("snapshot_slices", {"names": names, "path": str(png)}, _SliceSnapshot,
+                                   filename=filename)
+    if _image_size(png) != snapshot.size or [item.name for item in snapshot.slices] != names:
+        raise ToolError("Aseprite returned an invalid slice snapshot")
+    return snapshot
+
+
+async def export_atlas(
+    *,
+    filename: str = "",
+    output_filename: str,
+    data_filename: str,
+    slice_names: Annotated[list[str], Field(min_length=1)],
+) -> ToolOutput[ExportReceipt]:
+    """Export one native GUI atlas as an original-size PNG and a named slice UV manifest.
+
+    Args:
+        filename: Single-frame native project (defaults to the active file).
+        output_filename: Destination path ending in .png.
+        data_filename: Destination manifest path ending in .json.
+        slice_names: Unique names of slices to include, with original case.
+    """
+    _validate_slice_names(slice_names)
+    png, manifest = _output_path(output_filename), _output_path(data_filename)
+    if png.suffix.lower() != ".png" or manifest.suffix.lower() != ".json":
+        raise ToolError("Atlas output_filename must end in .png and data_filename in .json")
+    filename = prepare_filename(filename)
+    _require_distinct_paths([Path(filename), png, manifest])
+
+    with _export_directory(png) as staging:
+        staged_png = staging / "atlas.png"
+        staged_manifest = staging / "atlas.json"
+        snapshot = await _snapshot_slices(filename, slice_names, staged_png)
+        sprites = {}
+        for item in sorted(snapshot.slices, key=lambda item: item.name):
+            item.validate_center()
+            sprites[item.name] = item.model_dump(exclude={"name"}, exclude_none=True)
+        with staged_png.open("rb") as image:
+            checksum = file_digest(image, "sha256").hexdigest()
+        width, height = snapshot.size
+        body = {"schema_version": 1, "width": width, "height": height, "sha256": checksum, "sprites": sprites}
+        staged_manifest.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _publish_files([(staged_png, png), (staged_manifest, manifest)])
+    return ToolOutput(summary=f"Atlas exported to {png} and {manifest}", data=ExportReceipt(files=[str(png), str(manifest)]))
 
 
 async def export_slices_to_minecraft(
@@ -442,17 +560,67 @@ async def export_slices_to_minecraft(
         output_directory: Destination directory. Relative paths use the workspace.
         slice_names: Unique slice names usable as Java Edition resource file names.
     """
-    if not slice_names:
-        raise ToolError("Specify at least one slice name")
-    if len(set(slice_names)) != len(slice_names):
-        raise ToolError("Slice names must be unique")
+    _validate_slice_names(slice_names)
     output_root = _output_path(output_directory)
     outputs = []
     for name in slice_names:
         if not re.fullmatch(r"[a-z0-9._-]+", name) or name in (".", "..") or isreserved(f"{name}.png"):
             raise ToolError(f"Invalid slice name for a Minecraft texture file: {name!r}")
         outputs.append((output_root / f"{name}.png", output_root / f"{name}.png.mcmeta"))
+    return await _export_slice_textures(prepare_filename(filename), output_root, slice_names, outputs, lambda _: {})
+
+
+def _gui_nine_slice(item: _SliceGeometry) -> dict:
+    center = item.center
+    if center is None:
+        raise ToolError(f"Slice {item.name!r} needs a nine-slice center")
+    item.validate_center()
+    borders = {
+        "left": center.x,
+        "top": center.y,
+        "right": item.width - center.x - center.width,
+        "bottom": item.height - center.y - center.height,
+    }
+    left = borders["left"]
+    # The scalar codec requires a positive integer. The object form accepts zero.
+    border = left if left > 0 and all(edge == left for edge in borders.values()) else borders
+    return {"gui": {"scaling": {"type": "nine_slice", "width": item.width, "height": item.height, "border": border}}}
+
+
+async def export_minecraft_gui_sprites(
+    *,
+    filename: str = "",
+    output_directory: str,
+    targets: Annotated[list[GuiSpriteTarget], Field(min_length=1)],
+) -> ToolOutput[list[SliceTextureDelivery]]:
+    """Deliver 1× nine-sliced GUI sprites for Minecraft Java Edition 1.20.2 and later.
+
+    Args:
+        filename: Single-frame native project, defaulting to the active file.
+        output_directory: GUI sprite root, such as assets/minecraft/textures/gui/sprites.
+        targets: Exact slice names mapped to lowercase relative resource paths, such as widget/button.
+    """
+    names = [target.slice_name for target in targets]
+    _validate_slice_names(names)
+    output_root = _output_path(output_directory).resolve()
+    outputs = [target.output_paths(output_root) for target in targets]
+    destinations = {path.resolve() for pair in outputs for path in pair}
+    for path in destinations:
+        if not path.is_relative_to(output_root):
+            raise ToolError(f"GUI sprite output is outside its root: {path}")
+        if any(parent in destinations for parent in path.parents):
+            raise ToolError(f"GUI sprite output conflicts with a destination directory: {path}")
     filename = prepare_filename(filename)
+    return await _export_slice_textures(filename, output_root, names, outputs, _gui_nine_slice)
+
+
+async def _export_slice_textures(
+    filename: str,
+    output_root: Path,
+    slice_names: list[str],
+    outputs: list[tuple[Path, Path]],
+    build_metadata: Callable[[_SliceGeometry], dict],
+) -> ToolOutput[list[SliceTextureDelivery]]:
     _require_distinct_paths([Path(filename), *(path for pair in outputs for path in pair)])
 
     deliveries = []
@@ -460,25 +628,21 @@ async def export_slices_to_minecraft(
         with tempfile.TemporaryDirectory(prefix="aseprite-slice-export-") as directory:
             staging = Path(directory)
             snapshot = staging / "frame.png"
-            metadata = await run_operation(
-                "snapshot_slices", {"names": slice_names, "path": str(snapshot)}, _SliceSnapshot, filename=filename,
-            )
+            metadata = await _snapshot_slices(filename, slice_names, snapshot)
+            sidecars = [build_metadata(item) for item in metadata.slices]
             with Image.open(snapshot) as image:
                 frame = image.convert("RGBA")
-            regions = metadata.regions
-            if frame.size != metadata.size or len(regions) != len(outputs):
-                raise ToolError("Aseprite returned an invalid slice snapshot")
             files = []
-            for index, (name, (png, mcmeta), box) in enumerate(zip(slice_names, outputs, regions, strict=True)):
+            for index, ((png, mcmeta), item, sidecar) in enumerate(zip(outputs, metadata.slices, sidecars, strict=True)):
                 staged_png = staging / f"slice-{index}.png"
                 staged_mcmeta = staged_png.with_suffix(".png.mcmeta")
-                cropped = frame.crop(tuple(box))
+                cropped = frame.crop(item.box)
                 cropped.save(staged_png)
                 if _image_size(staged_png) != cropped.size:
-                    raise ToolError(f"Invalid PNG dimensions for slice {name!r}")
-                staged_mcmeta.write_text("{}\n", encoding="utf-8")
+                    raise ToolError(f"Invalid PNG dimensions for slice {item.name!r}")
+                staged_mcmeta.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
                 files.extend([(staged_png, png), (staged_mcmeta, mcmeta)])
-                deliveries.append({"slice_name": name, "png": str(png), "mcmeta": str(mcmeta)})
+                deliveries.append({"slice_name": item.name, "png": str(png), "mcmeta": str(mcmeta)})
             _publish_files(files)
     except OSError as exc:
         raise ToolError(f"Could not export slices to '{output_root}': {exc}") from exc

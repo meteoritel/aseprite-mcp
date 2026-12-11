@@ -85,7 +85,7 @@ async def draw_sprite_maps(
         ToolOutput(
             summary=output.summary,
             data=reviewed_data,
-            next=build_next_steps("draw_sprite_maps", arguments={"maps": maps}, data=reviewed_data),
+            next=build_next_steps("draw_sprite_maps", arguments={"maps": maps, "review": review}, data=reviewed_data),
         ),
         images,
     )
