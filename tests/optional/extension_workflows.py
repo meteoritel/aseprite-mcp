@@ -1,13 +1,17 @@
-"""Explicit extension workflows; run this file directly when these outputs matter."""
-
-from support import payload
+"""Opt-in extension workflows for pytest."""
 
 import json
+import sys
 
 from PIL import Image
 
+if __name__ == "__main__":
+    import pytest
+
+    raise SystemExit(pytest.main([__file__, *sys.argv[1:]]))
+
 from aseprite_mcp.tools import animation, drawing, export, fx, native_fx, pixel_read, slices, tilemap
-from support import digest, failure, frame_image, run
+from tests.support import digest, failure, frame_image, payload, run
 
 
 def test_tilemap_paint_place_read_render_and_recover(new_sprite, tmp_path):
