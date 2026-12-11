@@ -1,11 +1,51 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal
+
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.composite import COMPOSE_FRAME
-from ..core.contracts import FrameIndex, LayerRef, PositiveInt, ToolOutput
-from ..core.lua import FIND_LAYER, LAYER_NAMES, lua_layer_ref
+from ..core.contracts import FrameIndex, LayerRef, PositiveInt, Region, ToolOutput
+from ..core.operations import run_operation
+from ..core.region_read import check_region_budget, read_region_rgba
 from ..core.results import PixelColor
 from ..core.state import prepare_filename
+
+
+type RGBA = tuple[int, int, int, int]
+
+# Rectangular pixel tools expand each sample into an individual MCP object.
+MAX_RECT_PIXELS = 1_000_000
+
+
+def _pixel(x: int, y: int, rgba: RGBA) -> PixelColor:
+    red, green, blue, alpha = rgba
+    return {"x": x, "y": y, "hex": f"#{red:02x}{green:02x}{blue:02x}", "r": red, "g": green, "b": blue, "a": alpha}
+
+
+def _requested_region(x: int, y: int, width: int, height: int) -> Region:
+    if width <= 0 or height <= 0:
+        raise ToolError("Width and height must be > 0")
+    return Region(x=x, y=y, width=width, height=height)
+
+
+async def _read_rectangle(
+    operation: str, filename: str, region: Region, frame_index: int, layer_name: LayerRef | None = None,
+) -> list[PixelColor]:
+    check_region_budget(region, MAX_RECT_PIXELS)
+    with TemporaryDirectory(prefix="aseprite-region-") as directory:
+        path = Path(directory) / "pixels.rgba"
+        await run_operation(
+            operation, {"region": region.model_dump(), "frame_index": frame_index, "layer_name": layer_name,
+                        "path": str(path)},
+            Literal[True], filename=filename,
+        )
+        rgba = read_region_rgba(path, region)
+    pixels = []
+    for index, start in enumerate(range(0, len(rgba), 4)):
+        y, x = divmod(index, region.width)
+        red, green, blue, alpha = rgba[start:start + 4]
+        pixels.append(_pixel(region.x + x, region.y + y, (red, green, blue, alpha)))
+    return pixels
 
 
 async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[PixelColor]:
@@ -24,52 +64,13 @@ async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: Layer
         frame_index: Frame index starting at 1
     """
     filename = prepare_filename(filename)
-
     if not layer_name:
         raise ToolError("Invalid layer_name: specify an explicit layer")
-    safe_layer = lua_escape(layer_name)
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
-
-    local cel = nil
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-    if target.isTilemap then print("ERROR:Layer '{safe_layer}' is a tilemap layer: its cel stores tile indexes, not pixels, so a per-pixel read would return an index in the red channel instead of a colour. Existing layers: [" .. layer_names(spr) .. "]. Tip: use get_tile_at for the tile index at a grid cell, or get_composite_pixel / get_composite_rect for the rendered colour.") return end
-    cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel on layer '{safe_layer}' at frame {frame_index} (sprite has " .. #spr.frames .. " frame(s), 1-based); draw on this layer/frame with draw_sprite_maps / draw_pixels_at (step 2).") return end
-
-    local img = cel.image
-    -- Coordinates are sprite-global; offset into cel-local space.
-    local cx = {x} - cel.position.x
-    local cy = {y} - cel.position.y
-    local r, g, b, a = 0, 0, 0, 0
-    if cx >= 0 and cy >= 0 and cx < img.width and cy < img.height then
-        local px_val = img:getPixel(cx, cy)
-        r = app.pixelColor.rgbaR(px_val)
-        g = app.pixelColor.rgbaG(px_val)
-        b = app.pixelColor.rgbaB(px_val)
-        a = app.pixelColor.rgbaA(px_val)
-    end
-    print(string.format("PIXEL:%d,%d,%d,%d", r, g, b, a))
-    """
-
-    output = await AsepriteCommand.execute_lua_script(script, filename)
-
-    for line in output.splitlines():
-        if line.startswith("ERROR:"):
-            raise ToolError(f"Failed to read pixel: {line[6:]}")
-        if line.startswith("PIXEL:"):
-            parts = line[6:].split(",")
-            r, g, b, a = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
-            return ToolOutput(summary='Get pixel color completed', data={'x':x,'y':y,'hex':f'#{r:02x}{g:02x}{b:02x}','r':r,'g':g,'b':b,'a':a})
-
-    raise ToolError("No pixel data returned")
+    rgba = await run_operation(
+        "get_pixel_color", {"x": x, "y": y, "layer_name": layer_name, "frame_index": frame_index},
+        RGBA, filename=filename,
+    )
+    return ToolOutput(summary="Get pixel color completed", data=_pixel(x, y, rgba))
 
 
 async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveInt, height: PositiveInt, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[list[PixelColor]]:
@@ -92,72 +93,11 @@ async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveIn
         JSON array of {x, y, hex, r, g, b, a} objects
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
-
+    region = _requested_region(x, y, width, height)
     if not layer_name:
         raise ToolError("Invalid layer_name: specify an explicit layer")
-    safe_layer = lua_escape(layer_name)
-    x_end = x + width - 1
-    y_end = y + height - 1
-
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
-
-    local cel = nil
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-    if target.isTilemap then print("ERROR:Layer '{safe_layer}' is a tilemap layer: its cel stores tile indexes, not pixels, so a per-pixel read would return an index in the red channel instead of a colour. Existing layers: [" .. layer_names(spr) .. "]. Tip: use get_tile_at for the tile index at a grid cell, or get_composite_pixel / get_composite_rect for the rendered colour.") return end
-    cel = target:cel(spr.frames[idx])
-    if not cel then print("ERROR:No cel on layer '{safe_layer}' at frame {frame_index} (sprite has " .. #spr.frames .. " frame(s), 1-based); draw on this layer/frame with draw_sprite_maps / draw_pixels_at (step 2).") return end
-
-    local img = cel.image
-    local ox = cel.position.x
-    local oy = cel.position.y
-    local iw = img.width
-    local ih = img.height
-
-    for py = {y}, {y_end} do
-        for px = {x}, {x_end} do
-            local cx = px - ox
-            local cy = py - oy
-            local r, g, b, a = 0, 0, 0, 0
-            if cx >= 0 and cy >= 0 and cx < iw and cy < ih then
-                local px_val = img:getPixel(cx, cy)
-                r = app.pixelColor.rgbaR(px_val)
-                g = app.pixelColor.rgbaG(px_val)
-                b = app.pixelColor.rgbaB(px_val)
-                a = app.pixelColor.rgbaA(px_val)
-            end
-            print(string.format("PIXEL:%d,%d,%d,%d,%d,%d", px, py, r, g, b, a))
-        end
-    end
-    """
-
-    output = await AsepriteCommand.execute_lua_script(script, filename)
-
-    pixels = []
-    for line in output.splitlines():
-        if line.startswith("ERROR:"):
-            raise ToolError(f"Failed to read pixels: {line[6:]}")
-        if line.startswith("PIXEL:"):
-            parts = line[6:].split(",")
-            px, py, r, g, b, a = [int(p) for p in parts]
-            pixels.append({
-                "x": px, "y": py,
-                "hex": f"#{r:02x}{g:02x}{b:02x}",
-                "r": r, "g": g, "b": b, "a": a,
-            })
-
-    if len(pixels) != width * height:
-        raise ToolError("Incomplete pixel data returned")
-    return ToolOutput(summary='Get pixels rect completed', data=pixels)
+    pixels = await _read_rectangle("get_pixels_rect", filename, region, frame_index, layer_name)
+    return ToolOutput(summary="Get pixels rect completed", data=pixels)
 
 
 async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index: FrameIndex = 1) -> ToolOutput[PixelColor]:
@@ -174,33 +114,10 @@ async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index
         frame_index: Frame index starting at 1
     """
     filename = prepare_filename(filename)
-
-    script = f"""
-    {COMPOSE_FRAME}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
-    local img = compose_frame(spr, idx, nil)
-    local r, g, b, a = 0, 0, 0, 0
-    if {x} >= 0 and {y} >= 0 and {x} < img.width and {y} < img.height then
-        local pv = img:getPixel({x}, {y})
-        r = app.pixelColor.rgbaR(pv)
-        g = app.pixelColor.rgbaG(pv)
-        b = app.pixelColor.rgbaB(pv)
-        a = app.pixelColor.rgbaA(pv)
-    end
-    print(string.format("PIXEL:%d,%d,%d,%d", r, g, b, a))
-    """
-
-    output = await AsepriteCommand.execute_lua_script(script, filename)
-    for line in output.splitlines():
-        if line.startswith("ERROR:"):
-            raise ToolError(f"Failed to read composite pixel: {line[6:]}")
-        if line.startswith("PIXEL:"):
-            r, g, b, a = (int(p) for p in line[6:].split(","))
-            return ToolOutput(summary='Get composite pixel completed', data={'x':x,'y':y,'hex':f'#{r:02x}{g:02x}{b:02x}','r':r,'g':g,'b':b,'a':a})
-    raise ToolError("No pixel data returned")
+    rgba = await run_operation(
+        "get_composite_pixel", {"x": x, "y": y, "frame_index": frame_index}, RGBA, filename=filename,
+    )
+    return ToolOutput(summary="Get composite pixel completed", data=_pixel(x, y, rgba))
 
 
 async def get_composite_rect(filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt, frame_index: FrameIndex = 1) -> ToolOutput[list[PixelColor]]:
@@ -221,45 +138,6 @@ async def get_composite_rect(filename: str = "", *, x: int, y: int, width: Posit
         JSON array of {x, y, hex, r, g, b, a} objects
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
-
-    x_end, y_end = x + width - 1, y + height - 1
-    script = f"""
-    {COMPOSE_FRAME}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame / add_frames (step 2) first") return end
-    local img = compose_frame(spr, idx, nil)
-    local iw, ih = img.width, img.height
-    for py = {y}, {y_end} do
-        for px = {x}, {x_end} do
-            local r, g, b, a = 0, 0, 0, 0
-            if px >= 0 and py >= 0 and px < iw and py < ih then
-                local pv = img:getPixel(px, py)
-                r = app.pixelColor.rgbaR(pv)
-                g = app.pixelColor.rgbaG(pv)
-                b = app.pixelColor.rgbaB(pv)
-                a = app.pixelColor.rgbaA(pv)
-            end
-            print(string.format("PIXEL:%d,%d,%d,%d,%d,%d", px, py, r, g, b, a))
-        end
-    end
-    """
-
-    output = await AsepriteCommand.execute_lua_script(script, filename)
-    pixels = []
-    for line in output.splitlines():
-        if line.startswith("ERROR:"):
-            raise ToolError(f"Failed to read composite pixels: {line[6:]}")
-        if line.startswith("PIXEL:"):
-            px, py, r, g, b, a = (int(p) for p in line[6:].split(","))
-            pixels.append({
-                "x": px, "y": py,
-                "hex": f"#{r:02x}{g:02x}{b:02x}",
-                "r": r, "g": g, "b": b, "a": a,
-            })
-    if len(pixels) != width * height:
-        raise ToolError("Incomplete pixel data returned")
-    return ToolOutput(summary='Get composite rect completed', data=pixels)
+    region = _requested_region(x, y, width, height)
+    pixels = await _read_rectangle("get_composite_rect", filename, region, frame_index)
+    return ToolOutput(summary="Get composite rect completed", data=pixels)

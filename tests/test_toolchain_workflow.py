@@ -17,22 +17,20 @@ from support import FIXTURE_GLYPHS, call, connected_server, digest, failure, fra
 
 
 def observe_execution(monkeypatch, filename):
-    observed = {"processes": 0, "saves": 0, "commits": 0}
-    execute = AsepriteCommand.execute_lua_script
+    observed = {"processes": 0, "commits": 0}
+    execute = AsepriteCommand.run_command
     replace = editing.os.replace
 
-    async def counted(script, source=None):
+    async def counted(args):
         observed["processes"] += 1
-        output = await execute(script, source)
-        observed["saves"] += sum(line.startswith("EDIT_TARGETS:") for line in output.splitlines())
-        return output
+        return await execute(args)
 
     def committed(source, target):
         if str(target) == filename:
             observed["commits"] += 1
         return replace(source, target)
 
-    monkeypatch.setattr(AsepriteCommand, "execute_lua_script", staticmethod(counted))
+    monkeypatch.setattr(AsepriteCommand, "run_command", staticmethod(counted))
     monkeypatch.setattr(editing.os, "replace", committed)
     return observed
 
@@ -47,6 +45,35 @@ def decode_grid(grid):
                     value += "ff"
                 image.putpixel((x, y), tuple(bytes.fromhex(value)))
     return image
+
+
+def test_packaged_runtime_uses_paths_and_ordered_rgba_from_stdio(tmp_path):
+    project = tmp_path / "画 布=场景.aseprite"
+    layer = '纹理"\\details'
+    with connected_server(cwd=tmp_path) as (send, receive):
+        def invoke(name, **arguments):
+            reply = call(send, receive, name, arguments)
+            assert not reply["isError"], reply
+            return reply["structuredContent"]["data"]
+
+        invoke("create_canvas", filename=str(project), width=8, height=8)
+        edited = invoke("draw_pixels_at", filename=str(project), layer_name=[layer], frame_index=1, pixels=[
+            {"x": 2, "y": 3, "color": "#ff0000"},
+            {"x": 2, "y": 3, "color": "#12345680"},
+            {"x": 8, "y": 7, "color": "#ffffff"},
+        ])
+        assert edited["layer_paths"] == [[layer]]
+        info = invoke("get_sprite_info", filename=str(project))
+        assert info["layers"][-1]["path"] == [layer]
+        assert info["layers"][-1]["parent"] is None
+        failure = call(send, receive, "draw_pixels_at", {
+            "filename": str(project), "layer_name": [layer], "frame_index": 2, "pixels": [],
+        })
+        assert failure["isError"]
+        assert "cels.lua:" in failure["content"][0]["text"]
+        assert "Frame index 2 out of range" in failure["content"][0]["text"]
+
+    assert frame_image(str(project), 1, tmp_path).getpixel((2, 3)) == (18, 52, 86, 128)
 
 
 def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bitmap_font):
@@ -303,7 +330,7 @@ def test_ordered_batch_uses_one_process_and_commit_and_preserves_on_failure(new_
         {"layer_name": ["base"], "frame_index": 1, "rows": [".C"], "palette": {"C": "#0000ff"}, "erase_transparent": True, "create_if_missing": False},
     ]
     receipt = payload(run(sprite_map.draw_sprite_maps(filename=filename, maps=maps)))
-    assert observed == {"processes": 1, "saves": 1, "commits": 1}
+    assert observed == {"processes": 1, "commits": 1}
     assert receipt["layer_paths"] == [["base"], ["top"]]
     image = frame_image(filename, 1, tmp_path)
     assert [image.getpixel((x, 0)) for x in range(4)] == [(0, 0, 0, 0), (0, 0, 255, 255), (0, 0, 0, 0), (18, 52, 86, 127)]
@@ -437,7 +464,7 @@ def test_review_matches_independent_render_and_cleans_failed_artifacts(new_sprit
     before = digest(filename)
     observed = observe_execution(monkeypatch, filename)
     result = payload(run(review.review_frame(filename=filename, frame_index=1)))
-    assert observed == {"processes": 1, "saves": 0, "commits": 0}
+    assert observed == {"processes": 1, "commits": 0}
     assert digest(filename) == before
     assert "image layers" in failure(quality.ensure_layers_present(filename=filename, layer_names=[["tiles"]]))
     assert digest(filename) == before
@@ -472,7 +499,7 @@ def test_layer_review_previews_match_raw_cels_and_keep_request_order(new_sprite,
                "region": {"x": -1, "y": 0, "width": 4, "height": 3}}
     result = run(review.review_frame(**request, preview_mode="both"))
     data = payload(result)
-    assert observed == {"processes": 1, "saves": 0, "commits": 0}
+    assert observed == {"processes": 1, "commits": 0}
     assert data["cel"] is None
     expected_layers = [["art", "ink"], ["base"], ["empty"]]
     assert [cel["layer_name"] for cel in data["cels"]] == expected_layers
@@ -580,7 +607,7 @@ def test_review_compares_hidden_cel_by_rgba_in_one_batch(new_sprite, monkeypatch
         "cel": {"changed_pixels": 2, "changed_bounds": {"x": 7, "y": 8, "width": 2, "height": 1}},
     }
     assert result["cel"]["edit"]["rows"] == ["...."]
-    assert observed == {"processes": 1, "saves": 0, "commits": 0}
+    assert observed == {"processes": 1, "commits": 0}
     assert digest(filename) == saved
     assert "same absolute filename" in failure(review.review_frame(**request, before=snapshot | {"filename": "other"}))
     assert "same region" in failure(review.review_frame(**request, before=snapshot | {"region": region | {"x": 0}}))

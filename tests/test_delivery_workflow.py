@@ -9,7 +9,7 @@ from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 
 from aseprite_mcp.core.commands import AsepriteCommand
-from aseprite_mcp.core import editing, state
+from aseprite_mcp.core import state
 from aseprite_mcp.tools import animation, canvas, drawing, export, slices, sprite_map
 from support import call, connected_server, digest, frame_image, payload, run
 
@@ -177,12 +177,12 @@ def test_publish_failure_restores_existing_pair(new_sprite, tmp_path, monkeypatc
 
 def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
     source = tmp_path / "indexed.aseprite"
-    run(editing.execute_edit_script("""
+    run(AsepriteCommand.execute_user_script(f"""
         local spr = Sprite(4, 1, ColorMode.INDEXED)
         local palette = Palette(3)
-        palette:setColor(0, Color{r=0, g=0, b=0, a=0})
-        palette:setColor(1, Color{r=255, g=153, b=34})
-        palette:setColor(2, Color{r=1, g=2, b=3})
+        palette:setColor(0, Color{{r=0, g=0, b=0, a=0}})
+        palette:setColor(1, Color{{r=255, g=153, b=34}})
+        palette:setColor(2, Color{{r=1, g=2, b=3}})
         spr:setPalette(palette)
         local image = Image(4, 1, ColorMode.INDEXED)
         image:putPixel(0, 0, 1)
@@ -196,8 +196,8 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
         spr:newSlice(Rectangle(0, 0, 2, 1)).name = "left"
         spr:newSlice(Rectangle(2, 0, 2, 1)).name = "right"
         spr:newSlice(Rectangle(3, 0, 2, 1)).name = "outside"
-        save_project(spr)
-    """, output_filename=str(source)))
+        spr:saveAs([=[{source.as_posix()}]=])
+    """))
     expected = frame_image(str(source), 1, tmp_path)
     assert expected.getpixel((0, 0)) == (255, 153, 34, 255)
     assert expected.getpixel((2, 0)) == (1, 2, 3, 255)

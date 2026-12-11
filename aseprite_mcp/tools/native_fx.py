@@ -2,11 +2,9 @@
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.commands import lua_escape
-from ..core.contracts import FrameIndex, LayerRef, ToolOutput
-from ..core.editing import edit_output, execute_edit_script
+from ..core.contracts import ContractModel, FrameIndex, LayerRef, ToolOutput
+from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.image_read import is_raster_image, raster_extract_palette
-from ..core.native import build_native_command_script
 from ..core.results import EditReceipt, ExtractedPalette
 from ..core.state import prepare_filename
 from .fx import _parse_hex_color
@@ -55,11 +53,12 @@ async def outline_native(filename: str='', *, layer_name: LayerRef, frame_index:
         raise ToolError("place must be 'outside' or 'inside'")
     if matrix not in ("circle", "square"):
         raise ToolError("matrix must be 'circle' or 'square'")
-    r, g, b = rgb
-    cmd = (f'        app.command.Outline{{ui=false, color=Color{{r={r}, g={g}, '
-           f'b={b}, a=255}}, place="{place}", matrix="{matrix}"}}')
-    script = build_native_command_script(cmd, layer_name, frame_index)
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "outline_native",
+        {"layer_name": layer_name, "frame_index": frame_index,
+         "rgba": (*rgb, 255), "place": place, "matrix": matrix},
+        filename,
+    )
     return edit_output(f"Outlined ({place}, {matrix}) {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
 
 
@@ -81,11 +80,13 @@ async def adjust_hsl_native(filename: str='', *, layer_name: LayerRef, frame_ind
         raise ToolError("hue must be -180..180")
     if not (-100 <= saturation <= 100) or not (-100 <= lightness <= 100):
         raise ToolError("saturation and lightness must be -100..100")
-    cmd = (f'        app.command.HueSaturation{{ui=false, hue={hue}, '
-           f'saturation={saturation}, lightness={lightness}, alpha=0}}')
-    script = build_native_command_script(cmd, layer_name, frame_index,
-                                         _region(x, y, width, height))
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "adjust_hsl_native",
+        {"layer_name": layer_name, "frame_index": frame_index,
+         "hue": hue, "saturation": saturation, "lightness": lightness,
+         "region": _region(x, y, width, height)},
+        filename,
+    )
     return edit_output(f"Adjusted HSL on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
 
 
@@ -104,11 +105,12 @@ async def adjust_brightness_contrast(filename: str='', *, layer_name: LayerRef, 
     filename = prepare_filename(filename)
     if not (-100 <= brightness <= 100) or not (-100 <= contrast <= 100):
         raise ToolError("brightness and contrast must be -100..100")
-    cmd = (f'        app.command.BrightnessContrast{{ui=false, '
-           f'brightness={brightness}, contrast={contrast}}}')
-    script = build_native_command_script(cmd, layer_name, frame_index,
-                                         _region(x, y, width, height))
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "adjust_brightness_contrast",
+        {"layer_name": layer_name, "frame_index": frame_index,
+         "brightness": brightness, "contrast": contrast, "region": _region(x, y, width, height)},
+        filename,
+    )
     return edit_output(f"Adjusted brightness/contrast on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
 
 
@@ -123,10 +125,12 @@ async def invert_colors(filename: str='', *, layer_name: LayerRef, frame_index: 
         x, y, width, height: optional region (width>0 & height>0 to scope)
     """
     filename = prepare_filename(filename)
-    cmd = "        app.command.InvertColor{ui=false}"
-    script = build_native_command_script(cmd, layer_name, frame_index,
-                                         _region(x, y, width, height))
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "invert_colors",
+        {"layer_name": layer_name, "frame_index": frame_index,
+         "region": _region(x, y, width, height)},
+        filename,
+    )
     return edit_output(f"Inverted colours on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
 
 
@@ -146,10 +150,12 @@ async def apply_convolution(filename: str='', *, matrix: str, layer_name: LayerR
     if matrix not in CONVOLUTION_MATRICES:
         raise ToolError(f"Unknown matrix {matrix!r}; call list_convolution_matrices for "
                 f"the {len(CONVOLUTION_MATRICES)} valid names")
-    cmd = f'        app.command.ConvolutionMatrix{{ui=false, fromResource="{lua_escape(matrix)}"}}'
-    script = build_native_command_script(cmd, layer_name, frame_index,
-                                         _region(x, y, width, height))
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "apply_convolution",
+        {"layer_name": layer_name, "frame_index": frame_index,
+         "matrix": matrix, "region": _region(x, y, width, height)},
+        filename,
+    )
     return edit_output(f"Applied convolution '{matrix}' on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
 
 
@@ -160,6 +166,13 @@ async def list_convolution_matrices() -> ToolOutput[list[str]]:
         JSON array of matrix resource names.
     """
     return ToolOutput(summary='List convolution matrices completed', data=sorted(CONVOLUTION_MATRICES))
+
+
+class _QuantizedPalette(ContractModel):
+    colors: list[str]
+    count: int
+    transparent_index: int | None = None
+    palette_size: int
 
 
 async def extract_palette(
@@ -196,45 +209,10 @@ async def extract_palette(
             summary="Read-only palette extracted from external image (file untouched)",
             data=raster_extract_palette(filename, max_colors=max_colors, with_alpha=with_alpha),
         )
-    wa = "true" if with_alpha else "false"
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-    app.transaction(function()
-        app.command.ColorQuantization{{ui=false, maxColors={max_colors}, withAlpha={wa}}}
-    end)
-    save_project(spr)
-    local pal = spr.palettes[1]
-    -- Slot 0 of an Aseprite palette is conventionally the transparent colour
-    -- (alpha 0). It paints nothing, so listing it as a colour invents a
-    -- duplicate "#000000" whenever the art really contains black; report it
-    -- apart from the colours instead.
-    print("PALETTE_SIZE:" .. #pal)
-    local transparent_index = -1
-    for i = 0, #pal - 1 do
-        local c = pal:getColor(i)
-        if c.alpha == 0 then
-            if transparent_index < 0 then transparent_index = i end
-        else
-            print(string.format("PALETTE:#%02X%02X%02X", c.red, c.green, c.blue))
-        end
-    end
-    print("TRANSPARENT:" .. transparent_index)
-    print("OK")
-    """
-    execution = await execute_edit_script(script, filename)
-    output = execution.stdout
-    colors = [ln[len("PALETTE:"):] for ln in output.splitlines() if ln.startswith("PALETTE:")]
-    transparent_index = None
-    palette_size = None
-    for line in output.splitlines():
-        if line.startswith("TRANSPARENT:"):
-            value = int(line[len("TRANSPARENT:"):])
-            transparent_index = value if value >= 0 else None
-        elif line.startswith("PALETTE_SIZE:"):
-            palette_size = int(line[len("PALETTE_SIZE:"):])
-    if palette_size is None:
-        # Reconstruct rather than under-report: the transparent slot is a
-        # real slot even though it never shows up in `colors`.
-        palette_size = len(colors) + (1 if transparent_index is not None else 0)
-    return ToolOutput(summary='Extract palette completed', data={'colors': colors, 'count': len(colors), 'transparent_index': transparent_index, 'max_colors': max_colors, 'palette_size': palette_size})
+    _, palette = await execute_edit_with_data(
+        "extract_palette", {"max_colors": max_colors, "with_alpha": with_alpha}, _QuantizedPalette, filename=filename,
+    )
+    return ToolOutput(
+        summary="Extract palette completed",
+        data={**palette.model_dump(), "max_colors": max_colors},
+    )

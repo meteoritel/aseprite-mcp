@@ -1,32 +1,30 @@
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.commands import lua_escape
 from ..core.contracts import LayerRef, PositiveInt, ToolOutput
-from ..core.editing import edit_output, execute_edit_script
-from ..core.lua import FIND_LAYER, LAYER_NAMES, lua_layer_ref
+from ..core.editing import edit_output, execute_edit_operation
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 
 _BLEND_MODES = {
-    "normal": "BlendMode.NORMAL",
-    "darken": "BlendMode.DARKEN",
-    "multiply": "BlendMode.MULTIPLY",
-    "color_burn": "BlendMode.COLOR_BURN",
-    "lighten": "BlendMode.LIGHTEN",
-    "screen": "BlendMode.SCREEN",
-    "color_dodge": "BlendMode.COLOR_DODGE",
-    "addition": "BlendMode.ADDITION",
-    "overlay": "BlendMode.OVERLAY",
-    "soft_light": "BlendMode.SOFT_LIGHT",
-    "hard_light": "BlendMode.HARD_LIGHT",
-    "difference": "BlendMode.DIFFERENCE",
-    "exclusion": "BlendMode.EXCLUSION",
-    "subtract": "BlendMode.SUBTRACT",
-    "divide": "BlendMode.DIVIDE",
-    "hue": "BlendMode.HSL_HUE",
-    "saturation": "BlendMode.HSL_SATURATION",
-    "color": "BlendMode.HSL_COLOR",
-    "luminosity": "BlendMode.HSL_LUMINOSITY",
+    "normal": "NORMAL",
+    "darken": "DARKEN",
+    "multiply": "MULTIPLY",
+    "color_burn": "COLOR_BURN",
+    "lighten": "LIGHTEN",
+    "screen": "SCREEN",
+    "color_dodge": "COLOR_DODGE",
+    "addition": "ADDITION",
+    "overlay": "OVERLAY",
+    "soft_light": "SOFT_LIGHT",
+    "hard_light": "HARD_LIGHT",
+    "difference": "DIFFERENCE",
+    "exclusion": "EXCLUSION",
+    "subtract": "SUBTRACT",
+    "divide": "DIVIDE",
+    "hue": "HSL_HUE",
+    "saturation": "HSL_SATURATION",
+    "color": "HSL_COLOR",
+    "luminosity": "HSL_LUMINOSITY",
 }
 
 
@@ -40,26 +38,11 @@ async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutpu
     """
     filename = prepare_filename(filename)
 
-    safe_layer = lua_escape(layer_name)
-    script = f"""
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-    if #spr.layers <= 1 then print("ERROR:Cannot delete the only layer") return end
-
-    app.transaction(function()
-        spr:deleteLayer(target)
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "delete_layer",
+        {"layer_name": layer_name},
+        filename,
+    )
     return edit_output(f"Layer '{layer_name}' deleted from {filename}", filename, execution, None)
 
 
@@ -76,28 +59,11 @@ async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: st
     if not new_name:
         raise ToolError("New name cannot be empty")
 
-    safe_layer = lua_escape(layer_name)
-    safe_new = lua_escape(new_name)
-    script = f"""
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-
-    app.transaction(function()
-        target.name = "{safe_new}"
-        _aseprite_edit_targets = {{}}
-        remember_target(target)
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "rename_layer",
+        {"layer_name": layer_name, "new_name": new_name},
+        filename,
+    )
     return edit_output(f"Layer '{layer_name}' renamed to '{new_name}' in {filename}", filename, execution, None)
 
 
@@ -120,52 +86,11 @@ async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name:
     filename = prepare_filename(filename)
 
     final_name = new_name or f"{layer_name[-1] if isinstance(layer_name, list) else layer_name} copy"
-    safe_layer = lua_escape(layer_name)
-    safe_new = lua_escape(final_name)
-    safe_group = lua_escape(group)
-    script = f"""
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local src = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not src then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-
-    local parent = nil
-    if "{safe_group}" ~= "" then
-        parent = find_layer(spr, {lua_layer_ref(group)})
-        if not parent then print("ERROR:Group '{safe_group}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_group (step 2) first, or check get_sprite_info (step 3).") return end
-        if not parent.isGroup then print("ERROR:Target is not a group") return end
-    end
-
-    app.transaction(function()
-        local copy = spr:newLayer()
-        copy.name = "{safe_new}"
-        copy.opacity = src.opacity
-        copy.blendMode = src.blendMode
-        if parent then
-            copy.parent = parent
-        else
-            copy.parent = src.parent
-            copy.stackIndex = src.stackIndex + 1
-        end
-        for _, frame in ipairs(spr.frames) do
-            local cel = src:cel(frame)
-            if cel then
-                local c = spr:newCel(copy, frame, cel.image:clone(), cel.position)
-                c.opacity = cel.opacity
-            end
-        end
-        _aseprite_edit_targets = {{}}
-        remember_target(copy)
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "duplicate_layer",
+        {"layer_name": layer_name, "new_name": final_name, "group": group},
+        filename,
+    )
     location = f" inside group '{group}'" if group else ""
     return edit_output(f"Layer '{layer_name}' duplicated as '{final_name}'{location} in {filename}", filename, execution, None)
 
@@ -183,26 +108,11 @@ async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: P
     if position < 1:
         raise ToolError("Position must be >= 1")
 
-    safe_layer = lua_escape(layer_name)
-    script = f"""
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-    if {position} > #spr.layers then print("ERROR:Position out of range") return end
-
-    app.transaction(function()
-        target.stackIndex = {position}
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "reorder_layer",
+        {"layer_name": layer_name, "position": position},
+        filename,
+    )
     return edit_output(f"Layer '{layer_name}' moved to position {position} in {filename}", filename, execution, None)
 
 
@@ -224,25 +134,11 @@ async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode
     if blend is None:
         raise ToolError(f"Unknown blend mode '{mode}'. Valid modes: {', '.join(sorted(_BLEND_MODES))}")
 
-    safe_layer = lua_escape(layer_name)
-    script = f"""
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-
-    app.transaction(function()
-        target.blendMode = {blend}
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "set_layer_blend_mode",
+        {"layer_name": layer_name, "blend": blend},
+        filename,
+    )
     return edit_output(f"Layer '{layer_name}' blend mode set to {mode} in {filename}", filename, execution, None)
 
 
@@ -256,25 +152,11 @@ async def merge_layer_down(filename: str = "", *, layer_name: LayerRef) -> ToolO
     """
     filename = prepare_filename(filename)
 
-    safe_layer = lua_escape(layer_name)
-    script = f"""
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-    if target.stackIndex <= 1 then print("ERROR:Layer is the bottom layer; nothing to merge into") return end
-
-    app.activeLayer = target
-    app.command.MergeDownLayer()
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "merge_layer_down",
+        {"layer_name": layer_name},
+        filename,
+    )
     return edit_output(f"Layer '{layer_name}' merged down in {filename}", filename, execution, None)
 
 
@@ -287,17 +169,9 @@ async def flatten_sprite(filename: str = "") -> ToolOutput[EditReceipt]:
     """
     filename = prepare_filename(filename)
 
-    script = """
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    app.transaction(function()
-        spr:flatten()
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "flatten_sprite",
+        {},
+        filename,
+    )
     return edit_output(f"Sprite flattened in {filename}", filename, execution, None)

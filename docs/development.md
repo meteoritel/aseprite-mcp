@@ -19,7 +19,19 @@ uv run --locked -m aseprite_mcp
 2. 在目录中登记核心或扩展归属。需要示范多字段搭配时，在目录登记输入示例。装配时校验并发布到 `inputSchema.examples`。 [工具目录](../aseprite_mcp/tool_catalog.py)
 3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [协议测试](../tests/test_toolchain_workflow.py)
 
+## 添加内置 Lua 操作
+
+1. 按行为选择 `lua_runtime` 中的模块，在 `run.lua` 显式登记操作名。复用图层定位、帧与 cel 操作、可见合成以及暂存保存。 [运行时入口](../aseprite_mcp/lua_runtime/run.lua)
+2. 在 Python 工具边界处理输入契约，传入结构化参数并声明结果类型。只读操作用 `run_operation`，原生编辑用 `execute_edit_operation`。需要返回额外业务数据的编辑使用 `execute_edit_with_data`。 [运行时调用](../aseprite_mcp/core/operations.py) · [原生发布](../aseprite_mcp/core/editing.py)
+3. Lua 操作返回业务值，失败时抛出错误。编辑操作用 `project.save` 保存到入口提供的暂存路径，并返回本次编辑的图层路径。原生发布由 Python 完成。像素和预览使用调用方提供的临时文件路径。 [暂存保存](../aseprite_mcp/lua_runtime/project.lua) · [像素采样](../aseprite_mcp/lua_runtime/pixels.lua)
+
 ## 验证
+
+包内 Lua 源码使用 Lua 5.4 和 Aseprite 宿主 API。通过 Lua Language Server 打开 `aseprite_mcp/lua_runtime` 工作区可以跳转和检查模块。安装 Lua Language Server 后，从仓库根目录执行静态检查。
+
+```sh
+lua-language-server --check=aseprite_mcp/lua_runtime --checklevel=Warning
+```
 
 默认测试覆盖会话、原生编辑、审阅和交付。测试工程写入 pytest 临时目录。
 

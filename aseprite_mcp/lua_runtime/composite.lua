@@ -1,6 +1,5 @@
-"""Aseprite visible-layer composition shared by reads and review."""
+local composite = {}
 
-COMPOSE_FRAME = """
 local function visible_clone(spr)
     local clone = Sprite(spr)
 
@@ -29,16 +28,9 @@ local function visible_clone(spr)
     return clone
 end
 
-local function compose_frame(spr, frame_idx, bg)
+function composite.frame(spr, frame_idx)
     local clone = visible_clone(spr)
     local img = Image(spr.width, spr.height, ColorMode.RGB)
-    if bg then
-        for py = 0, img.height - 1 do
-            for px = 0, img.width - 1 do
-                img:putPixel(px, py, bg)
-            end
-        end
-    end
     local layer = clone.layers[#clone.layers]
     local cel = layer:cel(clone.frames[frame_idx])
     if cel then
@@ -46,4 +38,5 @@ local function compose_frame(spr, frame_idx, bg)
     end
     return img
 end
-"""
+
+return composite

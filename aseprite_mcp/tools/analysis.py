@@ -1,12 +1,12 @@
 import os
+from typing import Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.composite import COMPOSE_FRAME
-from ..core.contracts import Byte, FrameIndex, NonnegativeInt, PositiveInt, ToolOutput
+from ..core.contracts import Byte, ContractModel, FrameIndex, NonnegativeInt, PositiveInt, ToolOutput
 from ..core.image_read import is_raster_image, raster_color_stats
-from ..core.results import ColorStats, ExportReceipt, FrameDifference
+from ..core.operations import run_operation
+from ..core.results import ChangedBounds, ColorStats, ExportReceipt, FrameDifference
 from ..core.state import prepare_filename
 
 
@@ -41,60 +41,23 @@ async def render_onion_skin(filename: str = "", *, frame_index: FrameIndex, outp
     if not output_filename.lower().endswith(".png"):
         output_filename = f"{output_filename}.png"
 
-    safe_out = lua_escape(os.path.abspath(output_filename).replace("\\", "/"))
-    script = f"""
-    {COMPOSE_FRAME}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
-
-    local white = app.pixelColor.rgba(255, 255, 255, 255)
-    local comp = Image(spr.width, spr.height, ColorMode.RGB)
-    for py = 0, comp.height - 1 do
-        for px = 0, comp.width - 1 do
-            comp:putPixel(px, py, white)
-        end
-    end
-
-    -- Ghosts: oldest first so closer frames draw on top
-    for offset = {before}, 1, -1 do
-        local fi = idx - offset
-        if fi >= 1 then
-            comp:drawImage(compose_frame(spr, fi, nil), Point(0, 0), {ghost_opacity}, BlendMode.NORMAL)
-        end
-    end
-    for offset = {after}, 1, -1 do
-        local fi = idx + offset
-        if fi <= #spr.frames then
-            comp:drawImage(compose_frame(spr, fi, nil), Point(0, 0), {ghost_opacity}, BlendMode.NORMAL)
-        end
-    end
-    comp:drawImage(compose_frame(spr, idx, nil), Point(0, 0), 255, BlendMode.NORMAL)
-
-    local s = {scale}
-    local big = Image(comp.width * s, comp.height * s, ColorMode.RGB)
-    for py = 0, comp.height - 1 do
-        for px = 0, comp.width - 1 do
-            local v = comp:getPixel(px, py)
-            for oy = 0, s - 1 do
-                for ox = 0, s - 1 do
-                    big:putPixel(px * s + ox, py * s + oy, v)
-                end
-            end
-        end
-    end
-
-    big:saveAs("{safe_out}")
-    print("OK")
-    """
-
-    await AsepriteCommand.execute_lua_script_checked(script, filename)
-    return (
-        ToolOutput(summary=f"Onion-skin render of frame {frame_index} "
-        f"(-{before}/+{after} ghosts) saved to {output_filename} at {scale}x", data=ExportReceipt(files=[output_filename]))
+    await run_operation(
+        "render_onion_skin",
+        {"frame_index": frame_index, "output": os.path.abspath(output_filename), "before": before,
+         "after": after, "scale": scale, "ghost_opacity": ghost_opacity},
+        Literal[True], filename=filename,
     )
+    if not os.path.isfile(output_filename):
+        raise ToolError("Aseprite did not save the onion-skin PNG")
+    return ToolOutput(summary=f"Onion-skin render of frame {frame_index} "
+                      f"(-{before}/+{after} ghosts) saved to {output_filename} at {scale}x",
+                      data=ExportReceipt(files=[output_filename]))
+
+
+class _FrameComparison(ContractModel):
+    changed_pixels: int
+    total_pixels: int
+    changed_bounds: ChangedBounds | None = None
 
 
 async def compare_frames(filename: str = "", *, frame_a: FrameIndex, frame_b: FrameIndex) -> ToolOutput[FrameDifference]:
@@ -116,76 +79,20 @@ async def compare_frames(filename: str = "", *, frame_a: FrameIndex, frame_b: Fr
     """
     filename = prepare_filename(filename)
 
-    script = f"""
-    {COMPOSE_FRAME}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local a = {frame_a}
-    local b = {frame_b}
-    if a < 1 or a > #spr.frames or b < 1 or b > #spr.frames then
-        print("ERROR:Frame index out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return
-    end
-
-    local img_a = compose_frame(spr, a, nil)
-    local img_b = compose_frame(spr, b, nil)
-
-    local changed = 0
-    local min_x, min_y = math.huge, math.huge
-    local max_x, max_y = -1, -1
-    for py = 0, img_a.height - 1 do
-        for px = 0, img_a.width - 1 do
-            local va = img_a:getPixel(px, py)
-            local vb = img_b:getPixel(px, py)
-            local aa = app.pixelColor.rgbaA(va)
-            local ab = app.pixelColor.rgbaA(vb)
-            local diff
-            if aa == 0 and ab == 0 then
-                diff = false
-            else
-                diff = va ~= vb
-            end
-            if diff then
-                changed = changed + 1
-                if px < min_x then min_x = px end
-                if py < min_y then min_y = py end
-                if px > max_x then max_x = px end
-                if py > max_y then max_y = py end
-            end
-        end
-    end
-
-    if changed == 0 then
-        -- math.huge has no integer representation for %d
-        min_x, min_y, max_x, max_y = 0, 0, -1, -1
-    end
-    print(string.format("DIFF:%d,%d,%d,%d,%d,%d,%d",
-        changed, img_a.width * img_a.height, min_x, min_y, max_x, max_y,
-        (changed > 0) and 1 or 0))
-    """
-
-    output = await AsepriteCommand.execute_lua_script_checked(script, filename)
-
-    for line in output.splitlines():
-        if line.startswith("DIFF:"):
-            parts = [int(p) for p in line[len("DIFF:"):].split(",")]
-            changed, total, min_x, min_y, max_x, max_y, any_change = parts
-            result = {
-                "frame_a": frame_a,
-                "frame_b": frame_b,
-                "changed_pixels": changed,
-                "total_pixels": total,
-                "percent_changed": round(changed / total * 100, 2) if total else 0,
-            }
-            if any_change:
-                result["changed_bounds"] = {
-                    "x": min_x,
-                    "y": min_y,
-                    "width": max_x - min_x + 1,
-                    "height": max_y - min_y + 1,
-                }
-            return ToolOutput(summary='Compare frames completed', data=result)
-    raise ToolError("No diff data returned")
+    difference = await run_operation(
+        "compare_frames", {"frame_a": frame_a, "frame_b": frame_b}, _FrameComparison, filename=filename,
+    )
+    changed, total = difference.changed_pixels, difference.total_pixels
+    result: FrameDifference = {
+        "frame_a": frame_a,
+        "frame_b": frame_b,
+        "changed_pixels": changed,
+        "total_pixels": total,
+        "percent_changed": round(changed / total * 100, 2) if total else 0,
+    }
+    if difference.changed_bounds is not None:
+        result["changed_bounds"] = difference.changed_bounds
+    return ToolOutput(summary="Compare frames completed", data=result)
 
 
 async def get_color_stats(filename: str = "", frame_index: FrameIndex = 1, top: PositiveInt = 16) -> ToolOutput[ColorStats]:
@@ -217,54 +124,7 @@ async def get_color_stats(filename: str = "", frame_index: FrameIndex = 1, top: 
             data=raster_color_stats(filename, frame_index=1, top=top),
         )
 
-    script = f"""
-    {COMPOSE_FRAME}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
-
-    local img = compose_frame(spr, idx, nil)
-
-    local counts = {{}}
-    local opaque = 0
-    for py = 0, img.height - 1 do
-        for px = 0, img.width - 1 do
-            local v = img:getPixel(px, py)
-            if app.pixelColor.rgbaA(v) > 0 then
-                opaque = opaque + 1
-                local hex = string.format("#%02X%02X%02X",
-                    app.pixelColor.rgbaR(v),
-                    app.pixelColor.rgbaG(v),
-                    app.pixelColor.rgbaB(v))
-                counts[hex] = (counts[hex] or 0) + 1
-            end
-        end
-    end
-
-    local unique = 0
-    for hex, count in pairs(counts) do
-        unique = unique + 1
-        print("COLOR:" .. hex .. "," .. count)
-    end
-    print("OPAQUE:" .. opaque)
-    print("UNIQUE:" .. unique)
-    """
-
-    output = await AsepriteCommand.execute_lua_script_checked(script, filename)
-
-    colors = []
-    opaque = 0
-    unique = 0
-    for line in output.splitlines():
-        if line.startswith("COLOR:"):
-            hex_color, count = line[len("COLOR:"):].split(",")
-            colors.append({"color": hex_color, "count": int(count)})
-        elif line.startswith("OPAQUE:"):
-            opaque = int(line[len("OPAQUE:"):])
-        elif line.startswith("UNIQUE:"):
-            unique = int(line[len("UNIQUE:"):])
-
-    colors.sort(key=lambda c: c["count"], reverse=True)
-    return ToolOutput(summary='Get color stats completed', data={'frame': frame_index, 'unique_colors': unique, 'opaque_pixels': opaque, 'top_colors': colors[:top]})
+    stats = await run_operation(
+        "get_color_stats", {"frame_index": frame_index, "top": top}, ColorStats, filename=filename,
+    )
+    return ToolOutput(summary="Get color stats completed", data=stats)

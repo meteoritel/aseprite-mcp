@@ -60,12 +60,12 @@ def frame_image(filename, frame_index, directory):
 
 
 @contextmanager
-def connected_server(*, env=None, code=None):
+def connected_server(*, env=None, code=None, cwd=REPO_ROOT):
     environment = dict(os.environ, PYTHONPATH=REPO_ROOT, PYTHONDONTWRITEBYTECODE="1") | (env or {})
     command = [sys.executable, "-B", "-m", "aseprite_mcp"] if code is None else [sys.executable, "-B", "-c", code]
     with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as diagnostics:
         server = subprocess.Popen(
-            command, cwd=REPO_ROOT, env=environment,
+            command, cwd=cwd, env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,
             text=True, encoding="utf-8",
         )

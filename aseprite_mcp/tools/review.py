@@ -1,6 +1,5 @@
 """MCP entry points for frame and contact-sheet review."""
 
-import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -13,14 +12,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult
 from pydantic import Field
 
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.composite import COMPOSE_FRAME
 from ..core.contracts import ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, image_tool_result
 from ..core.frame_review import (
     FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
     prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
 )
 from ..core.image_read import is_raster_image, read_raster_rgba
+from ..core.operations import run_operation
 from ..core.preview_render import DEFAULT_PREVIEW_SCALE, ContactSheetItem, PreviewScale, ThumbnailSize, parse_backgrounds, render_contact_sheet
 from ..core.review_snapshots import ReviewSnapshots
 from ..core.state import get_review_directory, prepare_filename, resolve_filename
@@ -132,31 +130,8 @@ async def _render_native_batch(targets: list[tuple[str, int]], staging: Path) ->
     for index, (src, frame) in enumerate(targets):
         out = staging / f"sheet-item-{index}.png"
         out_paths.append(out)
-        manifest.append({"src": Path(src).as_posix(), "frame": frame, "out": out.as_posix()})
-    encoded = lua_escape(json.dumps(manifest, ensure_ascii=False))
-    script = COMPOSE_FRAME + f'''
-    local targets = json.decode("{encoded}")
-    local opened = {{}}
-    local ok, err = pcall(function()
-        for _, entry in ipairs(targets) do
-            local spr = opened[entry.src]
-            if not spr then
-                spr = app.open(entry.src)
-                if not spr then error("Could not open sprite: " .. entry.src) end
-                opened[entry.src] = spr
-            end
-            if entry.frame < 1 or entry.frame > #spr.frames then
-                error("Frame index " .. entry.frame .. " out of range for " .. entry.src .. " (sprite has " .. #spr.frames .. " frames, 1-based)")
-            end
-            local img = compose_frame(spr, entry.frame, nil)
-            img:saveAs(entry.out)
-        end
-    end)
-    for _, spr in pairs(opened) do spr:close() end
-    if not ok then error(err) end
-    print("OK")
-    '''
-    await AsepriteCommand.execute_lua_script_checked(script)
+        manifest.append({"source": src, "frame": frame, "path": str(out)})
+    await run_operation("render_contact_frames", {"targets": manifest}, Literal[True])
     rendered: list[tuple[tuple[int, int], bytes]] = []
     for out in out_paths:
         if not out.is_file():
@@ -168,39 +143,13 @@ async def _render_native_batch(targets: list[tuple[str, int]], staging: Path) ->
 
 
 async def _render_slice_batch(source: str, frame_index: int, slice_names: list[str], staging: Path) -> list[tuple[tuple[int, int], bytes]]:
-    requested = lua_escape(json.dumps(slice_names, ensure_ascii=False))
     out = staging / "slice-frame.png"
-    script = COMPOSE_FRAME + f'''
-    local spr = app.activeSprite
-    if not spr then error("No active sprite") end
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then error("Frame index " .. idx .. " out of range (1-based)") end
-    local requested = json.decode("{requested}")
-    local slices, dupes = {{}}, {{}}
-    for _, slice in ipairs(spr.slices) do
-        if slices[slice.name] then dupes[slice.name] = true end
-        slices[slice.name] = slice
-    end
-    local boxes = {{}}
-    for _, name in ipairs(requested) do
-        if dupes[name] then error("Ambiguous slice name: " .. name) end
-        local slice = slices[name]
-        if not slice then error("Slice not found: " .. name) end
-        local b = slice.bounds
-        if not b or b.x < 0 or b.y < 0 or b.width < 1 or b.height < 1 or b.x + b.width > spr.width or b.y + b.height > spr.height then
-            error("Slice outside the canvas: " .. name)
-        end
-        table.insert(boxes, {{b.x, b.y, b.x + b.width, b.y + b.height}})
-    end
-    local img = compose_frame(spr, idx, nil)
-    img:saveAs("{lua_escape(out.as_posix())}")
-    print("BOXES:" .. json.encode(boxes))
-    '''
-    stdout = await AsepriteCommand.execute_lua_script_checked(script, source)
-    boxes_line = next((line.removeprefix("BOXES:") for line in stdout.splitlines() if line.startswith("BOXES:")), None)
-    if boxes_line is None:
-        raise ToolError("Aseprite returned incomplete slice metadata")
-    boxes = json.loads(boxes_line)
+    boxes = await run_operation(
+        "render_contact_slices", {"frame_index": frame_index, "names": slice_names, "path": str(out)},
+        list[tuple[int, int, int, int]], filename=source,
+    )
+    if len(boxes) != len(slice_names) or not out.is_file():
+        raise ToolError("Aseprite returned incomplete slice previews")
     with Image.open(out) as image:
         rgba = image.convert("RGBA")
         items: list[tuple[tuple[int, int], bytes]] = []

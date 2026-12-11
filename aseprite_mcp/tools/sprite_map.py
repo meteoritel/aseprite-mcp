@@ -1,7 +1,9 @@
 """Compact character-grid editing and readback."""
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, List
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -9,14 +11,12 @@ from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult
 from pydantic import Field, ValidationError
 
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.composite import COMPOSE_FRAME
-from ..core.contracts import BatchSpriteMapEdit, Byte, Character, FrameIndex, LayerRef, NonnegativeInt, Palette, PositiveInt, Region, SpriteLayerRule, SpriteMapEdit, ToolOutput, image_tool_result
-from ..core.editing import EditExecution, edit_output, execute_edit_script, new_canvas_lua, new_project_path, parse_palette_colors, set_palette_lua
-from ..core.frame_review import EditReview, EditReviewResult, prepare_edit_review, review_after_write
+from ..core.contracts import BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, LayerRef, NonnegativeInt, Palette, PositiveInt, Region, SpriteLayerRule, SpriteMapEdit, ToolOutput, image_tool_result
+from ..core.editing import EditExecution, compile_canvas_layers, edit_output, execute_edit_operation, new_project_path, parse_palette_colors
+from ..core.frame_review import EditReview, EditReviewResult, edit_and_sample, prepare_edit_review
 from ..core.image_read import is_raster_image, read_raster_rgba
-from ..core.lua import EDIT_TARGET, NORMALIZE_CEL, lua_layer_ref
-from ..core.region_read import EMIT_REGION_PIXELS, FIND_REGION_CEL, lua_region, read_region_pixels, region_pixels
+from ..core.operations import run_operation
+from ..core.region_read import MAX_REGION_PIXELS, check_region_budget, read_region_rgba, region_pixels
 from ..core.results import EditReceipt, SpriteMap
 from ..core.review_snapshots import ReviewSnapshots
 from ..core.sprite_grid import compile_layered_sprite, compile_sprite_map, encode_sprite_map, parse_sprite_map
@@ -67,9 +67,9 @@ async def draw_sprite_maps(
     filename = prepare_filename(filename)
     cache = ctx.request_context.lifespan_context if ctx is not None else None
     prepared_review = prepare_edit_review(filename, review, cache) if review is not None else None
-    execution = await _apply_sprite_maps(filename, maps, palette=palette, sync_palette=sync_palette)
-    output = edit_output("Sprite maps applied in order", filename, execution, tool_name="draw_sprite_maps")
     if prepared_review is None:
+        execution = await _apply_sprite_maps(filename, maps, palette=palette, sync_palette=sync_palette)
+        output = edit_output("Sprite maps applied in order", filename, execution, tool_name="draw_sprite_maps")
         return image_tool_result(
             ToolOutput(
                 summary=output.summary,
@@ -78,7 +78,11 @@ async def draw_sprite_maps(
             ),
             [],
         )
-    reviewed, images = await review_after_write(prepared_review, "committed" if execution.committed else "unchanged")
+    execution, reviewed, images = await edit_and_sample(
+        prepared_review,
+        lambda options: _apply_sprite_maps(filename, maps, palette=palette, sync_palette=sync_palette, review=options),
+    )
+    output = edit_output("Sprite maps applied in order", filename, execution, tool_name="draw_sprite_maps")
     reviewed_data = ReviewedMapEdit(**dict(output.data), **dict(reviewed))
     return image_tool_result(
         ToolOutput(
@@ -93,6 +97,7 @@ async def draw_sprite_maps(
 async def _apply_sprite_maps(
     filename: str, maps: list[BatchSpriteMapEdit | SpriteMapEdit], *,
     palette: Palette | None = None, sync_palette: bool,
+    review: Mapping[str, object] | None = None,
 ) -> EditExecution:
     if not maps:
         raise ToolError("maps must contain at least one map")
@@ -132,76 +137,8 @@ async def _apply_sprite_maps(
         shown = errors[:8]
         extra = f"\n- ... and {len(errors) - len(shown)} more map error(s)" if len(errors) > len(shown) else ""
         raise ToolError(f"Invalid sprite maps ({len(errors)} error(s)):\n- " + "\n- ".join(shown) + extra)
-    palette_lua = ""
-    if sync_palette:
-        sync_colors = _ordered_sync_palette(used_palettes)
-        if sync_colors:
-            palette_lua = set_palette_lua(sync_colors) + "\n    changed = true\n"
-    script = _sprite_map_writer_lua(compiled) + f'''
-    local spr = app.activeSprite
-    local changed = apply_sprite_maps(spr, edits)
-    {palette_lua}
-    if changed then save_project(spr) else print("PROJECT_UNCHANGED") end
-    '''
-    return await execute_edit_script(script, filename)
-
-
-def _sprite_map_writer_lua(compiled: list[dict]) -> str:
-    edits = lua_escape(json.dumps(compiled, ensure_ascii=False))
-    return EDIT_TARGET + NORMALIZE_CEL + f'\nlocal edits = json.decode("{edits}")\n' + r'''
-local function apply_sprite_maps(spr, edits)
-    if not spr then error("no active project; call create_canvas (step 1) first") end
-    if spr.colorMode ~= ColorMode.RGB then error("Sprite maps require RGB mode; call set_color_mode(mode='rgb') (step 2) first.") end
-    local planned_layers, planned_cels, bindings = {}, {}, {}
-    for index, edit in ipairs(edits) do
-        local ok, message = pcall(function()
-            require_frame(spr, edit.frame)
-            local target = find_layer(spr, edit.layer)
-            local path = target and layer_path(target) or (type(edit.layer) ~= "string" and edit.layer or {edit.layer})
-            local key = json.encode(path)
-            local binding = target and {layer=target} or planned_layers[key] or {ref=edit.layer}
-            if not target then
-                local creatable = (type(edit.layer) ~= "string" and #edit.layer == 1)
-                               or (type(edit.layer) == "string" and not string.find(edit.layer, "/", 1, true))
-                if not planned_layers[key] and (not edit.create or not creatable) then
-                    error("Layer " .. layer_ref_text(edit.layer) .. " not found; call add_group / add_layer (step 2) first before targeting nested paths or create_if_missing=false")
-                end
-                if #edit.pixels > 0 then planned_layers[key] = binding end
-            elseif target.isGroup or target.isTilemap then error("Sprite maps require a leaf image layer") end
-            local cel_key = key .. ":" .. edit.frame
-            if not edit.create and not planned_cels[cel_key] and (not target or not target:cel(spr.frames[edit.frame])) then
-                error("No cel on requested layer/frame; draw on it first (step 2) or omit create_if_missing=false")
-            end
-            if #edit.pixels > 0 then planned_cels[cel_key] = true end
-            bindings[index] = binding
-        end)
-        if not ok then error("maps[" .. (index-1) .. "] " .. layer_ref_text(edit.layer) .. ": " .. message) end
-    end
-    local changed = false
-    _aseprite_edit_targets = {}
-    app.transaction(function()
-        for index, edit in ipairs(edits) do
-            local ok, message = pcall(function()
-                if #edit.pixels == 0 then return end
-                local binding = bindings[index]
-                local layer = binding.layer or require_layer(spr, binding.ref, true)
-                binding.layer = layer
-                remember_target(layer)
-                require_cel(spr, layer, edit.frame, edit.create)
-                local cel = normalize_cel(spr, layer, spr.frames[edit.frame], false)
-                for _, pixel in ipairs(edit.pixels) do
-                    if pixel[1] >= 0 and pixel[2] >= 0 and pixel[1] < spr.width and pixel[2] < spr.height then
-                        cel.image:putPixel(pixel[1], pixel[2], app.pixelColor.rgba(pixel[3],pixel[4],pixel[5],pixel[6]))
-                    end
-                end
-                changed = true
-            end)
-            if not ok then error("maps[" .. (index-1) .. "]: " .. message) end
-        end
-    end)
-    return changed
-end
-    '''
+    colors = _ordered_sync_palette(used_palettes) if sync_palette else []
+    return await execute_edit_operation("draw_sprite_maps", {"edits": compiled, "palette": colors}, filename, review=review)
 
 
 async def create_layered_sprite(
@@ -231,20 +168,18 @@ async def create_layered_sprite(
         raise ToolError(f"Project already exists: {filename}; choose a new project filename")
     rules = [layer if isinstance(layer, SpriteLayerRule) else SpriteLayerRule.model_validate(layer) for layer in layers]
     width, height, pixels_by_layer = compile_layered_sprite(rows, palette, rules, transparent)
-    creation = new_canvas_lua(width, height, [rule.name for rule in rules])
+    layer_tree = compile_canvas_layers([rule.name for rule in rules], None)
     compiled = [
         dict(layer=[rule.name], frame=1, create=True, pixels=pixels)
         for rule, pixels in zip(rules, pixels_by_layer)
     ]
-    palette_lua = set_palette_lua(_ordered_sync_palette([palette])) if sync_palette and palette else ""
-    script = _sprite_map_writer_lua(compiled) + creation + f'''
-    apply_sprite_maps(spr, edits)
-    {palette_lua}
-    _aseprite_edit_targets = {{}}
-    for _, layer in ipairs(spr.layers) do remember_target(layer) end
-    save_project(spr)
-    '''
-    execution = await execute_edit_script(script, output_filename=filename)
+    colors = _ordered_sync_palette([palette]) if sync_palette else []
+    execution = await execute_edit_operation(
+        "create_layered_sprite",
+        {"width": width, "height": height, **layer_tree,
+         "edits": compiled, "palette": colors},
+        output_filename=filename,
+    )
     notice = anchor_created_project(filename)
     return edit_output(f"Layered sprite created: {filename} ({notice})", filename, execution, frame=1, tool_name="create_layered_sprite")
 
@@ -283,6 +218,10 @@ async def draw_sprite_map(*, filename: str='', layer_name: LayerRef, frame_index
     filename = prepare_filename(filename)
     execution = await _apply_sprite_maps(filename, [edit], sync_palette=sync_palette)
     return edit_output("Sprite maps applied in order", filename, execution, frame_index)
+
+
+class _MapSample(ContractModel):
+    layer_path: list[str]
 
 
 async def get_sprite_map(
@@ -376,43 +315,20 @@ async def get_sprite_map(
         raise ToolError("Width and height are required for native Aseprite projects")
 
     region = Region(x=x, y=y, width=width, height=height)
-    if composite:
-        prelude = COMPOSE_FRAME
-        reader = f"""
-        emit_region_pixels(compose_frame(spr, idx, nil), Point(0, 0), {lua_region(region)})
-        """
-    else:
-        prelude = FIND_REGION_CEL
-        reader = f"""
-        local path, cel = find_region_cel(spr, {lua_layer_ref(layer_name)}, spr.frames[idx])
-        if not cel then
-            error("No cel on layer " .. json.encode(path) .. " at frame " .. idx
-                .. "; draw on this layer/frame with draw_sprite_maps (step 2) first.")
-        end
-        print("LAYER_PATH:" .. json.encode(path))
-        emit_region_pixels(cel.image, cel.position, {lua_region(region)})
-        """
-
-    script = prelude + EMIT_REGION_PIXELS + f"""
-    local spr = app.activeSprite
-    if not spr then error("No active sprite") end
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then
-        error("Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.")
-    end
-    {reader}
-    """
-
-    output = await AsepriteCommand.execute_lua_script_checked(script, filename)
-    resolved_path = None
-    if not composite:
-        resolved_path = next(json.loads(line.removeprefix("LAYER_PATH:"))
-                             for line in output.splitlines() if line.startswith("LAYER_PATH:"))
-    cells = read_region_pixels(output, region)
+    check_region_budget(region, MAX_REGION_PIXELS)
+    with TemporaryDirectory(prefix="aseprite-map-") as directory:
+        path = Path(directory) / "grid.rgba"
+        sample = await run_operation(
+            "get_sprite_map",
+            {"frame_index": frame_index, "layer_name": layer_name, "region": region.model_dump(),
+             "composite": composite, "path": str(path)},
+            _MapSample, filename=filename,
+        )
+        cells = region_pixels(read_region_rgba(path, region), region.width)
     result = encode_sprite_map(cells, frame_index=frame_index, x=x, y=y, width=width, height=height,
                                palette=palette, max_colors=max_colors, alpha_threshold=alpha_threshold,
                                transparent=transparent, source="composite" if composite else "cel",
-                               layer=None if composite else resolved_path)
+                               layer=None if composite else sample.layer_path)
     return ToolOutput(
         summary="Read exact sprite map",
         data=result,

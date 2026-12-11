@@ -2,6 +2,7 @@
 
 from base64 import b64decode
 from io import BytesIO
+import json
 from pathlib import Path
 import time
 
@@ -10,32 +11,27 @@ import pytest
 from jsonschema import validate
 from mcp.server.mcpserver.exceptions import ToolError
 
-from aseprite_mcp.core import editing, state
+from aseprite_mcp.core import commands, editing, state
 from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.core.concurrency import plan_resource_locks
-from aseprite_mcp.tools import analysis, animation, canvas, native_fx, palette, review, slices, sprite_map
+from aseprite_mcp.core.frame_review import EditReview
+from aseprite_mcp.tools import analysis, animation, canvas, native_fx, palette, review, script, slices, sprite_map
 from support import call, connected_server, digest, failure, frame_image, payload, run
 
 
 def _observe_processes(monkeypatch):
-    observed = {"lua": 0, "cmd": 0, "commits": 0}
-    orig_lua = AsepriteCommand.execute_lua_script
+    observed = {"processes": 0, "commits": 0}
     orig_cmd = AsepriteCommand.run_command
     orig_replace = editing.os.replace
 
-    async def counted_lua(script, source=None):
-        observed["lua"] += 1
-        return await orig_lua(script, source)
-
     async def counted_cmd(args):
-        observed["cmd"] += 1
+        observed["processes"] += 1
         return await orig_cmd(args)
 
     def counted_replace(src, dst):
         observed["commits"] += 1
         return orig_replace(src, dst)
 
-    monkeypatch.setattr(AsepriteCommand, "execute_lua_script", staticmethod(counted_lua))
     monkeypatch.setattr(AsepriteCommand, "run_command", staticmethod(counted_cmd))
     monkeypatch.setattr(editing.os, "replace", counted_replace)
     return observed
@@ -93,12 +89,12 @@ def test_palette_merge_in_create_and_draw_uses_single_process(tmp_path, monkeypa
     created = payload(run(canvas.create_canvas(
         16, 16, filename=str(project), initial_layers=["back", "liquid", "front"], palette=colors,
     )))
-    assert observed["lua"] == 1 and observed["commits"] == 1
+    assert observed["processes"] == 1 and observed["commits"] == 1
     assert payload(run(palette.get_palette(filename=str(project)))) == colors
     assert created["layer_paths"] == [layer["path"] for layer in payload(run(animation.get_sprite_info(str(project))))["layers"]]
     assert created["palette_size"] == len(colors)
 
-    observed["lua"] = 0
+    observed["processes"] = 0
     observed["commits"] = 0
     run(sprite_map.draw_sprite_maps(
         filename=str(project),
@@ -109,11 +105,11 @@ def test_palette_merge_in_create_and_draw_uses_single_process(tmp_path, monkeypa
             {"layer_name": "front", "frame_index": 1, "rows": [".C"], "palette": {"C": "#778899"}},
         ],
     ))
-    assert observed["lua"] == 1 and observed["commits"] == 1
+    assert observed["processes"] == 1 and observed["commits"] == 1
     assert payload(run(palette.get_palette(filename=str(project)))) == ["#112233", "#445566", "#778899"]
 
     layered = tmp_path / "layered.aseprite"
-    observed["lua"] = 0
+    observed["processes"] = 0
     run(sprite_map.create_layered_sprite(
         filename=str(layered),
         rows=["AB"],
@@ -124,7 +120,7 @@ def test_palette_merge_in_create_and_draw_uses_single_process(tmp_path, monkeypa
         ],
         sync_palette=True,
     ))
-    assert observed["lua"] == 1
+    assert observed["processes"] == 1
     assert payload(run(palette.get_palette(filename=str(layered)))) == ["#AA1122", "#33BB44"]
 
 
@@ -383,6 +379,65 @@ def test_edit_review_reports_saved_result_and_review_failures_separately(tmp_pat
     assert (preview_key, True) in combined
 
 
+def test_inline_review_uses_one_process_and_preserves_user_stdout(new_sprite, monkeypatch, tmp_path):
+    filename = new_sprite()
+    (tmp_path / "review.lua").write_text('return {review_source = "user module"}', encoding="utf-8")
+    monkeypatch.setenv("LUA_PATH", f"{tmp_path / '?.lua'};;")
+    observed = _observe_processes(monkeypatch)
+    grid = run(sprite_map.draw_sprite_maps(
+        filename=filename,
+        maps=[{"layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#f00"}}],
+        review=EditReview(frame_index=1),
+    ))
+    assert observed == {"processes": 1, "commits": 1}
+    assert payload(grid)["write_status"] == "committed"
+    assert any(part.type == "image" for part in grid.content)
+
+    user_output = ["ERROR:user text", "EDIT_TARGETS:user text", "PROJECT_UNCHANGED"]
+    user_script = 'assert(require("review").review_source == "user module")\n'
+    user_script += "\n".join(f"print({json.dumps(line)})" for line in user_output)
+    reviewed = run(script.run_lua_script(
+        user_script,
+        filename=filename, auto_save=True, review=EditReview(frame_index=1),
+    ))
+    assert observed == {"processes": 2, "commits": 2}
+    data = payload(reviewed)
+    assert data["stdout"].splitlines() == user_output
+    assert data["write_status"] == "committed"
+    assert any(part.type == "image" for part in reviewed.content)
+
+
+def test_inline_review_timeout_preserves_completed_edit(new_sprite, monkeypatch, tmp_path):
+    filename = new_sprite()
+    monkeypatch.setattr(commands, "PROCESS_TIMEOUT_SECONDS", 3)
+    execute = AsepriteCommand.run_command
+    call_paths = []
+
+    async def track_outputs(args):
+        path = Path(next(arg.removeprefix("request=") for arg in args if arg.startswith("request=")))
+        request = json.loads(path.read_bytes())
+        call_paths.append((path, Path(request["project_output"]), Path(request["review"]["directory"])))
+        return await execute(args)
+
+    monkeypatch.setattr(AsepriteCommand, "run_command", track_outputs)
+    result = run(script.run_lua_script(
+        """
+        local sprite = app.activeSprite
+        local image = Image(1, 1, sprite.colorMode)
+        image:putPixel(0, 0, app.pixelColor.rgba(255, 0, 0, 255))
+        sprite:newCel(sprite.layers[1], sprite.frames[1], image, Point(0, 0))
+        require("lua_runtime.review").sample = function() while true do end end
+        """,
+        filename=filename, auto_save=True, review=EditReview(frame_index=1),
+    ))
+    data = payload(result)
+    assert data["write_status"] == "committed"
+    assert "Aseprite timed out" in data["review"]["error"]
+    assert all(part.type != "image" for part in result.content)
+    assert len(call_paths) == 1 and all(not path.exists() for path in call_paths[0])
+    assert frame_image(filename, 1, tmp_path).getpixel((0, 0)) == (255, 0, 0, 255)
+
+
 def test_review_contact_sheet_multi_file_with_png_frames_and_slices(tmp_path, monkeypatch):
     first = tmp_path / "normal_potion.aseprite"
     second = tmp_path / "splash_potion.aseprite"
@@ -414,7 +469,7 @@ def test_review_contact_sheet_multi_file_with_png_frames_and_slices(tmp_path, mo
         save_preview_to=str(saved),
     ))
     data = payload(result)
-    assert observed["lua"] == 1  # Both native .aseprite files rendered in ONE Aseprite process!
+    assert observed["processes"] == 1  # Both native .aseprite files rendered in ONE Aseprite process!
     assert state.get_active_file() == str(first)
     assert [entry["label"] for entry in data["entries"]] == ["normal_potion", "splash_potion", "vanilla_potion"]
     assert data["backgrounds"] == ["mc_hud", "mc_slot"]
@@ -422,19 +477,19 @@ def test_review_contact_sheet_multi_file_with_png_frames_and_slices(tmp_path, mo
     assert len(result.content) == 2 and result.content[1].type == "image"
 
     # Multi-frame mode.
-    observed["lua"] = 0
+    observed["processes"] = 0
     frames_sheet = payload(run(review.review_contact_sheet(
         filename=str(first), frame_indices=[1, 2], backgrounds=["checker"], scale=4,
     )))
-    assert observed["lua"] == 1
+    assert observed["processes"] == 1
     assert [entry["frame"] for entry in frames_sheet["entries"]] == [1, 2]
 
     # Multi-slice mode.
-    observed["lua"] = 0
+    observed["processes"] = 0
     slices_sheet = payload(run(review.review_contact_sheet(
         filename=str(first), slice_names=["left", "right"], scale=4,
     )))
-    assert observed["lua"] == 1
+    assert observed["processes"] == 1
     assert [(e["slice_name"], e["width"], e["height"]) for e in slices_sheet["entries"]] == [
         ("left", 2, 4), ("right", 2, 4),
     ]
@@ -471,7 +526,7 @@ def test_external_png_read_fast_path_zero_subprocesses_and_preserves_active_file
     assert extracted["count"] == 2 and set(extracted["colors"]) == {"#FF0000", "#00FF00"}
     assert extracted["transparent_index"] == 0
 
-    assert observed["lua"] == 0 and observed["cmd"] == 0  # Zero Aseprite subprocesses!
+    assert observed["processes"] == 0  # Zero Aseprite subprocesses!
     assert digest(ref_png) == before_bytes
     assert state.get_active_file() == str(project)
     state.cleanup_review_directory()
@@ -544,7 +599,7 @@ def test_create_canvas_layer_groups_and_isolation(tmp_path, monkeypatch):
             {"name": "armor", "layers": ["trim"], "groups": [{"name": "chest", "layers": ["base"]}]},
         ],
     )))
-    assert observed["lua"] == 1 and observed["commits"] == 1
+    assert observed["processes"] == 1 and observed["commits"] == 1
     info = payload(run(animation.get_sprite_info(str(project))))
     assert created["layer_paths"] == [layer["path"] for layer in info["layers"]]
     assert created["layer_paths"] == [

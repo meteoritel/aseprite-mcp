@@ -4,7 +4,7 @@ Aseprite exposes no text API to Lua, so glyphs are rasterised here and the
 result is blitted into the sprite as an image.
 """
 
-import os
+from pathlib import Path
 import tempfile
 from typing import Optional
 
@@ -13,10 +13,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core import fonts as fontlib
 from ..core.colors import parse_hex_color
-from ..core.commands import lua_escape
 from ..core.contracts import FrameIndex, LayerRef, ToolOutput
-from ..core.editing import execute_edit_script
-from ..core.lua import EDIT_TARGET, NORMALIZE_CEL, lua_layer_ref
+from ..core.editing import execute_edit_operation
 from ..core.results import FontDescription, TextMetrics, TextReceipt
 from ..core.state import prepare_filename
 
@@ -202,43 +200,17 @@ async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, s
         for gx, gy in group:
             px[gx - min_x, gy - min_y] = rgba
 
-    tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-    tmp.close()
-    stamp.save(tmp.name)
-
     blit_x = origin_x + min_x
     blit_y = origin_y + min_y
-    safe_png = lua_escape(os.path.abspath(tmp.name).replace("\\", "/"))
-    script = f"""
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return end
-
-    local stamp = Image{{ fromFile = "{safe_png}" }}
-    if not stamp then print("ERROR:Could not load rendered text") return end
-
-    local target = require_layer(spr, {lua_layer_ref(layer_name)}, {str(create_if_missing).lower()})
-    app.transaction(function()
-        require_cel(spr, target, idx, {str(create_if_missing).lower()})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        cel.image:drawImage(stamp, Point({blit_x}, {blit_y}), 255, BlendMode.NORMAL)
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    try:
-        execution = await execute_edit_script(script, filename)
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except OSError:
-            pass
+    with tempfile.TemporaryDirectory(prefix="aseprite-text-") as directory:
+        stamp_file = Path(directory) / "text.png"
+        stamp.save(stamp_file)
+        execution = await execute_edit_operation(
+            "stamp_text",
+            {"layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+             "image": str(stamp_file), "x": blit_x, "y": blit_y},
+            filename,
+        )
 
     return ToolOutput(summary=f"Drew '{text}' with normal alpha composition", data=TextReceipt(
         filename=filename, layer_paths=execution.layer_paths, frame=frame_index,

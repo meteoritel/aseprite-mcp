@@ -15,11 +15,11 @@ from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.commands import AsepriteCommand, lua_escape
-from ..core.contracts import FrameIndex, LayerRef, ToolOutput
-from ..core.editing import edit_output, execute_edit_script, native_project_path, validate_native_project
+from ..core.commands import AsepriteCommand
+from ..core.contracts import ContractModel, FrameIndex, LayerRef, ToolOutput
+from ..core.editing import edit_output, execute_edit_operation, native_project_path, validate_native_project
 from ..core.inspection import read_sprite_info
-from ..core.lua import EDIT_TARGET, NORMALIZE_CEL, lua_layer_ref
+from ..core.operations import run_operation
 from ..core.results import EditReceipt, ExportReceipt, SliceTextureDelivery, TextureDelivery
 from ..core.state import get_review_directory, prepare_filename
 from ..core.workflow import build_next_steps
@@ -174,7 +174,7 @@ async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bo
         raise ToolError(f"Output file already exists: {target}")
     if os.path.exists(target) and os.path.samefile(filename, target):
         return ToolOutput(summary=f"Sprite already at {target}", data=ExportReceipt(files=[str(target)]))
-    execution = await execute_edit_script("save_project(app.activeSprite)", filename, output_filename=target)
+    await execute_edit_operation("copy_sprite", {}, filename, output_filename=target)
     receipt = ExportReceipt(files=[str(target)])
     return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
 
@@ -422,41 +422,9 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
     ))
 
 
-async def _snapshot_slices(filename: str, names: list[str], image: Path):
-    requested = lua_escape(json.dumps(names))
-    staged = lua_escape(image.as_posix())
-    script = f'''
-    local spr = app.activeSprite
-    if not spr then error("No active sprite") end
-    if #spr.frames ~= 1 then error("Slice texture export requires a single-frame project") end
-    local requested = json.decode("{requested}")
-    local slices, duplicate_names = {{}}, {{}}
-    for _, slice in ipairs(spr.slices) do
-        local name = slice.name
-        if slices[name] then duplicate_names[name] = true end
-        slices[name] = slice
-    end
-    local regions = {{}}
-    for _, name in ipairs(requested) do
-        if duplicate_names[name] then error("Ambiguous slice name: " .. name) end
-        local slice = slices[name]
-        if not slice then error("Slice not found: " .. name) end
-        local bounds = slice.bounds
-        if not bounds or bounds.x < 0 or bounds.y < 0
-           or bounds.width < 1 or bounds.height < 1
-           or bounds.x + bounds.width > spr.width or bounds.y + bounds.height > spr.height then
-            error("Slice outside the canvas: " .. name)
-        end
-        table.insert(regions, {{bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height}})
-    end
-    spr:saveCopyAs("{staged}")
-    print(json.encode({{size={{spr.width, spr.height}}, regions=regions}}))
-    '''
-    result = await AsepriteCommand.execute_lua_script_checked(script, filename)
-    try:
-        return json.loads(result)
-    except ValueError as exc:
-        raise ToolError("Aseprite returned invalid slice metadata") from exc
+class _SliceSnapshot(ContractModel):
+    size: tuple[int, int]
+    regions: list[tuple[int, int, int, int]]
 
 
 async def export_slices_to_minecraft(
@@ -493,11 +461,13 @@ async def export_slices_to_minecraft(
         with tempfile.TemporaryDirectory(prefix="aseprite-slice-export-") as directory:
             staging = Path(directory)
             snapshot = staging / "frame.png"
-            metadata = await _snapshot_slices(filename, slice_names, snapshot)
+            metadata = await run_operation(
+                "snapshot_slices", {"names": slice_names, "path": str(snapshot)}, _SliceSnapshot, filename=filename,
+            )
             with Image.open(snapshot) as image:
                 frame = image.convert("RGBA")
-            regions = metadata["regions"]
-            if list(frame.size) != metadata["size"] or len(regions) != len(outputs):
+            regions = metadata.regions
+            if frame.size != metadata.size or len(regions) != len(outputs):
                 raise ToolError("Aseprite returned an invalid slice snapshot")
             files = []
             for index, (name, (png, mcmeta), box) in enumerate(zip(slice_names, outputs, regions, strict=True)):
@@ -530,20 +500,9 @@ async def import_image_as_layer(*, filename: str = "", image_path: str, layer_na
     """
     filename = prepare_filename(filename)
     image_path = prepare_filename(image_path, anchor=False)
-    script = f"""
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local spr = app.activeSprite
-    local frame = require_frame(spr, {frame_index})
-    local src = Image{{fromFile="{lua_escape(image_path.replace(chr(92), '/'))}"}}
-    if not src then print("ERROR:Could not load image") return end
-    app.transaction(function()
-        local layer = require_layer(spr, {lua_layer_ref(layer_name)}, true)
-        require_cel(spr, layer, {frame_index}, true)
-        local cel = normalize_cel(spr, layer, frame, false)
-        cel.image:drawImage(src, Point({x}, {y}))
-    end)
-    save_project(spr)
-    """
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "import_image_as_layer",
+        {"image_path": image_path, "layer_name": layer_name, "frame_index": frame_index, "x": x, "y": y},
+        filename,
+    )
     return edit_output(f"Image {image_path} imported on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)

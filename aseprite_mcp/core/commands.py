@@ -1,5 +1,4 @@
 import asyncio
-import json
 import re
 import signal
 import subprocess
@@ -13,26 +12,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 _ENV_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
 dotenv.load_dotenv(dotenv_path=_ENV_PATH)
-
-
-def lua_escape(s: str) -> str:
-    """Escape a string for safe embedding inside a Lua string literal.
-
-    Both quote styles are escaped because tool scripts embed layer names in
-    double quotes (`find_layer(spr, "...")`) and echo them back in
-    single-quoted error text (`Layer '...' not found`). Lua accepts \\' and
-    \\" in either style, so escaping both is safe for both.
-    """
-    if isinstance(s, list):
-        s = json.dumps(s, ensure_ascii=False)
-    return (
-        s.replace("\\", "\\\\")
-         .replace('"', '\\"')
-         .replace("'", "\\'")
-         .replace("\n", "\\n")
-         .replace("\r", "\\r")
-         .replace("\0", "\\0")
-    )
 
 
 def parse_pixel_xy(pixel: dict) -> tuple[int, int] | None:
@@ -67,6 +46,12 @@ MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 READ_CHUNK_BYTES = 64 * 1024
 DEFAULT_MAX_CONCURRENCY = 4
 MAX_CONCURRENCY_ENV_VAR = "ASEPRITE_MAX_CONCURRENCY"
+
+
+class AsepriteProcessError(ToolError):
+    def __init__(self, message: str, stdout: str):
+        super().__init__(message)
+        self.stdout = stdout
 
 _PROCESS_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = WeakKeyDictionary()
 
@@ -158,18 +143,21 @@ class AsepriteCommand:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
             if isinstance(exc, TimeoutError):
-                raise ToolError(f"Aseprite timed out after {PROCESS_TIMEOUT_SECONDS} seconds") from exc
+                raise AsepriteProcessError(
+                    f"Aseprite timed out after {PROCESS_TIMEOUT_SECONDS} seconds",
+                    stdout.decode("utf-8", errors="replace"),
+                ) from exc
             raise
 
         output = stdout.decode("utf-8", errors="replace")
         diagnostic = stderr.decode("utf-8", errors="replace")
         if process.returncode:
             detail = "\n".join(part.strip() for part in (output, diagnostic) if part.strip())
-            raise ToolError(f"Aseprite exited with code {process.returncode}: {detail}")
+            raise AsepriteProcessError(f"Aseprite exited with code {process.returncode}: {detail}", output)
         return output
 
     @staticmethod
-    async def execute_lua_script(script_content: str, filename: str | None = None) -> str:
+    async def execute_user_script(script_content: str, filename: str | None = None) -> str:
         try:
             with tempfile.NamedTemporaryFile(suffix=".lua", delete=False, mode="w", encoding="utf-8") as script:
                 script.write(script_content)
@@ -184,11 +172,3 @@ class AsepriteCommand:
                 os.unlink(script_path)
         except OSError as exc:
             raise ToolError(f"Could not prepare Aseprite script: {exc}") from exc
-
-    @staticmethod
-    async def execute_lua_script_checked(script_content: str, filename: str | None = None) -> str:
-        output = await AsepriteCommand.execute_lua_script(script_content, filename)
-        for line in output.splitlines():
-            if line.startswith("ERROR:"):
-                raise ToolError(line[len("ERROR:"):])
-        return output

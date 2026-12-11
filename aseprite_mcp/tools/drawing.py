@@ -4,11 +4,10 @@ from pydantic import Field
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.colors import parse_hex_color
-from ..core.commands import lua_escape, parse_pixel_xy
+from ..core.commands import parse_pixel_xy
 from ..core.contracts import FrameIndex, HexColor, LayerRef, NonnegativeInt, Pixel, Point, PositiveInt, ToolOutput
-from ..core.editing import edit_output, execute_edit_script
-from ..core.geometry import GeometryOperation, PathOperation, PolygonOperation, geometry_edit_lua
-from ..core.lua import EDIT_TARGET, NORMALIZE_CEL, PSET, lua_layer_ref
+from ..core.editing import edit_output, execute_edit_operation
+from ..core.geometry import GeometryOperation, PathOperation, PolygonOperation, apply_geometry
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 from ..core.ui_panel import (
@@ -29,50 +28,27 @@ async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index:
     """
     filename = prepare_filename(filename)
 
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
+    if isinstance(layer_name, list) and (not layer_name or any(not isinstance(segment, str) or not segment for segment in layer_name)):
+        raise ToolError("A layer path needs nonempty name segments")
 
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
-
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        local img = cel.image
-        local cox = cel.position.x
-        local coy = cel.position.y
-    """
+    prepared_pixels = []
     for pixel in pixels:
         xy = parse_pixel_xy(pixel)
         if xy is None:
             raise ToolError(f"Invalid pixel coordinates: x={pixel.get('x')!r}, "
                 f"y={pixel.get('y')!r} — must be integers")
         x, y = xy
-        rgb = parse_hex_color(pixel.get("color", "#000000"))
-        if rgb is None:
+        rgba = parse_hex_color(pixel.get("color", "#000000"))
+        if rgba is None:
             raise ToolError(f"Invalid color value: {pixel.get('color')}")
-        r, g, b, a = rgb
-        script += f"""
-        img:putPixel({x} - cox, {y} - coy, Color({r}, {g}, {b}, {a}))
-        """
+        prepared_pixels.append({"x": x, "y": y, "rgba": rgba})
 
-    script += """
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "draw_pixels_at",
+        {"layer_name": layer_name, "frame_index": frame_index,
+         "create_if_missing": create_if_missing, "pixels": prepared_pixels},
+        filename,
+    )
     return edit_output(f"Pixels drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x1: int, y1: int, x2: int, y2: int, color: str='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
@@ -95,66 +71,15 @@ async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     rgb = parse_hex_color(color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {color}")
-    r, g, b, a = rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local function put_thick(img, x, y, color, size)
-        local r = math.max(0, math.floor(size / 2))
-        for oy = -r, r do
-            for ox = -r, r do
-                img:putPixel(x + ox, y + oy, color)
-            end
-        end
-    end
-
-    local function draw_line(img, x0, y0, x1, y1, color, size)
-        local dx = math.abs(x1 - x0)
-        local sx = x0 < x1 and 1 or -1
-        local dy = -math.abs(y1 - y0)
-        local sy = y0 < y1 and 1 or -1
-        local err = dx + dy
-        while true do
-            if size > 1 then
-                put_thick(img, x0, y0, color, size)
-            else
-                img:putPixel(x0, y0, color)
-            end
-            if x0 == x1 and y0 == y1 then break end
-            local e2 = 2 * err
-            if e2 >= dy then err = err + dy; x0 = x0 + sx end
-            if e2 <= dx then err = err + dx; y0 = y0 + sy end
-        end
-    end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
-
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        local img = cel.image
-        local cox = cel.position.x
-        local coy = cel.position.y
-        local color = Color({r}, {g}, {b}, {a})
-        draw_line(img, {x1} - cox, {y1} - coy, {x2} - cox, {y2} - coy, color, {thickness})
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "draw_line_at",
+        {
+            "layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+            "rgba": rgb,
+            "x1": x1, "y1": y1, "x2": x2, "y2": y2, "thickness": thickness,
+        },
+        filename,
+    )
     return edit_output(f"Line drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
@@ -179,42 +104,15 @@ async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_ind
     rgb = parse_hex_color(color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {color}")
-    r, g, b, a = rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-    x2 = x + width - 1
-    y2 = y + height - 1
-
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
-
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        local color = Color({r}, {g}, {b}, {a})
-        local tool = {'"rectangle"' if not fill else '"filled_rectangle"'}
-        app.useTool({{
-            tool=tool,
-            color=color,
-            points={{Point({x}, {y}), Point({x2}, {y2})}}
-        }})
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "draw_rectangle_at",
+        {
+            "layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+            "rgba": rgb,
+            "x": x, "y": y, "width": width, "height": height, "fill": fill,
+        },
+        filename,
+    )
     return edit_output(f"Rectangle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius: int, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
@@ -236,43 +134,16 @@ async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index:
     rgb = parse_hex_color(color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {color}")
-    r, g, b, a = rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
-
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        local color = Color({r}, {g}, {b}, {a})
-        local tool = {'"ellipse"' if not fill else '"filled_ellipse"'}
-        app.useTool({{
-            tool=tool,
-            color=color,
-            points={{
-                Point({center_x - radius}, {center_y - radius}),
-                Point({center_x + radius}, {center_y + radius})
-            }}
-        }})
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "draw_ellipse_at",
+        {
+            "layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+            "rgba": rgb,
+            "center_x": center_x, "center_y": center_y,
+            "radius_x": radius, "radius_y": radius, "fill": fill,
+        },
+        filename,
+    )
     return edit_output(f"Circle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, color: str='#000000', create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
@@ -292,39 +163,15 @@ async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     rgb = parse_hex_color(color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {color}")
-    r, g, b, a = rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
-
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        local color = Color({r}, {g}, {b}, {a})
-        app.useTool({{
-            tool="paint_bucket",
-            color=color,
-            points={{Point({x}, {y})}}
-        }})
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "fill_area_at",
+        {
+            "layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+            "rgba": rgb,
+            "x": x, "y": y,
+        },
+        filename,
+    )
     return edit_output(f"Area filled on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
@@ -346,7 +193,7 @@ async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: F
         kind="polygon", layer_name=layer_name, points=points, color=color,
         fill=fill, create_if_missing=create_if_missing,
     )
-    execution = await execute_edit_script(geometry_edit_lua(frame_index, [operation]), filename)
+    execution = await apply_geometry(filename, frame_index, [operation])
     return edit_output(f"Polygon drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 
@@ -369,7 +216,7 @@ async def draw_path(*, filename: str='', layer_name: LayerRef, frame_index: Fram
         kind="path", layer_name=layer_name, points=points, color=color,
         thickness=thickness, create_if_missing=create_if_missing,
     )
-    execution = await execute_edit_script(geometry_edit_lua(frame_index, [operation]), filename)
+    execution = await apply_geometry(filename, frame_index, [operation])
     return edit_output(f"Path drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 
@@ -385,7 +232,7 @@ async def draw_geometry(
         operations: Ordered polygon and path operations. Set kind to polygon or path, then give a layer and canvas-global points. Later operations can draw over earlier ones.
     """
     filename = prepare_filename(filename)
-    execution = await execute_edit_script(geometry_edit_lua(frame_index, operations), filename)
+    execution = await apply_geometry(filename, frame_index, operations)
     return edit_output("Geometry operations applied in order", filename, execution, frame_index)
 
 
@@ -416,55 +263,15 @@ async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_i
     if end_rgb is None:
         raise ToolError(f"Invalid color_end value: {color_end}")
 
-    sr, sg, sb, sa = start_rgb
-    er, eg, eb, ea = end_rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-    horiz_flag = "true" if horizontal else "false"
-
-    script = f"""
-    {NORMALIZE_CEL}
-    {PSET}
-    {EDIT_TARGET}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
-
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        if not cel then print("ERROR:No cel on the selected layer/frame; draw on it (step 2) or set create_if_missing=true") return end
-        local img = cel.image
-        local w = {width}
-        local h = {height}
-        for iy = 0, h - 1 do
-            for ix = 0, w - 1 do
-                local t = 0
-                if {horiz_flag} then
-                    t = (w > 1) and (ix / (w - 1)) or 0
-                else
-                    t = (h > 1) and (iy / (h - 1)) or 0
-                end
-                local r = math.floor({sr} + ({er} - {sr}) * t + 0.5)
-                local g = math.floor({sg} + ({eg} - {sg}) * t + 0.5)
-                local b = math.floor({sb} + ({eb} - {sb}) * t + 0.5)
-                local a = math.floor({sa} + ({ea} - {sa}) * t + 0.5)
-                pset(img, {x} + ix, {y} + iy, Color(r, g, b, a))
-            end
-        end
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "apply_gradient_rect",
+        {
+            "layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+            "x": x, "y": y, "width": width, "height": height, "horizontal": horizontal,
+            "color_start": start_rgb, "color_end": end_rgb,
+        },
+        filename,
+    )
     return edit_output(f"Gradient applied on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 
@@ -490,43 +297,16 @@ async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index
     rgb = parse_hex_color(color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {color}")
-    r, g, b, a = rgb
-    safe_layer_name = lua_escape(layer_name)
-    create_flag = "true" if create_if_missing else "false"
-
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local idx = {frame_index}
-    if idx < 1 or idx > #spr.frames then print("ERROR:Frame index {frame_index} out of range (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first.") return end
-
-    {EDIT_TARGET}
-    {NORMALIZE_CEL}
-    local target = require_layer(spr, {lua_layer_ref(layer_name)} , {create_flag})
-
-    app.transaction(function()
-        app.activeLayer = target
-        app.activeFrame = spr.frames[idx]
-        require_cel(spr, target, idx, {create_flag})
-        local cel = normalize_cel(spr, target, spr.frames[idx], false)
-        local color = Color({r}, {g}, {b}, {a})
-        local tool = {'"filled_ellipse"' if fill else '"ellipse"'}
-        app.useTool({{
-            tool=tool,
-            color=color,
-            points={{
-                Point({center_x - radius_x}, {center_y - radius_y}),
-                Point({center_x + radius_x}, {center_y + radius_y})
-            }}
-        }})
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation(
+        "draw_ellipse_at",
+        {
+            "layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+            "rgba": rgb,
+            "center_x": center_x, "center_y": center_y,
+            "radius_x": radius_x, "radius_y": radius_y, "fill": fill,
+        },
+        filename,
+    )
     return edit_output(f"Ellipse drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 import tempfile
@@ -12,10 +11,9 @@ from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .colors import parse_hex_color
-from .commands import AsepriteCommand, lua_escape
-from .contracts import FrameIndex, LayerRef
-from .editing import EditExecution, execute_edit_script
-from .lua import EDIT_TARGET, FIND_LAYER, LAYER_NAMES, NORMALIZE_CEL, lua_layer_ref
+from .contracts import FrameIndex, LayerRef, Region
+from .editing import EditExecution, execute_edit_operation
+from .operations import run_operation
 
 type PanelPreset = Literal["custom", "mc_slot", "mc_panel", "mc_button"]
 type CornerStyle = Literal["square", "cut_1px"]
@@ -211,69 +209,19 @@ async def sample_nine_slice_template(
     source_layer: LayerRef | None,
 ) -> tuple[Image.Image, tuple[int, int, int, int]]:
     """Extract a native slice image and its 9-patch center rect from Aseprite."""
-    from .composite import COMPOSE_FRAME
-
-    safe_slice = lua_escape(slice_name)
     with tempfile.TemporaryDirectory(prefix="aseprite-9slice-read-") as staging_dir:
-        out_path = Path(staging_dir) / "slice.png"
-        if source_layer is None:
-            layer_prelude = COMPOSE_FRAME
-            source_image_lua = f"local full = compose_frame(spr, idx, nil)"
-        else:
-            layer_prelude = FIND_LAYER + LAYER_NAMES
-            source_image_lua = f"""
-            local src_layer = find_layer(spr, {lua_layer_ref(source_layer)})
-            if not src_layer then
-                error("Source layer not found. Existing layers: [" .. layer_names(spr) .. "]")
-            end
-            if src_layer.isGroup or src_layer.isTilemap then
-                error("Source layer must be an image layer")
-            end
-            local src_cel = src_layer:cel(spr.frames[idx])
-            local full = Image(spr.width, spr.height, ColorMode.RGB)
-            if src_cel then
-                full:drawImage(src_cel.image, src_cel.position)
-            end
-            """
-
-        script = layer_prelude + f'''
-        local spr = app.activeSprite
-        if not spr then error("no active project; call create_canvas (step 1) first") end
-        local idx = {source_frame}
-        if idx < 1 or idx > #spr.frames then
-            error("Frame index " .. idx .. " out of range (sprite has " .. #spr.frames .. " frame(s), 1-based)")
-        end
-        local match, dup = nil, false
-        for _, sl in ipairs(spr.slices) do
-            if sl.name == "{safe_slice}" then
-                if match then dup = true end
-                match = sl
-            end
-        end
-        if dup then error("Ambiguous slice name: {safe_slice}") end
-        if not match then error("Slice '{safe_slice}' not found; call create_slice (step 2) first or check list_slices (step 3)") end
-        local b = match.bounds
-        if not b or b.x < 0 or b.y < 0 or b.width < 1 or b.height < 1 or b.x + b.width > spr.width or b.y + b.height > spr.height then
-            error("Slice '{safe_slice}' bounds are outside the canvas")
-        end
-        local c = match.center
-        if not c then
-            error("Slice '{safe_slice}' has no 9-patch center; call set_slice_center (step 2) first")
-        end
-        {source_image_lua}
-        local cropped = Image(b.width, b.height, ColorMode.RGB)
-        cropped:drawImage(full, Point(-b.x, -b.y))
-        cropped:saveAs("{lua_escape(out_path.as_posix())}")
-        print("NINE_SLICE:" .. json.encode({{x=c.x, y=c.y, width=c.width, height=c.height}}))
-        '''
-        stdout = await AsepriteCommand.execute_lua_script_checked(script, source_filename)
-        meta_line = next((line.removeprefix("NINE_SLICE:") for line in stdout.splitlines() if line.startswith("NINE_SLICE:")), None)
-        if meta_line is None or not out_path.is_file():
-            raise ToolError("Aseprite returned incomplete 9-slice template data")
-        center_doc = json.loads(meta_line)
-        center = (center_doc["x"], center_doc["y"], center_doc["width"], center_doc["height"])
-        with Image.open(out_path) as loaded:
-            return loaded.convert("RGBA"), center
+        image_path = Path(staging_dir) / "slice.png"
+        center = await run_operation(
+            "sample_nine_slice",
+            {"slice_name": slice_name, "source_frame": source_frame, "source_layer": source_layer,
+             "path": str(image_path)},
+            Region, filename=source_filename,
+        )
+        try:
+            with Image.open(image_path, formats=["PNG"]) as loaded:
+                return loaded.convert("RGBA"), (center.x, center.y, center.width, center.height)
+        except OSError as exc:
+            raise ToolError(f"Aseprite did not save a readable 9-slice PNG: {exc}") from exc
 
 
 async def stamp_rgba_patch(
@@ -287,30 +235,12 @@ async def stamp_rgba_patch(
     create_if_missing: bool = True,
 ) -> EditExecution:
     """Atomically draw a rendered RGBA patch onto a target layer and frame."""
-    create_flag = "true" if create_if_missing else "false"
     with tempfile.TemporaryDirectory(prefix="aseprite-ui-patch-") as staging_dir:
         patch_path = Path(staging_dir) / "patch.png"
         image.save(patch_path)
-        script = f"""
-        {EDIT_TARGET}
-        {NORMALIZE_CEL}
-        local spr = app.activeSprite
-        if not spr then error("no active project; call create_canvas (step 1) first") end
-        if spr.colorMode ~= ColorMode.RGB then
-            error("UI panel tools require RGB mode; call set_color_mode(mode='rgb') (step 2) first.")
-        end
-        local frame = require_frame(spr, {frame_index})
-        local target = require_layer(spr, {lua_layer_ref(layer_name)}, {create_flag})
-        local src = Image{{fromFile="{lua_escape(patch_path.as_posix())}"}}
-        if not src then error("Could not load generated UI patch image") end
-        app.transaction(function()
-            app.activeLayer = target
-            app.activeFrame = frame
-            require_cel(spr, target, {frame_index}, {create_flag})
-            local cel = normalize_cel(spr, target, frame, false)
-            cel.image:drawImage(src, Point({x}, {y}))
-        end)
-        save_project(spr)
-        print("OK")
-        """
-        return await execute_edit_script(script, filename)
+        return await execute_edit_operation(
+            "stamp_ui_patch",
+            {"layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
+             "image": str(patch_path), "x": x, "y": y},
+            filename,
+        )

@@ -1,14 +1,12 @@
 import colorsys
-import json
 from typing import List, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.colors import parse_hex_color
-from ..core.commands import AsepriteCommand, lua_escape
 from ..core.contracts import ColorMapping, FrameIndex, LayerRef, NonnegativeInt, ToolOutput
-from ..core.editing import edit_output, execute_edit_script, parse_palette_colors, set_palette_lua
-from ..core.lua import FIND_LAYER, LAYER_NAMES, lua_layer_ref
+from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data, parse_palette_colors
+from ..core.operations import run_operation
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 
@@ -64,31 +62,9 @@ async def get_palette(filename: str = "") -> ToolOutput[list[str]]:
     """
     filename = prepare_filename(filename)
 
-    script = """
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
+    colors = await run_operation("get_palette", {}, list[str], filename=filename)
+    return ToolOutput(summary="Stored sprite palette. Use get_color_stats for colors in the visible frame.", data=colors)
 
-    local ok, pal = pcall(function() return spr.palettes[1] end)
-    if not ok or not pal then print("ERROR:No palette") return end
-
-    local parts = {}
-    local size = #pal
-    table.insert(parts, "[")
-    for i = 0, size - 1 do
-        local c = pal:getColor(i)
-        local hex = string.format("#%02X%02X%02X", c.red, c.green, c.blue)
-        table.insert(parts, "\\"" .. hex .. "\\"")
-        if i < size - 1 then
-            table.insert(parts, ",")
-        end
-    end
-    table.insert(parts, "]")
-    print(table.concat(parts))
-    """
-
-    output = await AsepriteCommand.execute_lua_script_checked(script, filename)
-    return ToolOutput(summary="Stored sprite palette. Use get_color_stats for colors in the visible frame.",
-                      data=json.loads(output))
 
 async def set_palette(filename: str = "", *, colors: List[str]) -> ToolOutput[EditReceipt]:
     """[Step 2: Edit — requires Step 1 project] Set the active sprite palette using a list of hex colors.
@@ -107,15 +83,7 @@ async def set_palette(filename: str = "", *, colors: List[str]) -> ToolOutput[Ed
         raise ToolError("Colors list cannot be empty")
 
     rgba_list = parse_palette_colors(colors)
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-{set_palette_lua(rgba_list)}
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation("set_palette", {"colors": rgba_list}, filename)
     return edit_output(f"Palette set with {len(colors)} colors in {filename}", filename, execution, None)
 
 async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, mappings: list[ColorMapping], create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
@@ -145,81 +113,12 @@ async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef,
         dr, dg, db = dst
         parsed.append((sr, sg, sb, dr, dg, db))
 
-    mapping_lua = ", ".join(
-        [f"{{{sr},{sg},{sb},{dr},{dg},{db}}}" for sr, sg, sb, dr, dg, db in parsed]
+    execution = await execute_edit_operation(
+        "remap_colors_in_cel_range",
+        {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame,
+         "mappings": parsed, "create_missing_cels": create_missing_cels, "source_frame_index": source_frame_index},
+        filename,
     )
-    create_flag = "true" if create_missing_cels else "false"
-    source_idx = "nil" if source_frame_index is None else str(source_frame_index)
-    safe_layer_name = lua_escape(layer_name)
-
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local start_idx = {start_frame}
-    local end_idx = {end_frame}
-    if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return
-    end
-
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local target = find_layer(spr, {lua_layer_ref(layer_name)})
-    if not target then print("ERROR:Layer '{safe_layer_name}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-
-    local source_frame = {source_idx}
-    if source_frame == nil then
-        source_frame = start_idx
-    end
-    if source_frame < 1 or source_frame > #spr.frames then
-        print("ERROR:Source frame out of range") return
-    end
-
-    local map = {{ {mapping_lua} }}
-
-    app.transaction(function()
-        for fi = start_idx, end_idx do
-            local frame = spr.frames[fi]
-            local cel = target:cel(frame)
-            if not cel and {create_flag} then
-                local source_cel = target:cel(spr.frames[source_frame])
-                if source_cel then
-                    local img = source_cel.image:clone()
-                    cel = spr:newCel(target, frame, img, source_cel.position)
-                else
-                    local img = Image(spr.width, spr.height, spr.colorMode)
-                    cel = spr:newCel(target, frame, img, Point(0, 0))
-                end
-            end
-            if cel then
-                local img = cel.image
-                for y = 0, img.height - 1 do
-                    for x = 0, img.width - 1 do
-                        local c = img:getPixel(x, y)
-                        local r = app.pixelColor.rgbaR(c)
-                        local g = app.pixelColor.rgbaG(c)
-                        local b = app.pixelColor.rgbaB(c)
-                        local a = app.pixelColor.rgbaA(c)
-                        if a > 0 then
-                            for _, m in ipairs(map) do
-                                if r == m[1] and g == m[2] and b == m[3] then
-                                    local nc = app.pixelColor.rgba(m[4], m[5], m[6], a)
-                                    img:putPixel(x, y, nc)
-                                    break
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end)
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
     return (
         edit_output(f"Remapped colors on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
     )
@@ -406,94 +305,10 @@ async def quantize_to_palette(
     """
     filename = prepare_filename(filename)
 
-    safe_layer = lua_escape(layer_name)
-    script = f"""
-    {FIND_LAYER}
-    {LAYER_NAMES}
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    local ok, pal = pcall(function() return spr.palettes[1] end)
-    if not ok or not pal or #pal == 0 then print("ERROR:No palette") return end
-
-    local start_idx = {start_frame}
-    local end_idx = {end_frame}
-    if end_idx < 1 then end_idx = #spr.frames end
-    if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then
-        print("ERROR:Frame range out of bounds (sprite has " .. #spr.frames .. " frame(s), 1-based); call add_frame (step 2) first") return
-    end
-
-    local layers = {{}}
-    if "{safe_layer}" ~= "" then
-        local target = find_layer(spr, {lua_layer_ref(layer_name)})
-        if not target then print("ERROR:Layer '{safe_layer}' not found. Existing layers: [" .. layer_names(spr) .. "]; call add_layer (step 2) first or check get_sprite_info (step 3).") return end
-        table.insert(layers, target)
-    else
-        for _, layer in ipairs(spr.layers) do
-            if layer.isImage then table.insert(layers, layer) end
-        end
-    end
-
-    local colors = {{}}
-    for i = 0, #pal - 1 do
-        local c = pal:getColor(i)
-        table.insert(colors, {{c.red, c.green, c.blue}})
-    end
-
-    local cache = {{}}
-    local function nearest(r, g, b)
-        local key = r * 65536 + g * 256 + b
-        local hit = cache[key]
-        if hit then return hit end
-        local best, best_d = colors[1], math.huge
-        for _, c in ipairs(colors) do
-            local dr, dg, db = r - c[1], g - c[2], b - c[3]
-            local d = dr * dr + dg * dg + db * db
-            if d < best_d then best, best_d = c, d end
-        end
-        cache[key] = best
-        return best
-    end
-
-    local count = 0
-    app.transaction(function()
-        for _, layer in ipairs(layers) do
-            for fi = start_idx, end_idx do
-                local cel = layer:cel(spr.frames[fi])
-                if cel then
-                    local img = cel.image
-                    for py = 0, img.height - 1 do
-                        for px = 0, img.width - 1 do
-                            local v = img:getPixel(px, py)
-                            local a = app.pixelColor.rgbaA(v)
-                            if a > 0 then
-                                local r = app.pixelColor.rgbaR(v)
-                                local g = app.pixelColor.rgbaG(v)
-                                local b = app.pixelColor.rgbaB(v)
-                                local c = nearest(r, g, b)
-                                if c[1] ~= r or c[2] ~= g or c[3] ~= b then
-                                    img:putPixel(px, py, app.pixelColor.rgba(c[1], c[2], c[3], a))
-                                    count = count + 1
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end)
-
-    save_project(spr)
-    print("COUNT:" .. count)
-    """
-
-    execution = await execute_edit_script(script, filename)
-    output = execution.stdout
-
-    count = "?"
-    for line in output.splitlines():
-        if line.startswith("COUNT:"):
-            count = line[len("COUNT:"):]
+    execution, count = await execute_edit_with_data(
+        "quantize_to_palette", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame},
+        int, filename=filename,
+    )
     return edit_output(f"Quantized {count} pixels to the palette in {filename}", filename, execution, None)
 
 
@@ -509,15 +324,5 @@ async def set_color_mode(filename: str = "", *, mode: str) -> ToolOutput[EditRec
     if mode.lower() not in ("rgb", "grayscale", "indexed"):
         raise ToolError("mode must be 'rgb', 'grayscale', or 'indexed'")
 
-    script = f"""
-    local spr = app.activeSprite
-    if not spr then print("ERROR:No active sprite") return end
-
-    app.command.ChangePixelFormat {{ format = "{mode.lower()}" }}
-
-    save_project(spr)
-    print("OK")
-    """
-
-    execution = await execute_edit_script(script, filename)
+    execution = await execute_edit_operation("set_color_mode", {"mode": mode.lower()}, filename)
     return edit_output(f"Color mode set to {mode} in {filename}", filename, execution, None)

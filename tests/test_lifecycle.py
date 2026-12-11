@@ -1,5 +1,6 @@
 """Real sessions serialize edits, recover from cancellation and release processes."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import queue
@@ -17,22 +18,28 @@ from support import REPO_ROOT, call, connected_server, digest, paint, run
 
 
 SLOW_EXTENSION_SERVER = """
+import json
 import os
 from pathlib import Path
 from aseprite_mcp import create_server
-from aseprite_mcp.tools import text
-original = text.execute_edit_script
-async def delayed_edit(script, filename):
+from aseprite_mcp.core.commands import AsepriteCommand
+original = AsepriteCommand.run_command
+async def delayed_edit(args):
     marker = Path(os.environ['PROXY_TEST_MARKER'])
-    if not marker.exists():
+    requests = [arg.removeprefix('request=') for arg in args if arg.startswith('request=')]
+    request = Path(requests[0]) if requests else None
+    if request and not marker.exists() and json.loads(request.read_text(encoding='utf-8'))['operation'] == 'stamp_text':
         prefix = 'local f = io.open("' + marker.as_posix() + '", "w"); f:write("started"); f:close(); '
         if os.environ['PROXY_TEST_MODE'] == 'serial':
             prefix += 'local started = os.clock(); while os.clock() - started < 0.3 do end; '
         else:
             prefix += 'while true do end; '
-        script = prefix + script
-    return await original(script, filename)
-text.execute_edit_script = delayed_edit
+        index = args.index('--script') + 1
+        delayed = request.parent / 'delayed.lua'
+        delayed.write_text(prefix + Path(args[index]).read_text(encoding='utf-8'), encoding='utf-8')
+        args = [*args[:index], str(delayed), *args[index + 1:]]
+    return await original(args)
+AsepriteCommand.run_command = staticmethod(delayed_edit)
 create_server().run(transport='stdio')
 """
 
@@ -254,15 +261,17 @@ def test_cancel_before_commit_cleans_staging_and_script(new_sprite, tmp_path, mo
     execute = AsepriteCommand.run_command
 
     async def track_script(args):
-        script_paths.append(Path(args[args.index("--script") + 1]))
+        request_arg = next(arg for arg in args if arg.startswith("request="))
+        request = Path(request_arg.removeprefix("request="))
+        script_paths.extend([request, Path(json.loads(request.read_bytes())["arguments"]["script"])])
         return await execute(args)
     monkeypatch.setattr(AsepriteCommand, "run_command", track_script)
 
     async def scenario():
-        task = asyncio.create_task(editing.execute_edit_script(f'''
+        task = asyncio.create_task(editing.execute_managed_script(f'''
             local spr = app.activeSprite
             spr.layers[2]:cel(spr.frames[1]).image:clear()
-            save_project(spr)
+            spr:saveAs(spr.filename)
             local f = io.open("{marker.as_posix()}", "w"); f:write("saved"); f:close()
             while true do end
         ''', filename))

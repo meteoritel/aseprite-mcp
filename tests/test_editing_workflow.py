@@ -186,7 +186,7 @@ def test_grouped_copies_preserve_hidden_cel_metadata_and_timing(new_sprite):
     run(canvas.add_group(filename=filename, group_name="outer"))
     run(canvas.add_group(filename=filename, group_name="inner", parent_group="outer"))
     run(canvas.add_layer(filename=filename, layer_name="ink", group="outer/inner"))
-    run(AsepriteCommand.execute_lua_script_checked('''
+    run(AsepriteCommand.execute_user_script('''
         local spr = app.activeSprite
         local group = spr.layers[2]; group.isVisible = false
         local layer = group.layers[1].layers[1]
@@ -205,7 +205,7 @@ def test_grouped_copies_preserve_hidden_cel_metadata_and_timing(new_sprite):
     run(animation.propagate_frame_to_range(filename=filename, source_frame=2, start_frame=4, end_frame=5))
     run(animation.propagate_cels(filename=filename, layer_names=["outer/inner/ink"], source_frame=2, start_frame=6, end_frame=7))
     run(animation.duplicate_frame_range(filename=filename, start_frame=2, end_frame=2, times=2))
-    output = run(AsepriteCommand.execute_lua_script_checked('''
+    output = run(AsepriteCommand.execute_user_script('''
         local spr = app.activeSprite
         local group = spr.layers[2]; local layer = group.layers[1].layers[1]
         assert(not group.isVisible)
@@ -231,7 +231,7 @@ def test_layer_paths_resolve_ambiguous_names_and_preserve_hierarchy(new_sprite):
     run(canvas.add_group(filename=filename, group_name="abc"))
     run(canvas.add_group(filename=filename, group_name="x", parent_group="abc"))
     # Build the genuine hierarchy directly because the existing slash-named group takes precedence.
-    run(AsepriteCommand.execute_lua_script_checked('''
+    run(AsepriteCommand.execute_user_script('''
         local spr = app.activeSprite
         local group = spr.layers[3].layers[1]
         local z = spr:newLayer(); z.name = "z"; z.parent = group
@@ -244,7 +244,7 @@ def test_layer_paths_resolve_ambiguous_names_and_preserve_hierarchy(new_sprite):
                          ("dupe", "#0000ff"), ("abc/x/dupe", "#ffff00")]:
         run(drawing.draw_pixels_at(filename=filename, layer_name=name, frame_index=1,
                                    pixels=[{"x": 0, "y": 0, "color": colour}]))
-    run(AsepriteCommand.execute_lua_script_checked('''
+    run(AsepriteCommand.execute_user_script('''
         local spr = app.activeSprite
         local slash = spr.layers[2]
         local genuine = spr.layers[3].layers[1]
@@ -284,3 +284,36 @@ def test_failed_commit_preserves_source_and_allows_next_edit(new_sprite, tmp_pat
     run(drawing.draw_pixels_at(filename=filename, layer_name="ink", frame_index=1,
                                pixels=[{"x": 0, "y": 0, "color": "#ffffff"}]))
     assert frame_image(filename, 1, tmp_path).getpixel((0, 0)) == (255, 255, 255, 255)
+
+
+@pytest.mark.parametrize("fault", ["missing result", "invalid result", "missing project"])
+def test_edit_requires_valid_operation_result_and_project(new_sprite, monkeypatch, fault):
+    filename = new_sprite()
+    original = digest(filename)
+    run_command = AsepriteCommand.run_command
+    operation_paths = []
+
+    async def remove_output(args):
+        stdout = await run_command(args)
+        params = dict(args[index + 1].split("=", 1) for index, arg in enumerate(args) if arg == "--script-param")
+        request = Path(params["request"])
+        result = Path(params["result"])
+        operation_paths.append(request.parent)
+        if fault == "missing result":
+            result.unlink()
+        elif fault == "invalid result":
+            result.write_text('{"ok":true,"value":{"changed":true}}', encoding="utf-8")
+        else:
+            staged_project = next(Path(filename).parent.glob(".aseprite-edit-*/*.aseprite"))
+            staged_project.unlink()
+        return stdout + "\nERROR:script output is not a result"
+
+    monkeypatch.setattr(AsepriteCommand, "run_command", remove_output)
+    message = {"missing result": "readable result", "invalid result": "invalid result",
+               "missing project": "saved no project"}[fault]
+    with pytest.raises(ToolError, match=message):
+        run(drawing.draw_pixels_at(filename=filename, layer_name="ink", frame_index=1,
+                                   pixels=[{"x": 1, "y": 1, "color": "#fff"}]))
+    assert digest(filename) == original
+    assert operation_paths and all(not path.exists() for path in operation_paths)
+    assert not list(Path(filename).parent.glob(".aseprite-edit-*"))
