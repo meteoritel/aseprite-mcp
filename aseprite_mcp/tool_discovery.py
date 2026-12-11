@@ -6,7 +6,6 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.mcpserver.tools import Tool
 from pydantic import Field, JsonValue
 
 from .core.contracts import ContractModel, ContractTool, ToolOutput
@@ -69,7 +68,7 @@ def _cjk_bigrams(chunks: list[str]) -> set[str]:
     return bigrams
 
 
-def create_discovery_tools(tools: dict[str, Tool]) -> list[Tool]:
+def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]:
     catalog = {name: (TOOL_CATALOG[name].category, tool) for name, tool in tools.items()}
     categories = list(dict.fromkeys(category for category, _ in catalog.values()))
     tool_terms = {
@@ -189,7 +188,7 @@ def create_discovery_tools(tools: dict[str, Tool]) -> list[Tool]:
             )
         return ToolDefinition(
             name=name, category=category, invocation=invocation,
-            description=tool.description, inputSchema=tool.parameters, outputSchema=tool.output_schema,
+            description=tool.description, inputSchema=tool.parameters, outputSchema=tool.discovery_output_schema,
             examples=list(spec.examples),
         )
 

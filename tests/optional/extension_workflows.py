@@ -70,7 +70,7 @@ def test_native_colour_processing_and_palette_readback(new_sprite, tmp_path):
     assert extracted["transparent_index"] == 0
     assert extracted["palette_size"] == extracted["count"] + 1
     assert extracted["palette_size"] <= extracted["max_colors"]
-    run(native_fx.invert_colors(filename=filename, layer_name="ink", frame_index=1))
+    run(native_fx.invert_colors(filename=filename, layer_name="ink", frame_index=1, width=-1, height=1))
     run(fx.replace_color(filename=filename, layer_name="ink", frame_index=1,
                           from_color="#00ffff", to_color="#123456", tolerance=0))
     expected = Image.new("RGBA", (8, 8))

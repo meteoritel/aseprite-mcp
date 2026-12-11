@@ -47,6 +47,13 @@ def decode_grid(grid):
     return image
 
 
+def assert_inline_schema(schema):
+    Draft202012Validator.check_schema(schema)
+    serialized = json.dumps(schema)
+    assert '"$defs"' not in serialized
+    assert '"$ref"' not in serialized
+
+
 def test_packaged_runtime_uses_paths_and_ordered_rgba_from_stdio(tmp_path):
     project = tmp_path / "画 布=场景.aseprite"
     layer = '纹理"\\details'
@@ -77,11 +84,14 @@ def test_packaged_runtime_uses_paths_and_ordered_rgba_from_stdio(tmp_path):
 
 
 def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bitmap_font):
+    reference = tmp_path / "reference.png"
+    Image.new("RGBA", (1, 1)).save(reference)
     with connected_server(env={"ASEPRITE_PATH": "missing-aseprite-contract-check"}) as (send, receive):
         send("tools/list", {}, 20)
         initial = receive(20)
         schemas = {tool["name"]: tool for tool in initial["tools"]}
-        assert len(json.dumps(initial, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 123_888
+        listed_bytes = len(json.dumps(initial, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        assert listed_bytes <= 56_000
         assert schemas.keys() == {
             "create_canvas", "draw_sprite_maps", "draw_sprite_map", "add_layer", "add_group",
             "delete_layer", "rename_layer", "import_image_as_layer", "add_frames", "set_frame_duration_all",
@@ -90,6 +100,14 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             "export_frame", "export_sprite", "export_tag", "generate_color_ramp", "run_lua_script",
             "search_tools", "call_tool",
         }
+        for tool in schemas.values():
+            input_schema = tool["inputSchema"]
+            assert_inline_schema(input_schema)
+            assert not input_schema.keys() & {"oneOf", "allOf", "not"}
+            assert all(field.get("description", "").strip() for field in input_schema["properties"].values())
+            assert_inline_schema(tool["outputSchema"])
+            assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next"}
+
         definitions, offset = {}, 0
         while offset is not None:
             result = call(send, receive, "search_tools", {"limit": 20, "offset": offset, "detail": "full"})
@@ -118,17 +136,19 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
         assert definitions.keys() == core_names | extension_names
         for name, definition in definitions.items():
             input_schema = definition["inputSchema"]
-            Draft202012Validator.check_schema(input_schema)
-            Draft202012Validator.check_schema(definition["outputSchema"])
             assert definition["invocation"] == ("direct" if name in core_names else "call_tool")
             assert input_schema["additionalProperties"] is False
             assert "examples" not in input_schema
             assert definition["examples"] == list(TOOL_CATALOG[name].examples)
             if name in core_names:
                 assert schemas[name]["inputSchema"] == input_schema
+            else:
+                assert_inline_schema(input_schema)
+                for parameter, field in input_schema.get("properties", {}).items():
+                    assert field.get("description", "").strip(), (name, parameter)
+            assert_inline_schema(definition["outputSchema"])
             for example in definition["examples"]:
                 validate(example, input_schema)
-        assert definitions["set_slice_center"]["inputSchema"]["properties"]["x"]["description"]
         batch_schema = definitions["draw_sprite_maps"]["inputSchema"]
         batch_validator = Draft202012Validator(batch_schema)
         batch_map = {"layer_name": "ink", "frame_index": 1, "rows": ["A"]}
@@ -136,18 +156,18 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
         assert not batch_validator.is_valid({"maps": [batch_map | {"unknown": True}]})
         canvas_validator = Draft202012Validator(schemas["create_canvas"]["inputSchema"])
         group = {"name": "root", "groups": [{"name": "child", "groups": [{"name": "grandchild"}]}]}
-        canvas = {"filename": "nested.aseprite", "width": 8, "height": 8, "layer_groups": [group]}
-        assert canvas_validator.is_valid(canvas)
+        canvas_args = {"filename": str(tmp_path / "nested.aseprite"), "width": 8, "height": 8}
+        assert canvas_validator.is_valid(canvas_args | {"layer_groups": [group]})
+        bad_child = {"name": "root", "groups": [{"name": "child", "unknown": True}]}
+        assert not canvas_validator.is_valid(canvas_args | {"layer_groups": [bad_child]})
         group["groups"][0]["groups"][0]["unknown"] = True
-        assert not canvas_validator.is_valid(canvas)
-        sheet = Draft202012Validator(schemas["review_contact_sheet"]["inputSchema"])
-        assert sheet.is_valid({"filename": "", "filenames": ["sprite.png"], "frame_indices": None})
-        assert not sheet.is_valid({"filename": "sprite.png", "filenames": ["sprite.png"]})
-        assert not sheet.is_valid({"filenames": ["sprite.png"], "slice_names": ["panel"]})
-        assert not sheet.is_valid({})
-        frame = Draft202012Validator(schemas["review_frame"]["inputSchema"])
-        assert frame.is_valid({"frame_index": 1, "layer_name": None, "layer_names": ["ink"]})
-        assert not frame.is_valid({"frame_index": 1, "layer_name": "base", "layer_names": ["ink"]})
+        deep_group_args = canvas_args | {"layer_groups": [group]}
+        assert canvas_validator.is_valid(deep_group_args)
+        sheet_fields = schemas["review_contact_sheet"]["inputSchema"]["properties"]
+        assert "Specify exactly one of filenames, frame_indices, or slice_names" in sheet_fields["frame_indices"]["description"]
+        frame_fields = schemas["review_frame"]["inputSchema"]["properties"]
+        assert "Choose either before or before_id" in frame_fields["before"]["description"]
+        assert set(frame_fields["before"]["required"]) == {"filename", "frame", "region", "map"}
         export = Draft202012Validator(schemas["export_frame"]["inputSchema"])
         export_args = {"frame_index": 1, "output_filename": "sprite.png"}
         assert export.is_valid(export_args | {"scale": 64})
@@ -156,7 +176,14 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
         assert quantize.is_valid({"end_frame": 0})
         assert not quantize.is_valid({"end_frame": -1})
         assert "palette" in definitions["draw_sprite_map"]["inputSchema"]["required"]
-        assert "palette" in definitions["review_frame"]["outputSchema"]["$defs"]["SpriteMapEdit"]["required"]
+        frame_data = definitions["review_frame"]["outputSchema"]["properties"]["data"]
+        cel_edit = frame_data["properties"]["cels"]["items"]["properties"]["edit"]
+        assert cel_edit["type"] == ["object", "null"]
+        assert "palette" in cel_edit["required"]
+        invert = definitions["invert_colors"]
+        assert Draft202012Validator(invert["inputSchema"]).is_valid(
+            invert["examples"][0] | {"width": -1, "height": 0}
+        )
         assert all(definitions[name]["examples"] for name in extension_names)
         exact = call(send, receive, "search_tools", {"query": "draw_text", "detail": "full", "limit": 1})
         assert exact["structuredContent"]["data"]["tools"] == [definitions["draw_text"]]
@@ -178,7 +205,12 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             result = call(send, receive, "search_tools", {"query": query})["structuredContent"]["data"]
             assert expected in [tool["name"] for tool in result["tools"]], result
         bad = [
+            ("create_canvas", deep_group_args, "unknown"),
+            ("review_contact_sheet", {}, "Specify exactly one"),
             ("review_contact_sheet", {"filenames": ["sprite.png"], "slice_names": ["panel"]}, "Specify exactly one"),
+            ("review_contact_sheet", {"filename": "sprite.png", "filenames": ["sprite.png"]}, "Do not pass filename together with filenames"),
+            ("review_frame", {"filename": str(reference), "frame_index": 1, "layer_name": "base", "layer_names": ["ink"]},
+             "Choose either layer_name or layer_names"),
             ("export_frame", {"frame_index": 1, "output_filename": "sprite.png", "scale": 65}, "scale"),
             ("call_tool", {"name": "draw_line_at", "arguments": {
                 "layer_name": "ink", "frame_index": 1, "x1": 0, "y1": 0, "x2": 1, "y2": 1, "color": "red",

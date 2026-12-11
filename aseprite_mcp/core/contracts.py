@@ -1,9 +1,9 @@
 """Shared input contracts and the successful MCP result envelope."""
 
 from base64 import b64encode
-from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 import inspect
 import re
 from typing import Annotated, Any, Generic, Literal, TypedDict, TypeVar
@@ -118,7 +118,10 @@ class SpriteLayerRule(ContractModel):
 class LayerGroupSpec(ContractModel):
     name: Annotated[str, Field(min_length=1, description="Name of the layer group.")]
     layers: Annotated[list[Annotated[str, Field(min_length=1)]], Field(default_factory=list, description="Child image layer names inside this group, ordered bottom to top.")]
-    groups: Annotated[list["LayerGroupSpec"], Field(default_factory=list, description="Optional nested child layer groups, ordered bottom to top.")]
+    groups: Annotated[list["LayerGroupSpec"], Field(
+        default_factory=list,
+        description="Child groups ordered bottom to top. Deeper entries use the same name, layers and groups fields.",
+    )]
 
 
 LayerGroupSpec.model_rebuild()
@@ -146,17 +149,6 @@ class ExclusiveArguments:
             raise ToolError(self.error)
         return selected[0] if selected else None
 
-    def schema(self) -> dict:
-        present = []
-        for field in self.fields:
-            absent = {"type": "null"}
-            if field == self.empty_string_is_absent:
-                absent = {"enum": [None, ""]}
-            present.append({"required": [field], "properties": {field: {"not": absent}}})
-        if not self.required:
-            present.append({"not": {"anyOf": present.copy()}})
-        return {"oneOf": present}
-
 
 CONTACT_SHEET_SOURCE = ExclusiveArguments(
     ("filenames", "frame_indices", "slice_names"),
@@ -172,7 +164,7 @@ REVIEW_BASELINE = ExclusiveArguments(("before", "before_id"), "Choose either bef
 REVIEW_BATCH_BASELINE = ExclusiveArguments(("before", "layer_names"), "Use before_id with layer_names")
 
 
-_SCHEMA_MAPS = {"$defs", "properties", "patternProperties", "dependentSchemas"}
+_SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas"}
 _SCHEMA_LISTS = {"allOf", "anyOf", "oneOf", "prefixItems"}
 _SCHEMA_CHILDREN = {
     "additionalProperties", "contains", "else", "if", "items", "not", "propertyNames", "then",
@@ -182,85 +174,64 @@ _NULLABLE_CONSTRAINTS = {
     "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
     "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "description",
 }
+_RECURSIVE_REFERENCE_DEPTH = 2
 
 
-def _schema_nodes(schema: Any) -> Iterator[dict]:
-    if not isinstance(schema, dict):
-        return
-    yield schema
-    for keyword, children in schema.items():
-        if keyword in _SCHEMA_MAPS:
-            for child in children.values():
-                yield from _schema_nodes(child)
-        elif keyword in _SCHEMA_LISTS:
-            for child in children:
-                yield from _schema_nodes(child)
-        elif keyword in _SCHEMA_CHILDREN:
-            yield from _schema_nodes(children)
+def _compact_nullable(schema: dict) -> dict:
+    branches = schema.get("anyOf", [])
+    if len(branches) != 2 or {"type": "null"} not in branches:
+        return schema
+    typed = branches[0] if branches[1] == {"type": "null"} else branches[1]
+    if (
+        isinstance(typed, dict)
+        and isinstance(typed.get("type"), str)
+        and typed["type"] != "null"
+        and typed.keys() <= _NULLABLE_CONSTRAINTS
+        and (typed.keys() & schema.keys()) <= {"description"}
+    ):
+        siblings = schema.copy()
+        del siblings["anyOf"]
+        return typed | siblings | {"type": [typed["type"], "null"]}
+    return schema
 
 
-def _compact_schema(schema: dict) -> dict:
-    """Inline single-use leaf definitions and retain shared or recursive references."""
-    references = Counter(node["$ref"] for node in _schema_nodes(schema) if "$ref" in node)
-    definitions = schema.get("$defs", {})
-    inline = {}
-    for name, definition in definitions.items():
-        ref = f"#/$defs/{name}"
-        if references[ref] == 1 and all("$ref" not in node for node in _schema_nodes(definition)):
-            inline[ref] = definition
-    used_refs = set()
+def _publish_schema(schema: dict) -> dict:
+    """Inline Pydantic's local definitions for clients that cannot resolve references."""
+    definitions = {f"#/$defs/{name}": definition for name, definition in schema.get("$defs", {}).items()}
 
-    def compact(node):
-        if not isinstance(node, dict):
-            return node
-        if (ref := node.get("$ref")) in inline:
-            siblings = {key: value for key, value in node.items() if key not in {"$ref", "title"}}
-            definition = inline[ref]
-            if (siblings.keys() & definition.keys()) <= {"description"}:
-                used_refs.add(ref)
-                node = definition | siblings
-
-        output = {}
+    def publish(node: dict, active_refs: tuple[str, ...]) -> dict:
+        constraints = {}
         for keyword, value in node.items():
-            if keyword in {"title", "discriminator"}:
+            if keyword in {"$defs", "$ref", "title", "discriminator"}:
                 continue
             if keyword in _SCHEMA_MAPS:
-                value = {name: compact(child) for name, child in value.items()}
+                value = {name: publish(child, active_refs) for name, child in value.items()}
             elif keyword in _SCHEMA_LISTS:
-                value = [compact(child) for child in value]
-            elif keyword in _SCHEMA_CHILDREN:
-                value = compact(value)
-            output[keyword] = value
+                value = [publish(child, active_refs) for child in value]
+            elif keyword in _SCHEMA_CHILDREN and isinstance(value, dict):
+                value = publish(value, active_refs)
+            constraints[keyword] = value
 
-        branches = output.get("anyOf", [])
-        if len(branches) != 2 or {"type": "null"} not in branches:
-            return output
-        typed = branches[0] if branches[1] == {"type": "null"} else branches[1]
-        if (
-            isinstance(typed, dict)
-            and isinstance(typed.get("type"), str)
-            and typed["type"] != "null"
-            and typed.keys() <= _NULLABLE_CONSTRAINTS
-            and (typed.keys() & output.keys()) <= {"description"}
-        ):
-            del output["anyOf"]
-            output = typed | output | {"type": [typed["type"], "null"]}
-        return output
+        ref = node.get("$ref")
+        if ref is None:
+            return _compact_nullable(constraints)
 
-    compacted = compact(schema)
-    if definitions:
-        retained = {
-            name: definition for name, definition in compacted["$defs"].items()
-            if f"#/$defs/{name}" not in used_refs
-        }
-        if retained:
-            compacted["$defs"] = retained
+        definition = definitions[ref]
+        if active_refs.count(ref) < _RECURSIVE_REFERENCE_DEPTH:
+            expanded = publish(definition, (*active_refs, ref))
         else:
-            del compacted["$defs"]
-    return compacted
+            # The finite public tree describes the first two levels. Pydantic checks deeper objects.
+            expanded = {"type": definition["type"]}
+
+        overlapping = (expanded.keys() & constraints.keys()) - {"description", "default"}
+        if overlapping:
+            return {"allOf": [expanded, constraints]}
+        return _compact_nullable(expanded | constraints)
+
+    return publish(schema, ())
 
 
-LISTED_OUTPUT_SCHEMA = _compact_schema(ToolOutput[Any].model_json_schema())
+LISTED_OUTPUT_SCHEMA = _publish_schema(ToolOutput[Any].model_json_schema())
 
 
 def _documented_arguments(docstring: str) -> tuple[str, dict[str, str]]:
@@ -285,18 +256,26 @@ def _documented_arguments(docstring: str) -> tuple[str, dict[str, str]]:
 class ContractTool(Tool):
     """Keep SDK execution while rejecting fields the published schema does not accept."""
 
+    @cached_property
+    def discovery_output_schema(self) -> dict | None:
+        schema = self.output_schema
+        return _publish_schema(schema) if schema is not None else None
+
     @classmethod
     def from_function(cls, fn, *, exclusive_arguments: tuple[ExclusiveArguments, ...] = (), **kwargs):
         tool = super().from_function(fn, **kwargs)
-        tool.parameters = _compact_schema(tool.parameters)
+        tool.parameters = _publish_schema(tool.parameters)
         tool.parameters["additionalProperties"] = False
-        if exclusive_arguments:
-            tool.parameters.setdefault("allOf", []).extend(choice.schema() for choice in exclusive_arguments)
         docstring = inspect.cleandoc(tool.description)
         tool.description, descriptions = _documented_arguments(docstring)
-        for name, field in tool.parameters.get("properties", {}).items():
+        properties = tool.parameters.get("properties", {})
+        for name, field in properties.items():
             if description := descriptions.get(name):
                 field["description"] = description
+        for choice in exclusive_arguments:
+            for name in choice.fields:
+                field = properties[name]
+                field["description"] = f"{field['description']} {choice.error.rstrip('.')}."
         return tool
 
     def validate_example(self, arguments):

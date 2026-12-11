@@ -185,7 +185,13 @@ async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     return edit_output(f"Cel created on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def clear_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[EditReceipt]:
-    """Delete a cel on a layer/frame."""
+    """Delete a cel on a layer/frame.
+
+    Args:
+        filename: Project to edit. Defaults to the active project.
+        layer_name: Image layer containing the cel.
+        frame_index: Frame containing the cel, starting at 1.
+    """
     filename = prepare_filename(filename)
 
     execution = await execute_edit_operation(
@@ -216,7 +222,13 @@ async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_fra
     """Copy all grouped and hidden cels; append when target_frame is omitted.
 
     Existing target durations and tags are preserved. An appended frame uses
-    the source duration. overwrite=false fills only missing target cels.
+    the source duration.
+
+    Args:
+        filename: Project to edit. Defaults to the active project.
+        source_frame: Existing frame to copy.
+        target_frame: Existing destination frame. Omit to append a frame.
+        overwrite: Replace occupied target cels when true. False fills only missing cels in an existing frame.
     """
     filename = prepare_filename(filename)
     execution, destination_frame = await execute_edit_with_data(
@@ -225,7 +237,15 @@ async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_fra
     return edit_output(f"Frame {source_frame} copied to {destination_frame} in {filename}", filename, execution, destination_frame)
 
 async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, overwrite: bool = True) -> ToolOutput[EditReceipt]:
-    """Copy source cels throughout an inclusive frame range, preserving durations."""
+    """Copy source cels throughout an inclusive frame range, preserving durations.
+
+    Args:
+        filename: Project to edit. Defaults to the active project.
+        source_frame: Existing frame to copy. It is skipped if included in the range.
+        start_frame: First destination frame.
+        end_frame: Last destination frame, inclusive.
+        overwrite: Replace occupied destination cels when true. False fills only missing cels.
+    """
     filename = prepare_filename(filename)
     execution = await execute_edit_operation(
         "propagate_frame_to_range", {"source_frame": source_frame, "start_frame": start_frame, "end_frame": end_frame,
@@ -284,7 +304,21 @@ async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], sou
     )
 
 async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel positions with easing across a frame range."""
+    """Tween cel positions with easing across a frame range.
+
+    Args:
+        filename: Project to edit. Defaults to the active project.
+        layer_name: Image layer whose cels move.
+        start_frame: First frame of the tween.
+        end_frame: Last frame of the tween, inclusive.
+        start_x: Starting horizontal position in sprite pixels.
+        start_y: Starting vertical position in sprite pixels.
+        end_x: Ending horizontal position in sprite pixels.
+        end_y: Ending vertical position in sprite pixels.
+        easing: linear, ease_in, ease_out, ease_in_out or smoothstep.
+        create_missing_cels: Copy a source cel into missing frames when true.
+        source_frame_index: Frame to copy from when filling missing cels. Defaults to start_frame.
+    """
     filename = prepare_filename(filename)
 
     easing = (easing or "smoothstep").lower().strip()
@@ -303,7 +337,20 @@ async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef,
     )
 
 async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, amplitude_x: int = 0, amplitude_y: int = 0, cycles: float = 1.0, phase_deg: float = 0.0, create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Oscillate cel positions across a frame range using a sine wave."""
+    """Offset each cel from its current position using sine and cosine.
+
+    Args:
+        filename: Project to edit. Defaults to the active project.
+        layer_name: Image layer whose cels move.
+        start_frame: First frame of the oscillation.
+        end_frame: Last frame of the oscillation, inclusive.
+        amplitude_x: Horizontal sine amplitude in pixels.
+        amplitude_y: Vertical cosine amplitude in pixels.
+        cycles: Number of wave periods across the range. Fractions are allowed.
+        phase_deg: Initial wave phase in degrees.
+        create_missing_cels: Copy a source cel into missing frames when true.
+        source_frame_index: Frame to copy from when filling missing cels. Defaults to start_frame.
+    """
     filename = prepare_filename(filename)
 
 
@@ -319,7 +366,19 @@ async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, s
     )
 
 async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_opacity: Byte, end_opacity: Byte, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel opacity with easing across a frame range."""
+    """Tween cel opacity with easing across a frame range.
+
+    Args:
+        filename: Project to edit. Defaults to the active project.
+        layer_name: Image layer whose cel opacity changes.
+        start_frame: First frame of the tween.
+        end_frame: Last frame of the tween, inclusive.
+        start_opacity: Starting opacity, from 0 (transparent) to 255 (opaque).
+        end_opacity: Ending opacity, from 0 (transparent) to 255 (opaque).
+        easing: linear, ease_in, ease_out, ease_in_out or smoothstep.
+        create_missing_cels: Copy a source cel into missing frames when true.
+        source_frame_index: Frame to copy from when filling missing cels. Defaults to start_frame.
+    """
     filename = prepare_filename(filename)
     if start_opacity < 0 or start_opacity > 255 or end_opacity < 0 or end_opacity > 255:
         raise ToolError("Opacity must be between 0 and 255")
@@ -340,7 +399,21 @@ async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, s
     )
 
 async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_scale: float, end_scale: float, easing: str = "smoothstep", anchor: str = "center", replace: bool = True, create_missing_cels: bool = True, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel scale with easing across a frame range."""
+    """Build a cel scale tween from a single source image.
+
+    Args:
+        filename: Project to edit. Defaults to the active project.
+        layer_name: Image layer containing the source and destination cels.
+        start_frame: First frame of the tween.
+        end_frame: Last frame of the tween, inclusive.
+        start_scale: Positive starting multiplier of the source dimensions.
+        end_scale: Positive ending multiplier of the source dimensions.
+        easing: linear, ease_in, ease_out, ease_in_out or smoothstep.
+        anchor: Fixed point of the scaled image, center or topleft.
+        replace: Remove existing destination cels so scaled copies can take their place.
+        create_missing_cels: Create scaled cels in empty destinations, including slots cleared by replace.
+        source_frame_index: Frame containing the original cel to resize. Defaults to start_frame.
+    """
     filename = prepare_filename(filename)
     if start_scale <= 0 or end_scale <= 0:
         raise ToolError("Scale must be > 0")

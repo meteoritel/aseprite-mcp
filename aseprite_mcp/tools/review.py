@@ -81,7 +81,7 @@ async def review_frame(
         region: Sprite-global pixel rectangle; omitted reads the whole canvas.
         palette: Optional single-character colour mapping to keep characters stable. When omitted with before_id, existing colors keep their baseline characters.
         layer_name: Optional RGB image layer to read as an editable cel in the same region. Use an exact layer path when names are ambiguous.
-        layer_names: RGB image layers to read in request order as cels for draw_sprite_maps. Use either layer_name or layer_names.
+        layer_names: RGB image layers to read in request order as cels for draw_sprite_maps.
         preview_mode: Composite shows the visible frame. Layer shows the selected raw cels. Both starts with the composite followed by the selected cels. Layer previews require a layer selection.
         backgrounds: Optional list of 1-6 preview backgrounds ('transparent', 'checker', presets mc_hud/mc_slot/mc_dark/dark/light, or #RRGGBB). Multiple values render as one labeled horizontal strip.
         preview_scale: Integer scale 1-8 (default 8), or 'auto' to fit the preview image budget.
@@ -199,11 +199,11 @@ async def review_contact_sheet(
     in one Aseprite process and one inline image. Does not change the active file.
 
     Args:
-        filenames: Compare 1-12 files side-by-side (may mix .aseprite/.ase and external .png/.bmp/.webp reference images). Mutually exclusive with filename/frame_indices/slice_names.
+        filenames: Compare 1-12 files side-by-side (may mix .aseprite/.ase and external .png/.bmp/.webp reference images).
         filename: Single source project for frame_indices or slice_names mode (defaults to active file).
         frame_index: Frame number (1-based, default 1) used in filenames or slice_names mode.
-        frame_indices: Compare 1-16 frames of one project side-by-side. Mutually exclusive with filenames and slice_names.
-        slice_names: Compare 1-16 named slices of one project side-by-side. Mutually exclusive with filenames and frame_indices.
+        frame_indices: Compare 1-16 frames of one project side-by-side.
+        slice_names: Compare 1-16 named slices of one project side-by-side.
         labels: Optional custom labels matching the item count.
         scale: Nearest-neighbor integer scale factor, 1..16 (default 8).
         backgrounds: Optional 1-4 backgrounds ('transparent', 'checker', mc_hud/mc_slot/mc_dark/dark/light, or #RRGGBB). Multiple values stack one aligned row per background.

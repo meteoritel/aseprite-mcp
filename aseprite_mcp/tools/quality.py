@@ -111,6 +111,9 @@ async def audit_animation(filename: str = "", start_frame: FrameIndex = 1, end_f
     """Audit leaf-layer cel bounds and activity across an inclusive frame range.
 
     Args:
+        filename: Project to audit. Defaults to the active project.
+        start_frame: First frame to audit.
+        end_frame: Last frame to audit, inclusive. Defaults to the last project frame.
         layer_names: Exact targets; omitted selects all nested leaf layers.
         overlap_pairs: Objects with a/b layer references, or legacy layerA,layerB strings.
         layer_frame_ranges: Objects with layer/ranges, or legacy layer:1-8,17-24 strings.
@@ -139,13 +142,21 @@ async def animation_sanitize(filename: str = "", start_frame: FrameIndex = 1, en
     """Repair cel activity and optionally reorder sibling layers, or report proposed effects.
 
     Args:
+        filename: Project to inspect or edit. Defaults to the active project.
+        start_frame: First frame to inspect.
+        end_frame: Last frame to inspect, inclusive. Defaults to the last project frame.
         layer_names: Targets; omitted selects every nested leaf layer.
         layer_order: Existing sibling leaf layers in bottom-to-top order; mixed parents fail.
         layer_frame_ranges: Structured layer/ranges objects or legacy layer:1-8 strings.
         ensure_layers: Existing image layers whose missing cels should be created.
         overlap_pairs: Structured a/b references or legacy layerA,layerB strings.
-        report_only: Report effects without saving or changing the project.
+        report_bounds: Include both cel bounding rectangles in overlap samples.
+        max_overlaps: Maximum number of overlap samples in the report.
+        ignore_full_canvas_overlaps: Skip comparisons involving full-canvas cels.
         out_of_range_action: Action for cels outside their allowed activity ranges.
+        out_of_range_opacity: Replacement opacity (0-255) for the set_opacity_zero action.
+        report_only: Report effects without saving or changing the project.
+        include_stats: Include per-layer cel and frame counts in layer_stats.
     """
     filename = prepare_filename(filename)
     opts = dict(start_frame=start_frame, end_frame=end_frame, layer_names=layer_names,

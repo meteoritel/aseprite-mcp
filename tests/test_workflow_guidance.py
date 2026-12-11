@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from PIL import Image
-from jsonschema import Draft202012Validator, validate
+from jsonschema import validate
 
 from support import call, connected_server
 
@@ -35,13 +35,6 @@ def test_instructions_channel_schemas_and_no_project_errors(tmp_path, bitmap_fon
         assert "anyOf" not in json.dumps(create_schema)
         assert create_schema["properties"]["initial_layers"]["type"] == ["array", "null"]
         assert create_schema["properties"]["palette"]["type"] == ["array", "null"]
-
-        for tool in listed:
-            Draft202012Validator.check_schema(tool["inputSchema"])
-            Draft202012Validator.check_schema(tool["outputSchema"])
-            assert "next" in tool["outputSchema"]["properties"]
-            assert "$defs" not in tool["outputSchema"]
-            assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next"}
 
         # `instructions` channel is domain-neutral, imperative, and has explicit prohibition + cheat sheet.
         instructions_path = Path(__file__).resolve().parents[1] / "aseprite_mcp" / "instructions.md"

@@ -19,6 +19,8 @@ uv run --locked -m aseprite_mcp
 2. 在目录中登记通道、步骤、资源策略和检索词。为扩展工具提供输入示例。服务装配时校验示例，由 `search_tools(detail="full")` 返回。 [工具目录](../aseprite_mcp/tool_catalog.py)
 3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [协议测试](../tests/test_toolchain_workflow.py)
 
+发布的 Schema 会展开模型引用。图层组 Schema 展示两层的字段定义，运行时递归校验完整层级。审阅参数的互斥规则显示在字段说明中，由运行时工具校验。原生滤镜的 `width` 和 `height` 同时为正时选择矩形区域，任一尺寸非正时处理整个 cel。 [Schema 发布实现](../aseprite_mcp/core/contracts.py) · [原生滤镜](../aseprite_mcp/tools/native_fx.py)
+
 ## 添加内置 Lua 操作
 
 1. 按行为选择 `lua_runtime` 中的模块，在 `run.lua` 显式登记操作名。复用图层定位、帧与 cel 操作、可见合成以及暂存保存。 [运行时入口](../aseprite_mcp/lua_runtime/run.lua)
