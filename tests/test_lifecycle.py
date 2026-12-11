@@ -62,18 +62,17 @@ def test_proxy_edit_shares_serialization_cancellation_and_cleanup(tmp_path, bitm
         if mode == "disconnect":
             pass  # Closing the real transport must cancel the active proxy edit.
         else:
-            send("tools/call", {"name": "draw_pixels_at", "arguments": {
-                "layer_name": "ink", "frame_index": 1,
-                "pixels": [{"x": 0, "y": 0, "color": "#00ff00"}],
+            send("tools/call", {"name": "draw_sprite_map", "arguments": {
+                "layer_name": "ink", "frame_index": 1, "rows": ["G"], "palette": {"G": "#00ff00"},
             }}, 3)
             if mode == "cancel":
                 send("notifications/cancelled", {"requestId": 2, "reason": "cancel proxy"})
             else:
                 assert receive(2)["isError"] is False
             assert receive(3)["isError"] is False
-            pixels = call(send, receive, "get_pixels_rect", {
+            pixels = call(send, receive, "call_tool", {"name": "get_pixels_rect", "arguments": {
                 "layer_name": "ink", "frame_index": 1, "x": 0, "y": 0, "width": 2, "height": 1,
-            })["structuredContent"]["data"]
+            }})["structuredContent"]["data"]
             assert pixels[0] == {"x": 0, "y": 0, "r": 0, "g": 255, "b": 0, "a": 255, "hex": "#00ff00"}
             assert pixels[1]["a"] == (255 if mode == "serial" else 0)
             assert not call(send, receive, "call_tool", {"name": "draw_text", "arguments": arguments})["isError"]
@@ -127,15 +126,14 @@ def test_concurrent_calls_preserve_both_edits(tmp_path):
         while not marker.exists():
             assert time.monotonic() < deadline, "Lua did not open the project"
             time.sleep(0.01)
-        send("tools/call", {"name": "draw_pixels_at", "arguments": {
-            "layer_name": "Layer 1", "frame_index": 1,
-            "pixels": [{"x": 1, "y": 0, "color": "#00ff00"}],
+        send("tools/call", {"name": "draw_sprite_map", "arguments": {
+            "layer_name": "Layer 1", "frame_index": 1, "x": 1, "rows": ["G"], "palette": {"G": "#00ff00"},
         }}, 3)
         assert receive(3)["isError"] is False
         assert receive(2)["isError"] is False
-        send("tools/call", {"name": "get_pixels_rect", "arguments": {
+        send("tools/call", {"name": "call_tool", "arguments": {"name": "get_pixels_rect", "arguments": {
             "layer_name": "Layer 1", "frame_index": 1, "x": 0, "y": 0, "width": 2, "height": 1,
-        }}, 4)
+        }}}, 4)
         result = receive(4)
         assert result["isError"] is False
         pixels = result["structuredContent"]["data"]

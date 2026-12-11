@@ -33,7 +33,7 @@ end
 local function require_frame_range(sprite, first, last)
     if first < 1 or last > #sprite.frames or first > last then
         error("Frame range out of bounds (sprite has " .. #sprite.frames
-            .. " frame(s), 1-based); call add_frame (step 2) first")
+            .. " frame(s), 1-based); call add_frames (step 2) first")
     end
 end
 
@@ -104,7 +104,7 @@ function palette.quantize_to_palette(args, output)
     local sprite = assert(app.activeSprite, "No active sprite")
     local stored = assert(sprite.palettes[1], "No palette")
     if #stored == 0 then error("No palette") end
-    local last = args.end_frame > 0 and args.end_frame or #sprite.frames
+    local last = args.end_frame or #sprite.frames
     require_frame_range(sprite, args.start_frame, last)
 
     local targets, paths = {}, {}

@@ -49,7 +49,7 @@ async def _read_rectangle(
 
 
 async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[PixelColor]:
-    """[Step 3: Inspect — requires Step 1 project] Read the RGBA color of a single pixel from one layer's cel.
+    """Read the RGBA color of a single pixel from one layer's cel.
 
     This is a single-cel read: it ignores layer visibility and everything
     drawn above or below. For "what the player sees", use
@@ -74,7 +74,7 @@ async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: Layer
 
 
 async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveInt, height: PositiveInt, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[list[PixelColor]]:
-    """[Step 3: Inspect — requires Step 1 project] Read all pixel colors in a rectangular region from one layer's cel.
+    """Read all pixel colors in a rectangular region from one layer's cel.
 
     Single-cel read: layer visibility is ignored and nothing above or below
     is composited in. For "what the player sees", use get_composite_rect.
@@ -101,7 +101,7 @@ async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveIn
 
 
 async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index: FrameIndex = 1) -> ToolOutput[PixelColor]:
-    """[Step 3: Inspect — requires Step 1 project] Read the RGBA colour VISIBLE at a pixel (flattened composite of all layers).
+    """Read the RGBA colour VISIBLE at a pixel (flattened composite of all layers).
 
     Unlike get_pixel_color (which reads a single cel), this composites every
     visible layer — "what the player actually sees" — by flattening a throwaway
@@ -121,7 +121,7 @@ async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index
 
 
 async def get_composite_rect(filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt, frame_index: FrameIndex = 1) -> ToolOutput[list[PixelColor]]:
-    """[Step 3: Inspect — requires Step 1 project] Read VISIBLE RGBA over a rectangle (flattened composite of all layers).
+    """Read VISIBLE RGBA over a rectangle (flattened composite of all layers).
 
     The rectangular counterpart of get_composite_pixel — reads the composited
     pixels every visible layer produces, not a single cel.

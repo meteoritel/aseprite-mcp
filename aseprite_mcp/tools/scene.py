@@ -13,7 +13,7 @@ async def copy_layers_between_sprites(
     replace: bool = True,
     create_missing_frames: bool = True
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires existing Step 1 source and target projects] Copy layers by name from a source sprite to a target sprite.
+    """Copy layers by name from a source sprite to a target sprite.
 
     Args:
         source_filename: Source .aseprite file (optional; defaults to the session's active file)

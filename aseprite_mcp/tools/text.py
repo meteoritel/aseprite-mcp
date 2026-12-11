@@ -6,14 +6,14 @@ result is blitted into the sprite as an image.
 
 from pathlib import Path
 import tempfile
-from typing import Optional
+from typing import Literal
 
 from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core import fonts as fontlib
 from ..core.colors import parse_hex_color
-from ..core.contracts import FrameIndex, LayerRef, ToolOutput
+from ..core.contracts import FrameIndex, HexColor, LayerRef, ToolOutput
 from ..core.editing import execute_edit_operation
 from ..core.results import FontDescription, TextMetrics, TextReceipt
 from ..core.state import prepare_filename
@@ -51,7 +51,7 @@ def _text_origin(anchor: str, x: int, y: int, metrics: dict) -> tuple[int, int]:
 
 
 async def list_text_fonts() -> ToolOutput[list[FontDescription]]:
-    """[Utility] List fonts that draw_text can use.
+    """List fonts that draw_text can use.
 
     Covers bitmap sprite-sheet fonts and .ttf/.otf files installed under
     ~/.aseprite-mcp/fonts, plus TrueType fonts found in the system font
@@ -73,7 +73,7 @@ async def measure_text(
     bold: int = 0,
     antialias: bool = False,
 ) -> ToolOutput[TextMetrics]:
-    """[Utility] Measure text without drawing it.
+    """Measure text without drawing it.
 
     Use this to size a panel or centre a label in one shot instead of
     guessing and re-rendering.
@@ -102,8 +102,8 @@ async def measure_text(
     )
 
 
-async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, size: int=1, color: str='#FFFFFF', layer_name: LayerRef, frame_index: FrameIndex, anchor: str='topleft', letter_spacing: int=0, bold: int=0, outline_color: Optional[str]=None, outline_width: int=1, outline_diagonal: bool=True, shadow_color: Optional[str]=None, shadow_dx: int=1, shadow_dy: int=1, antialias: bool=False, create_if_missing: bool=True) -> ToolOutput[TextReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw text onto a sprite.
+async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, size: int=1, color: HexColor='#FFFFFF', layer_name: LayerRef, frame_index: FrameIndex, anchor: str='topleft', letter_spacing: int=0, bold: int=0, outline_color: HexColor | Literal[""] | None=None, outline_width: int=1, outline_diagonal: bool=True, shadow_color: HexColor | Literal[""] | None=None, shadow_dx: int=1, shadow_dy: int=1, antialias: bool=False, create_if_missing: bool=True) -> ToolOutput[TextReceipt]:
+    """Draw text onto a sprite.
 
     Glyphs are rasterised outside Aseprite and composited in, because the
     Lua API has no text drawing of its own. Normal alpha composition preserves

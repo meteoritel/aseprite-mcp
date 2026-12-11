@@ -20,15 +20,12 @@ def test_instructions_channel_schemas_and_no_project_errors(tmp_path, bitmap_fon
 
         # Step tags appear on line 1 (used by both tools/list and search_tools brief view).
         assert by_name["create_canvas"]["description"].splitlines()[0].startswith("[Step 1: Init]")
-        assert "Minimal call:" in by_name["create_canvas"]["description"]
         assert by_name["draw_sprite_maps"]["description"].splitlines()[0].startswith("[Step 2: Draw")
-        assert "Minimal call" in by_name["draw_sprite_maps"]["description"]
         assert by_name["draw_sprite_map"]["description"].splitlines()[0].startswith("[Step 2: Draw")
         assert by_name["review_frame"]["description"].splitlines()[0].startswith("[Step 3: Review")
-        assert "Minimal call" in by_name["review_frame"]["description"]
         assert by_name["export_sprite"]["description"].splitlines()[0].startswith("[Step 4: Export")
         assert by_name["export_frame"]["description"].splitlines()[0].startswith("[Step 4: Export")
-        assert by_name["export_minecraft_texture"]["description"].splitlines()[0].startswith("[Step 4: Export")
+        assert "export_minecraft_texture" not in by_name
         assert by_name["search_tools"]["description"].splitlines()[0].startswith("[Discovery]")
         assert by_name["call_tool"]["description"].splitlines()[0].startswith("[Discovery]")
         assert by_name["run_lua_script"]["description"].splitlines()[0].startswith("[Escape Hatch]")
@@ -43,13 +40,22 @@ def test_instructions_channel_schemas_and_no_project_errors(tmp_path, bitmap_fon
             Draft202012Validator.check_schema(tool["inputSchema"])
             Draft202012Validator.check_schema(tool["outputSchema"])
             assert "next" in tool["outputSchema"]["properties"]
-            assert "NextStep" in tool["outputSchema"]["$defs"]
+            assert "$defs" not in tool["outputSchema"]
+            assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next"}
 
         # `instructions` channel is domain-neutral, imperative, and has explicit prohibition + cheat sheet.
         instructions_path = Path(__file__).resolve().parents[1] / "aseprite_mcp" / "instructions.md"
         instructions = instructions_path.read_text(encoding="utf-8")
         assert "NEVER pre-compute" in instructions
-        assert "Minimal Cheat Sheet" in instructions
+        assert 'detail="full"' in instructions
+        found_line = call(send, receive, "search_tools", {"query": "draw_line_at", "detail": "full", "limit": 1})
+        line = found_line["structuredContent"]["data"]["tools"][0]
+        assert line["invocation"] == "call_tool"
+        fields = line["inputSchema"]["properties"]
+        assert "Args:" not in line["description"]
+        assert "layer_name" not in fields["filename"]["description"]
+        assert fields["x1"]["description"]
+        assert "examples" not in line["inputSchema"]
         for narrow_term in ("64×64 图标", "方块", "物品", "Java Edition", "Mod Icon"):
             assert narrow_term not in instructions
 
@@ -227,8 +233,10 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
             ("review_frame", {"frame_index": 2}, ("add_frame", "step 2")),
             ("draw_sprite_maps", {"palette": {"A": "#fff"}, "maps": [{"layer_name": "base", "frame_index": 2, "rows": ["A"]}]}, ("add_frame", "step 2")),
             ("draw_sprite_maps", {"palette": {"A": "#fff"}, "maps": [{"layer_name": "missing/child", "frame_index": 1, "rows": ["A"]}]}, ("add_group / add_layer (step 2)",)),
-            ("draw_dither_detail", {"layer_name": "empty", "frame_index": 1, "x": 0, "y": 0, "width": 2, "height": 2, "color": "#fff"}, ("step 2",)),
-            ("get_sprite_map", {"layer_name": "detail", "frame_index": 2, "x": 0, "y": 0, "width": 1, "height": 1}, ("add_frame (step 2)",)),
+            ("call_tool", {"name": "draw_dither_detail", "arguments": {
+                "layer_name": "empty", "frame_index": 1, "x": 0, "y": 0, "width": 2, "height": 2, "color": "#fff",
+            }}, ("step 2",)),
+            ("get_sprite_map", {"layer_name": "detail", "frame_index": 2, "x": 0, "y": 0, "width": 1, "height": 1}, ("add_frames (step 2)",)),
             ("review_frame", {"frame_index": 1, "before_id": "expired-id"}, ("review_frame (step 3)",)),
         ]:
             err = call(send, receive, tool_name, args)

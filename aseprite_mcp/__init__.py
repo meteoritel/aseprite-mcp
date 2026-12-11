@@ -1,16 +1,21 @@
 """Aseprite MCP - Model Context Protocol implementation for Aseprite."""
 
 from contextlib import asynccontextmanager
+from functools import wraps
 from importlib import import_module
 from pathlib import Path
 
 from mcp.server import MCPServer
-from .core.concurrency import ResourceLockManager, unwrap_tool_call
-from .core.contracts import ContractTool
+from mcp.types import Tool as MCPTool
+
+from .core.concurrency import ResourceLockManager
+from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ToolOutput
 from .core.state import bind_active_file
 
-from .tool_catalog import CORE_TOOLS, DISCOVERY_TOOLS, EXTENSION_TOOLS, TOOL_EXAMPLES
+from .core.workflow import build_next_steps
+from .tool_catalog import TOOL_CATALOG, ToolSpec
 from .tool_discovery import create_discovery_tools
+
 
 def _load_server_instructions() -> str:
     """Load the required checkout instructions for MCP initialization."""
@@ -35,41 +40,51 @@ async def _lifespan(server):
         cleanup_review_directory()
 
 
-def _load_tools(catalog):
-    for category, names in catalog.items():
-        module = import_module(f".tools.{category}", __name__)
-        for name in names:
-            tool = ContractTool.from_function(getattr(module, name))
-            if examples := TOOL_EXAMPLES.get(name):
-                for example in examples:
-                    tool.validate_example(example)
-                tool.parameters["examples"] = examples
-            yield category, tool
+def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractTool:
+    module = import_module(f".tools.{spec.category}", __name__)
+    fn = getattr(module, spec.name)
+    tool = ContractTool.from_function(
+        fn, description=f"[{spec.stage.label}] {fn.__doc__}",
+        exclusive_arguments=spec.exclusive_arguments,
+    )
+    if spec.tier == "extension" and (not spec.examples or not spec.terms):
+        raise ValueError(f"Extension {spec.name} requires examples and search terms")
+    for example in spec.examples:
+        tool.validate_example(example)
+        for choice in spec.exclusive_arguments:
+            choice.select(example)
+
+    @wraps(fn)
+    async def scheduled(**arguments):
+        with bind_active_file():
+            async with lock_manager.acquire(spec.resources(arguments)):
+                output = await fn(**arguments)
+                if isinstance(output, ToolOutput) and not output.next:
+                    output.next = build_next_steps(spec.name, arguments=arguments, data=output.data)
+                return output
+
+    tool.fn = scheduled
+    return tool
+
+
+class AsepriteServer(MCPServer):
+    async def list_tools(self) -> list[MCPTool]:
+        tools = await super().list_tools()
+        return [tool.model_copy(update={"output_schema": LISTED_OUTPUT_SCHEMA}) for tool in tools]
 
 
 def create_server() -> MCPServer:
-    """Assemble a stable core tool list and the extension discovery interface."""
+    """Assemble the public tools and the discovery interface."""
     instructions = _load_server_instructions()
-    core_entries = list(_load_tools(CORE_TOOLS))
-    core = [tool for _, tool in core_entries]
-    extensions = list(_load_tools(EXTENSION_TOOLS))
-    names = [tool.name for tool in core] + [tool.name for _, tool in extensions] + list(DISCOVERY_TOOLS)
-    if len(set(names)) != len(names):
-        raise ValueError("Duplicate names in the tool catalog")
-    discovery = create_discovery_tools({tool.name: (category, tool) for category, tool in extensions},
-                                       {tool.name: (category, tool) for category, tool in core_entries})
     lock_manager = ResourceLockManager()
+    catalog = {spec.name: _load_tool(spec, lock_manager) for spec in TOOL_CATALOG.values()}
+    discovery = create_discovery_tools(catalog)
+    if any(tool.name in catalog for tool in discovery):
+        raise ValueError("Discovery tool name already exists in the tool catalog")
 
-    async def schedule_tools(context, call_next):
-        if context.method == "tools/call":
-            tool_name, arguments = unwrap_tool_call(context)
-            with bind_active_file():
-                async with lock_manager.acquire(tool_name, arguments):
-                    return await call_next(context)
-        return await call_next(context)
+    core = [catalog[spec.name] for spec in TOOL_CATALOG.values() if spec.tier == "core"]
+    return AsepriteServer("aseprite", instructions=instructions, tools=core + discovery, lifespan=_lifespan)
 
-    return MCPServer("aseprite", instructions=instructions, tools=core + discovery,
-                     lifespan=_lifespan, middleware=[schedule_tools])
 
 __version__ = "0.1.0"
 __author__ = "Divyansh Singh"

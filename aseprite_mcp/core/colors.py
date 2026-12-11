@@ -24,3 +24,12 @@ def parse_hex_color(value: str) -> tuple[int, int, int, int] | None:
     except ValueError:
         return None
     return r, g, b, a
+
+
+
+def parse_hex_rgb(value: str) -> tuple[int, int, int] | None:
+    rgba = parse_hex_color(value)
+    if rgba is not None:
+        red, green, blue, _ = rgba
+        return red, green, blue
+    return None

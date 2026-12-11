@@ -16,7 +16,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..core.commands import AsepriteCommand
-from ..core.contracts import ContractModel, FrameIndex, LayerRef, ToolOutput
+from ..core.contracts import ContractModel, ExportScale, FrameIndex, LayerRef, ToolOutput, validate_export_scale
 from ..core.editing import edit_output, execute_edit_operation, native_project_path, validate_native_project
 from ..core.inspection import read_sprite_info
 from ..core.operations import run_operation
@@ -140,9 +140,7 @@ def _read_sheet_data(path: Path, expected_frames: int) -> dict:
 
 
 async def export_sprite(*, filename: str = "", output_filename: str, format: str = "png") -> ToolOutput[ExportReceipt]:
-    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export to an image or image sequence; report the exact published files.
-
-    Minimal call: {"output_filename": "D:/art/sprite.png", "format": "png"}.
+    """Export to an image or image sequence; report the exact published files.
 
     Args:
         filename: Native project (defaults to the active file)
@@ -161,7 +159,7 @@ async def export_sprite(*, filename: str = "", output_filename: str, format: str
 
 
 async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bool = False) -> ToolOutput[ExportReceipt]:
-    """[Step 4: Export — requires Step 1 project] Copy a native project, preserving layers, frames and tags.
+    """Copy a native project, preserving layers, frames and tags.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -179,10 +177,8 @@ async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bo
     return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
 
 
-async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: str, scale: int = 1) -> ToolOutput[ExportReceipt]:
-    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export one validated frame to an exact PNG path.
-
-    Minimal call: {"frame_index": 1, "output_filename": "D:/art/sprite.png", "scale": 1}.
+async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: str, scale: ExportScale = 1) -> ToolOutput[ExportReceipt]:
+    """Export one validated frame to an exact PNG path.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -191,8 +187,7 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
         scale: Nearest-neighbor scale factor, 1..64 (default 1)
     """
     filename = prepare_filename(filename)
-    if not 1 <= scale <= 64:
-        raise ToolError("scale must be between 1 and 64")
+    validate_export_scale(scale)
     info = await read_sprite_info(filename)
     frames, _ = _select_frames(info, frame_index)
     target = _output_path(output_filename, ".png")
@@ -209,9 +204,9 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
 
 async def export_spritesheet(*, filename: str = "", output_filename: str,
                             sheet_type: Literal["horizontal", "vertical", "rows", "columns", "packed"] = "horizontal", data_filename: str = "",
-                            scale: int = 1, padding: int = 0, tag_name: str = "",
+                            scale: ExportScale = 1, padding: int = 0, tag_name: str = "",
                             data_format: Literal["json-array", "json-hash"] = "json-array", list_tags: bool = False) -> ToolOutput[ExportReceipt]:
-    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export a spritesheet and optional Aseprite JSON from this invocation's artifacts.
+    """Export a spritesheet and optional Aseprite JSON from this invocation's artifacts.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -227,8 +222,9 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
     filename = prepare_filename(filename)
     if sheet_type not in ("horizontal", "vertical", "rows", "columns", "packed"):
         raise ToolError("Unsupported sheet_type")
-    if not 1 <= scale <= 64 or padding < 0:
-        raise ToolError("scale must be 1..64 and padding must be >= 0")
+    validate_export_scale(scale)
+    if padding < 0:
+        raise ToolError("padding must be >= 0")
     if data_format not in ("json-array", "json-hash"):
         raise ToolError("data_format must be json-array or json-hash")
     info = await read_sprite_info(filename)
@@ -255,7 +251,7 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
 
 
 async def export_layers(*, filename: str = "", output_directory: str, include_hidden: bool = False) -> ToolOutput[ExportReceipt]:
-    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export layers into an exact set of newly generated PNG files.
+    """Export layers into an exact set of newly generated PNG files.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -278,8 +274,8 @@ async def export_layers(*, filename: str = "", output_directory: str, include_hi
     return ToolOutput(summary="Layers exported to " + ", ".join(str(path) for _, path in files), data=ExportReceipt(files=[str(path) for _, path in files]))
 
 
-async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: int = 1) -> ToolOutput[ExportReceipt]:
-    """[Step 4: Export — requires Step 1 project; recommend Step 3 review_frame first] Export an existing tag as GIF or PNG sequence.
+async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: ExportScale = 1) -> ToolOutput[ExportReceipt]:
+    """Export an existing tag as GIF or PNG sequence.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -288,8 +284,7 @@ async def export_tag(*, filename: str = "", tag_name: str, output_filename: str,
         scale: Nearest-neighbor scale factor, 1..64
     """
     filename = prepare_filename(filename)
-    if not 1 <= scale <= 64:
-        raise ToolError("scale must be between 1 and 64")
+    validate_export_scale(scale)
     info = await read_sprite_info(filename)
     _select_frames(info, tag_name=tag_name)
     target = _output_path(output_filename)
@@ -335,7 +330,7 @@ def _check_static_sidecar(sidecar: Path) -> None:
 async def export_minecraft_texture(*, filename: str = "", output_filename: str,
                                    frame_index: FrameIndex | None = None, tag_name: str = "",
                                    emit_mcmeta: Literal["auto", "always"] = "auto") -> ToolOutput[TextureDelivery]:
-    """[Step 4: Export (Minecraft JE) — requires Step 1 project; recommend Step 3 review_frame first] Deliver a Java Edition texture and a temporary 8x review PNG.
+    """Deliver a Java Edition texture and a temporary 8x review PNG.
 
     A single frame yields a canvas-sized PNG. Animation uses
     an unpadded vertical strip at the original resolution, with each source
@@ -365,7 +360,7 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
     if len(frames) > 1:
         for source, duration in zip(frames, durations):
             if duration <= 0 or duration % MILLISECONDS_PER_TICK:
-                raise ToolError(f"Frame {source} duration {duration} ms is not an exact game tick; use set_frame_duration with a positive multiple of 50 ms")
+                raise ToolError(f"Frame {source} duration {duration} ms is not an exact game tick; use call_tool for set_frame_duration with a positive multiple of 50 ms")
         metadata = {"animation": {
             "width": info["width"], "height": info["height"], "interpolate": False,
             "frames": [{"index": index, "time": durations[index] // MILLISECONDS_PER_TICK}
@@ -433,7 +428,7 @@ async def export_slices_to_minecraft(
     output_directory: str,
     slice_names: Annotated[list[str], Field(min_length=1)],
 ) -> ToolOutput[list[SliceTextureDelivery]]:
-    """[Step 4: Export (Minecraft JE) — requires Step 1 project; recommend Step 3 review_frame first] Deliver static Minecraft Java Edition textures from named native slices.
+    """Deliver static Minecraft Java Edition textures from named native slices.
 
     Each slice yields an original-size PNG and an empty .png.mcmeta. The
     source must have one frame, and output records follow the requested order.
@@ -488,7 +483,7 @@ async def export_slices_to_minecraft(
 
 async def import_image_as_layer(*, filename: str = "", image_path: str, layer_name: LayerRef,
                                 frame_index: FrameIndex, x: int = 0, y: int = 0) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Import an image into an explicit layer/frame of a native project.
+    """Import an image into an explicit layer/frame of a native project.
 
     Args:
         filename: Target project (defaults to the active file)

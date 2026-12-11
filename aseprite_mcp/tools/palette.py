@@ -3,8 +3,8 @@ from typing import List, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.colors import parse_hex_color
-from ..core.contracts import ColorMapping, FrameIndex, LayerRef, NonnegativeInt, ToolOutput
+from ..core.colors import parse_hex_rgb
+from ..core.contracts import ColorMapping, FrameIndex, HexColor, LastFrame, LayerRef, StoredPaletteColors, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data, parse_palette_colors
 from ..core.operations import run_operation
 from ..core.results import EditReceipt
@@ -46,13 +46,8 @@ PALETTE_PRESETS = {
     ],
 }
 
-def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
-    """RGB-only parse (alpha dropped); unified via core.colors.parse_hex_color."""
-    rgba = parse_hex_color(value)
-    return rgba[:3] if rgba else None
-
 async def get_palette(filename: str = "") -> ToolOutput[list[str]]:
-    """[Step 3: Inspect — requires Step 1 project] Read the sprite's stored palette in slot order as hex colors.
+    """Read the sprite's stored palette in slot order as hex colors.
 
     For the colors actually used in a visible frame, call get_color_stats.
 
@@ -66,8 +61,8 @@ async def get_palette(filename: str = "") -> ToolOutput[list[str]]:
     return ToolOutput(summary="Stored sprite palette. Use get_color_stats for colors in the visible frame.", data=colors)
 
 
-async def set_palette(filename: str = "", *, colors: List[str]) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set the active sprite palette using a list of hex colors.
+async def set_palette(filename: str = "", *, colors: StoredPaletteColors) -> ToolOutput[EditReceipt]:
+    """Set the active sprite palette using a list of hex colors.
 
     Tip: when creating a new canvas or submitting sprite maps, pass
     `create_canvas(palette=[...])` or `draw_sprite_maps(..., sync_palette=True)`
@@ -87,7 +82,7 @@ async def set_palette(filename: str = "", *, colors: List[str]) -> ToolOutput[Ed
     return edit_output(f"Palette set with {len(colors)} colors in {filename}", filename, execution, None)
 
 async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, mappings: list[ColorMapping], create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Remap colors in a layer across a frame range using explicit mappings.
+    """Remap colors in a layer across a frame range using explicit mappings.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults
@@ -105,8 +100,8 @@ async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef,
 
     parsed = []
     for m in mappings:
-        src = _parse_hex_color(m.get("from") or "")
-        dst = _parse_hex_color(m.get("to") or "")
+        src = parse_hex_rgb(m["from"])
+        dst = parse_hex_rgb(m["to"])
         if src is None or dst is None:
             raise ToolError("Mappings must use #RRGGBB colors")
         sr, sg, sb = src
@@ -125,7 +120,7 @@ async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef,
 
 
 async def list_palette_presets() -> ToolOutput[dict[str, list[str]]]:
-    """[Utility] List the built-in retro palette presets with their colors.
+    """List the built-in retro palette presets with their colors.
 
     Returns:
         JSON object mapping preset name to its list of hex colors.
@@ -134,7 +129,7 @@ async def list_palette_presets() -> ToolOutput[dict[str, list[str]]]:
 
 
 async def apply_palette_preset(filename: str = "", *, preset: str) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set the sprite palette to a built-in retro preset.
+    """Set the sprite palette to a built-in retro preset.
 
     This only sets the palette; existing pixels keep their colors.
     Use quantize_to_palette afterwards to snap pixels to the new palette.
@@ -198,14 +193,14 @@ def _distribute_ramp_lightness(
 
 
 async def generate_color_ramp(
-    base_color: str,
+    base_color: HexColor,
     steps: int = 5,
     hue_shift_degrees: float = 20,
     lightness_range: float = 0.5,
     tone_mode: Literal["cool_shadow", "warm_shadow", "linear"] = "cool_shadow",
     preserve_endpoint_contrast: bool = True,
 ) -> ToolOutput[list[str]]:
-    """[Utility] Generate a shading ramp (dark to light) from a base color.
+    """Generate a shading ramp (dark to light) from a base color.
 
     In `cool_shadow` mode (default), shadows rotate along the shortest color-wheel
     arc toward cool blue/plum while highlights warm toward golden ivory, keeping
@@ -223,7 +218,7 @@ async def generate_color_ramp(
     Returns:
         JSON array of hex colors ordered darkest to lightest.
     """
-    rgb = _parse_hex_color(base_color)
+    rgb = parse_hex_rgb(base_color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {base_color}")
     if not (2 <= steps <= 16):
@@ -288,9 +283,9 @@ async def quantize_to_palette(
     filename: str = "",
     layer_name: LayerRef = "",
     start_frame: FrameIndex = 1,
-    end_frame: NonnegativeInt = 0,
+    end_frame: LastFrame = 0,
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Snap every pixel to the nearest color in the sprite's palette.
+    """Snap every pixel to the nearest color in the sprite's palette.
 
     Walks the chosen cels and replaces each opaque pixel with the
     closest palette color (RGB distance). Run after apply_palette_preset
@@ -305,15 +300,17 @@ async def quantize_to_palette(
     """
     filename = prepare_filename(filename)
 
+    frame_range = {"start_frame": start_frame}
+    if end_frame != 0:
+        frame_range["end_frame"] = end_frame
     execution, count = await execute_edit_with_data(
-        "quantize_to_palette", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame},
-        int, filename=filename,
+        "quantize_to_palette", {"layer_name": layer_name, **frame_range}, int, filename=filename,
     )
     return edit_output(f"Quantized {count} pixels to the palette in {filename}", filename, execution, None)
 
 
 async def set_color_mode(filename: str = "", *, mode: str) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Convert the sprite's color mode.
+    """Convert the sprite's color mode.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the

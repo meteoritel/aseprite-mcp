@@ -33,7 +33,7 @@ async def run_lua_script(
     review: EditReview | None = None,
     ctx: Context[ReviewSnapshots] | None = None,
 ) -> Annotated[CallToolResult, ToolOutput[ScriptOutput | ReviewedScriptOutput]]:
-    """[Escape Hatch] Execute arbitrary Aseprite Lua code in batch mode when no Step 1-4 MCP tool fits.
+    """Execute arbitrary Aseprite Lua code in batch mode when no Step 1-4 MCP tool fits.
 
     NEVER write custom Lua or local pixel scripts before checking dedicated tools first:
     call `search_tools` — dedicated tools already exist for 1px outlines, HSL/brightness/contrast,

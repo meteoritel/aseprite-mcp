@@ -11,7 +11,7 @@ from PIL import Image
 
 from aseprite_mcp.core import editing, state
 from aseprite_mcp.core.commands import AsepriteCommand
-from aseprite_mcp.tool_catalog import CORE_TOOLS, EXTENSION_TOOLS, TOOL_EXAMPLES
+from aseprite_mcp.tool_catalog import TOOL_CATALOG
 from aseprite_mcp.tools import animation, canvas, drawing, layers, quality, review, scene, sprite_map, text, tilemap
 from support import FIXTURE_GLYPHS, call, connected_server, digest, failure, frame_image, payload, run
 
@@ -51,24 +51,24 @@ def test_packaged_runtime_uses_paths_and_ordered_rgba_from_stdio(tmp_path):
     project = tmp_path / "画 布=场景.aseprite"
     layer = '纹理"\\details'
     with connected_server(cwd=tmp_path) as (send, receive):
-        def invoke(name, **arguments):
-            reply = call(send, receive, name, arguments)
+        def invoke(tool_name, **arguments):
+            reply = call(send, receive, tool_name, arguments)
             assert not reply["isError"], reply
             return reply["structuredContent"]["data"]
 
         invoke("create_canvas", filename=str(project), width=8, height=8)
-        edited = invoke("draw_pixels_at", filename=str(project), layer_name=[layer], frame_index=1, pixels=[
+        edited = invoke("call_tool", name="draw_pixels_at", arguments=dict(filename=str(project), layer_name=[layer], frame_index=1, pixels=[
             {"x": 2, "y": 3, "color": "#ff0000"},
             {"x": 2, "y": 3, "color": "#12345680"},
             {"x": 8, "y": 7, "color": "#ffffff"},
-        ])
+        ]))
         assert edited["layer_paths"] == [[layer]]
         info = invoke("get_sprite_info", filename=str(project))
         assert info["layers"][-1]["path"] == [layer]
         assert info["layers"][-1]["parent"] is None
-        failure = call(send, receive, "draw_pixels_at", {
+        failure = call(send, receive, "call_tool", {"name": "draw_pixels_at", "arguments": {
             "filename": str(project), "layer_name": [layer], "frame_index": 2, "pixels": [],
-        })
+        }})
         assert failure["isError"]
         assert "cels.lua:" in failure["content"][0]["text"]
         assert "Frame index 2 out of range" in failure["content"][0]["text"]
@@ -81,6 +81,15 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
         send("tools/list", {}, 20)
         initial = receive(20)
         schemas = {tool["name"]: tool for tool in initial["tools"]}
+        assert len(json.dumps(initial, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 123_888
+        assert schemas.keys() == {
+            "create_canvas", "draw_sprite_maps", "draw_sprite_map", "add_layer", "add_group",
+            "delete_layer", "rename_layer", "import_image_as_layer", "add_frames", "set_frame_duration_all",
+            "set_tag", "set_layer_visibility", "set_palette", "review_frame", "review_contact_sheet",
+            "get_sprite_info", "get_sprite_map", "get_palette", "get_color_stats", "extract_palette",
+            "export_frame", "export_sprite", "export_tag", "generate_color_ramp", "run_lua_script",
+            "search_tools", "call_tool",
+        }
         definitions, offset = {}, 0
         while offset is not None:
             result = call(send, receive, "search_tools", {"limit": 20, "offset": offset, "detail": "full"})
@@ -100,10 +109,12 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
                 full_bytes = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
                 brief_bytes = len(json.dumps(brief_result, ensure_ascii=False).encode("utf-8"))
                 assert brief_bytes * 4 <= full_bytes
-            definitions.update((tool["name"], tool) for tool in page["tools"])
+            for tool in page["tools"]:
+                assert tool["name"] not in definitions
+                definitions[tool["name"]] = tool
             offset = page["next_offset"]
-        core_names = {name for names in CORE_TOOLS.values() for name in names}
-        extension_names = {name for names in EXTENSION_TOOLS.values() for name in names}
+        core_names = {name for name, spec in TOOL_CATALOG.items() if spec.tier == "core"}
+        extension_names = {name for name, spec in TOOL_CATALOG.items() if spec.tier == "extension"}
         assert definitions.keys() == core_names | extension_names
         for name, definition in definitions.items():
             input_schema = definition["inputSchema"]
@@ -111,18 +122,42 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             Draft202012Validator.check_schema(definition["outputSchema"])
             assert definition["invocation"] == ("direct" if name in core_names else "call_tool")
             assert input_schema["additionalProperties"] is False
-            assert input_schema.get("examples", []) == definition["examples"] == TOOL_EXAMPLES.get(name, [])
+            assert "examples" not in input_schema
+            assert definition["examples"] == list(TOOL_CATALOG[name].examples)
             if name in core_names:
                 assert schemas[name]["inputSchema"] == input_schema
             for example in definition["examples"]:
                 validate(example, input_schema)
         assert definitions["set_slice_center"]["inputSchema"]["properties"]["x"]["description"]
-        batch_map = definitions["draw_sprite_maps"]["inputSchema"]["$defs"]["BatchSpriteMapEdit"]
-        assert batch_map["additionalProperties"] is False
-        assert "palette" not in batch_map["required"]
+        batch_schema = definitions["draw_sprite_maps"]["inputSchema"]
+        batch_validator = Draft202012Validator(batch_schema)
+        batch_map = {"layer_name": "ink", "frame_index": 1, "rows": ["A"]}
+        assert batch_validator.is_valid({"maps": [batch_map]})
+        assert not batch_validator.is_valid({"maps": [batch_map | {"unknown": True}]})
+        canvas_validator = Draft202012Validator(schemas["create_canvas"]["inputSchema"])
+        group = {"name": "root", "groups": [{"name": "child", "groups": [{"name": "grandchild"}]}]}
+        canvas = {"filename": "nested.aseprite", "width": 8, "height": 8, "layer_groups": [group]}
+        assert canvas_validator.is_valid(canvas)
+        group["groups"][0]["groups"][0]["unknown"] = True
+        assert not canvas_validator.is_valid(canvas)
+        sheet = Draft202012Validator(schemas["review_contact_sheet"]["inputSchema"])
+        assert sheet.is_valid({"filename": "", "filenames": ["sprite.png"], "frame_indices": None})
+        assert not sheet.is_valid({"filename": "sprite.png", "filenames": ["sprite.png"]})
+        assert not sheet.is_valid({"filenames": ["sprite.png"], "slice_names": ["panel"]})
+        assert not sheet.is_valid({})
+        frame = Draft202012Validator(schemas["review_frame"]["inputSchema"])
+        assert frame.is_valid({"frame_index": 1, "layer_name": None, "layer_names": ["ink"]})
+        assert not frame.is_valid({"frame_index": 1, "layer_name": "base", "layer_names": ["ink"]})
+        export = Draft202012Validator(schemas["export_frame"]["inputSchema"])
+        export_args = {"frame_index": 1, "output_filename": "sprite.png"}
+        assert export.is_valid(export_args | {"scale": 64})
+        assert not export.is_valid(export_args | {"scale": 65})
+        quantize = Draft202012Validator(definitions["quantize_to_palette"]["inputSchema"])
+        assert quantize.is_valid({"end_frame": 0})
+        assert not quantize.is_valid({"end_frame": -1})
         assert "palette" in definitions["draw_sprite_map"]["inputSchema"]["required"]
         assert "palette" in definitions["review_frame"]["outputSchema"]["$defs"]["SpriteMapEdit"]["required"]
-        assert all(definitions[name]["examples"] for name in TOOL_EXAMPLES)
+        assert all(definitions[name]["examples"] for name in extension_names)
         exact = call(send, receive, "search_tools", {"query": "draw_text", "detail": "full", "limit": 1})
         assert exact["structuredContent"]["data"]["tools"] == [definitions["draw_text"]]
         for detail in ("brief", "full"):
@@ -138,13 +173,19 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             ("抖动", "draw_dither_detail"),
             ("质感", "draw_dither_detail"),
             ("色相", "adjust_hsl"),
+            ("瓦片图信息", "get_tilemap_info"),
         ]:
             result = call(send, receive, "search_tools", {"query": query})["structuredContent"]["data"]
             assert expected in [tool["name"] for tool in result["tools"]], result
         bad = [
+            ("review_contact_sheet", {"filenames": ["sprite.png"], "slice_names": ["panel"]}, "Specify exactly one"),
+            ("export_frame", {"frame_index": 1, "output_filename": "sprite.png", "scale": 65}, "scale"),
+            ("call_tool", {"name": "draw_line_at", "arguments": {
+                "layer_name": "ink", "frame_index": 1, "x1": 0, "y1": 0, "x2": 1, "y2": 1, "color": "red",
+            }}, "color"),
             ("draw_sprite_map", {"layer_name": "ink", "frame_index": 1, "rows": ["AA", "A"], "palette": {"AA": "#fff"}}, "palette"),
-            ("draw_pixels_at", {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "color": "#fff"}]}, "y"),
-            ("draw_pixels_at", {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "y": 1, "color": "#fff", "oops": 2}]}, "oops"),
+            ("call_tool", {"name": "draw_pixels_at", "arguments": {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "color": "#fff"}]}}, "y"),
+            ("call_tool", {"name": "draw_pixels_at", "arguments": {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "y": 1, "color": "#fff", "oops": 2}]}}, "oops"),
             ("get_sprite_info", {"oops": 1}, "Unknown argument"),
             ("call_tool", {"name": "measure_text", "arguments": {"text": "A", "font": bitmap_font, "oops": 1}}, "Unknown argument"),
             ("call_tool", {"name": "get_scene_info", "arguments": {}}, "get_sprite_info"),
@@ -173,8 +214,8 @@ def test_initialized_canvas_and_request_palette_over_stdio(tmp_path):
         {"layer_name": ["base"], "frame_index": 1, "rows": [".."], "palette": {}},
     ]
     with connected_server() as (send, receive):
-        def invoke(tool, **arguments):
-            result = call(send, receive, tool, arguments)
+        def invoke(tool_name, **arguments):
+            result = call(send, receive, tool_name, arguments)
             assert result["isError"] is False, result
             return result["structuredContent"]["data"]
 
@@ -226,7 +267,7 @@ def test_initialized_canvas_and_request_palette_over_stdio(tmp_path):
     assert tuple(original.getpixel((x, 0)) for x in range(2)) == ((255, 0, 0, 255), (0, 0, 255, 255))
 
 
-def test_dither_detail_is_directly_callable_over_stdio(new_sprite):
+def test_dither_detail_is_callable_as_an_extension_over_stdio(new_sprite):
     filename = new_sprite(4, 4)
     run(drawing.draw_rectangle_at(
         filename=filename, layer_name="ink", frame_index=1,
@@ -239,20 +280,23 @@ def test_dither_detail_is_directly_callable_over_stdio(new_sprite):
             tool["name"]: tool["outputSchema"]
             for tool in receive(30)["tools"]
         }
-        assert "draw_dither_detail" in schemas
+        assert "draw_dither_detail" not in schemas
+        search = call(send, receive, "search_tools", {"query": "draw_dither_detail", "detail": "full", "limit": 1})
+        definition = search["structuredContent"]["data"]["tools"][0]
+        assert definition["invocation"] == "call_tool"
 
-        result = call(send, receive, "draw_dither_detail", {
+        result = call(send, receive, "call_tool", {"name": "draw_dither_detail", "arguments": {
             "filename": filename, "layer_name": "ink", "frame_index": 1,
             "x": 0, "y": 0, "width": 4, "height": 4,
             "color": "#00ff00", "density": 1,
-        }, request_id=31)
+        }}, request_id=31)
         assert result["isError"] is False, result
-        validate(result["structuredContent"], schemas["draw_dither_detail"])
+        validate(result["structuredContent"], definition["outputSchema"])
 
-        pixel = call(send, receive, "get_pixel_color", {
+        pixel = call(send, receive, "call_tool", {"name": "get_pixel_color", "arguments": {
             "filename": filename, "layer_name": "ink", "frame_index": 1,
             "x": 2, "y": 2,
-        }, request_id=32)
+        }}, request_id=32)
         assert pixel["structuredContent"]["data"]["hex"] == "#00ff00"
 
 
@@ -268,8 +312,8 @@ def test_create_layered_sprite_keeps_editable_underpaint_over_stdio(tmp_path):
     ]
     arguments = {"filename": str(target.with_suffix("")), "rows": ["AB.", ".O."], "palette": palette, "layers": rules}
     with connected_server() as (send, receive):
-        def invoke(tool, **values):
-            result = call(send, receive, tool, values)
+        def invoke(tool_name, **values):
+            result = call(send, receive, tool_name, values)
             assert result["isError"] is False, result
             return result["structuredContent"]["data"]
 
@@ -621,8 +665,8 @@ def test_review_compares_hidden_cel_by_rgba_in_one_batch(new_sprite, monkeypatch
 def test_snapshot_id_matches_inline_grid_and_compares_over_capacity(new_sprite):
     filename = new_sprite(8, 8)
     with connected_server() as (send, receive):
-        def invoke(tool, **arguments):
-            response = call(send, receive, tool, {"filename": filename, **arguments})
+        def invoke(tool_name, **arguments):
+            response = call(send, receive, tool_name, {"filename": filename, **arguments})
             assert not response["isError"], response
             return response["structuredContent"]["data"]
 
@@ -640,8 +684,11 @@ def test_snapshot_id_matches_inline_grid_and_compares_over_capacity(new_sprite):
         })
         assert incompatible["isError"] and "either before or before_id" in incompatible["content"][0]["text"]
 
-        invoke("draw_pixels_at", **target,
-               pixels=[{"x": i % 8, "y": i // 8, "color": f"#{i:02x}1234"} for i in range(64)])
+        filled = call(send, receive, "call_tool", {"name": "draw_pixels_at", "arguments": {
+            "filename": filename, **target,
+            "pixels": [{"x": i % 8, "y": i // 8, "color": f"#{i:02x}1234"} for i in range(64)],
+        }})
+        assert not filled["isError"], filled
         over_capacity = invoke("review_frame", **target)
         assert over_capacity["map"] is None and over_capacity["cel"]["status"] == "palette_capacity"
         invoke("draw_sprite_map", **target, rows=["A"], palette={"A": "#fff"})

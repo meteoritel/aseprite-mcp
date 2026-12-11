@@ -86,13 +86,16 @@ def test_selected_static_delivery_and_sidecar_policy_over_stdio(new_sprite, tmp_
     run(animation.set_tag(filename=filename, name="still", from_frame=2, to_frame=2))
     target, sidecar = tmp_path / "selected.png", tmp_path / "selected.png.mcmeta"
     with connected_server() as (send, receive):
-        send("tools/list", {}, 20)
-        schema = next(tool for tool in receive(20)["tools"] if tool["name"] == "export_minecraft_texture")
+        found = call(send, receive, "search_tools", {
+            "query": "export_minecraft_texture", "detail": "full", "limit": 1,
+        })
+        schema = found["structuredContent"]["data"]["tools"][0]
+        assert schema["invocation"] == "call_tool"
 
         def deliver(**arguments):
-            result = call(send, receive, "export_minecraft_texture", {
+            result = call(send, receive, "call_tool", {"name": "export_minecraft_texture", "arguments": {
                 "filename": filename, "output_filename": str(target), **arguments,
-            })
+            }})
             assert not result["isError"], result
             validate(result["structuredContent"], schema["outputSchema"])
             data = result["structuredContent"]["data"]
@@ -110,9 +113,9 @@ def test_selected_static_delivery_and_sidecar_policy_over_stdio(new_sprite, tmp_
         target_image = target.read_bytes()
         for existing in (b'{"animation": {}}', b"{bad", b"[]", b"\xff"):
             sidecar.write_bytes(existing)
-            bad = call(send, receive, "export_minecraft_texture", {
+            bad = call(send, receive, "call_tool", {"name": "export_minecraft_texture", "arguments": {
                 "filename": filename, "output_filename": str(target), "frame_index": 2,
-            })
+            }})
             assert bad["isError"], bad
             assert sidecar.name in bad["content"][0]["text"] and "emit_mcmeta='always'" in bad["content"][0]["text"]
             assert target.read_bytes() == target_image and sidecar.read_bytes() == existing
@@ -244,7 +247,7 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
             assert not (tmp_path / "rejected").exists()
         assert digest(source) == original
 
-        assert call(send, receive, "add_frame", {"filename": source.name})["isError"] is False
+        assert call(send, receive, "call_tool", {"name": "add_frame", "arguments": {"filename": source.name}})["isError"] is False
         failed = export_slices(["left"], "animated")
         assert failed["isError"] is True, failed
         assert "single-frame" in failed["content"][0]["text"], failed

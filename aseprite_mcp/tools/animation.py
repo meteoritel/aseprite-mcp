@@ -8,7 +8,7 @@ from ..core.state import prepare_filename
 from ..core.workflow import build_next_steps
 
 async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: PositiveInt | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Add multiple frames to a sprite and optionally set their duration.
+    """Add multiple frames to a sprite and optionally set their duration.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -26,7 +26,7 @@ async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: Pos
     return edit_output(f"Added {count} frames to {filename}", filename, execution, None, tool_name="add_frames")
 
 async def set_frame_duration_all(filename: str = "", *, duration_ms: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set the duration of all frames in milliseconds.
+    """Set the duration of all frames in milliseconds.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -42,7 +42,7 @@ async def set_frame_duration_all(filename: str = "", *, duration_ms: PositiveInt
     return edit_output(f"Set duration of all frames to {duration_ms}ms in {filename}", filename, execution, None)
 
 async def set_layer_visibility(filename: str = "", *, layer_name: LayerRef, visible: bool = True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set layer visibility by name.
+    """Set layer visibility by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -57,7 +57,7 @@ async def set_layer_visibility(filename: str = "", *, layer_name: LayerRef, visi
     return edit_output(f"Layer '{layer_name}' visibility set to {visible} in {filename}", filename, execution, None)
 
 async def set_layer_opacity(filename: str = "", *, layer_name: LayerRef, opacity: Byte) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set layer opacity by name (0-255).
+    """Set layer opacity by name (0-255).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -74,14 +74,18 @@ async def set_layer_opacity(filename: str = "", *, layer_name: LayerRef, opacity
     return edit_output(f"Layer '{layer_name}' opacity set to {opacity} in {filename}", filename, execution, None)
 
 async def get_sprite_info(filename: str = "") -> ToolOutput[SpriteInfo]:
-    """[Step 3: Inspect — requires Step 1 project] Read canvas, layer tree, frame durations and tag metadata as JSON."""
+    """Read canvas, layer tree, frame durations and tag metadata.
+
+    Args:
+        filename: Native project to inspect. Defaults to the active project.
+    """
     filename = prepare_filename(filename)
     info = await read_sprite_info(filename)
     return ToolOutput(summary='Get sprite info completed', data=info, next=build_next_steps("get_sprite_info", arguments={"filename": filename}, data=info))
 
 
 async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, end_frame: FrameIndex, times: PositiveInt = 1) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Duplicate a frame range and append copies to the end.
+    """Duplicate a frame range and append copies to the end.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -99,7 +103,7 @@ async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, 
     return edit_output(f"Duplicated frames {start_frame}-{end_frame} (x{times}) in {filename}", filename, execution, None)
 
 async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, create_if_missing: bool=False, source_frame_index: FrameIndex | None=None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set a cel's position in a specific layer and frame.
+    """Set a cel's position in a specific layer and frame.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -120,7 +124,7 @@ async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_inde
     return edit_output(f"Cel position set to ({x}, {y}) on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Tween cel positions linearly across a frame range.
+    """Tween cel positions linearly across a frame range.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -145,7 +149,7 @@ async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start
     return edit_output(f"Tweened cel positions on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
 
 async def offset_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, dx: int, dy: int) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Offset cel positions by a delta across a frame range.
+    """Offset cel positions by a delta across a frame range.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -164,7 +168,7 @@ async def offset_cel_positions(filename: str = "", *, layer_name: LayerRef, star
     return edit_output(f"Offset cel positions by ({dx}, {dy}) on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
 
 async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int=0, y: int=0) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Create an empty cel on a layer/frame.
+    """Create an empty cel on a layer/frame.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -181,7 +185,7 @@ async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     return edit_output(f"Cel created on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def clear_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Delete a cel on a layer/frame."""
+    """Delete a cel on a layer/frame."""
     filename = prepare_filename(filename)
 
     execution = await execute_edit_operation(
@@ -190,7 +194,7 @@ async def clear_cel(filename: str='', *, layer_name: LayerRef, frame_index: Fram
     return edit_output(f"Cel cleared on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 async def copy_cel(filename: str = "", *, layer_name: LayerRef, source_frame: FrameIndex, target_frame: FrameIndex, replace: bool = True, create_target_frame: bool = True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Copy a cel snapshot, optionally extending the timeline for its target.
+    """Copy a cel snapshot, optionally extending the timeline for its target.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -209,7 +213,7 @@ async def copy_cel(filename: str = "", *, layer_name: LayerRef, source_frame: Fr
     return edit_output(f"Cel copied on '{layer_name}' from frame {source_frame} to frame {target_frame}{note} in {filename}", filename, execution, target_frame)
 
 async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_frame: FrameIndex | None = None, overwrite: bool = True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Copy all grouped and hidden cels; append when target_frame is omitted.
+    """Copy all grouped and hidden cels; append when target_frame is omitted.
 
     Existing target durations and tags are preserved. An appended frame uses
     the source duration. overwrite=false fills only missing target cels.
@@ -221,7 +225,7 @@ async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_fra
     return edit_output(f"Frame {source_frame} copied to {destination_frame} in {filename}", filename, execution, destination_frame)
 
 async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, overwrite: bool = True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Copy source cels throughout an inclusive frame range, preserving durations."""
+    """Copy source cels throughout an inclusive frame range, preserving durations."""
     filename = prepare_filename(filename)
     execution = await execute_edit_operation(
         "propagate_frame_to_range", {"source_frame": source_frame, "start_frame": start_frame, "end_frame": end_frame,
@@ -230,9 +234,14 @@ async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameInd
     return edit_output(f"Propagated frame {source_frame} to frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
 
 async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_frame: FrameIndex, direction: str = "forward") -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Create or update an animation tag on the sprite.
+    """Create or update an animation tag on the sprite.
 
-    direction: forward | reverse | pingpong | pingpong_reverse
+    Args:
+        filename: Native project to edit. Defaults to the active project.
+        name: Tag name. A matching tag is updated.
+        from_frame: First frame of the tag.
+        to_frame: Last frame of the tag, inclusive.
+        direction: forward, reverse, pingpong or pingpong_reverse.
     """
     filename = prepare_filename(filename)
 
@@ -251,7 +260,7 @@ async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_f
     return edit_output(f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}", filename, execution, None)
 
 async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, replace: bool = True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Copy cels from a source frame to a range of frames for specific layers.
+    """Copy cels from a source frame to a range of frames for specific layers.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -275,7 +284,7 @@ async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], sou
     )
 
 async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Tween cel positions with easing across a frame range."""
+    """Tween cel positions with easing across a frame range."""
     filename = prepare_filename(filename)
 
     easing = (easing or "smoothstep").lower().strip()
@@ -294,7 +303,7 @@ async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef,
     )
 
 async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, amplitude_x: int = 0, amplitude_y: int = 0, cycles: float = 1.0, phase_deg: float = 0.0, create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Oscillate cel positions across a frame range using a sine wave."""
+    """Oscillate cel positions across a frame range using a sine wave."""
     filename = prepare_filename(filename)
 
 
@@ -310,7 +319,7 @@ async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, s
     )
 
 async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_opacity: Byte, end_opacity: Byte, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Tween cel opacity with easing across a frame range."""
+    """Tween cel opacity with easing across a frame range."""
     filename = prepare_filename(filename)
     if start_opacity < 0 or start_opacity > 255 or end_opacity < 0 or end_opacity > 255:
         raise ToolError("Opacity must be between 0 and 255")
@@ -331,7 +340,7 @@ async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, s
     )
 
 async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_scale: float, end_scale: float, easing: str = "smoothstep", anchor: str = "center", replace: bool = True, create_missing_cels: bool = True, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Tween cel scale with easing across a frame range."""
+    """Tween cel scale with easing across a frame range."""
     filename = prepare_filename(filename)
     if start_scale <= 0 or end_scale <= 0:
         raise ToolError("Scale must be > 0")
@@ -358,7 +367,7 @@ async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, sta
 
 
 async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Delete a frame by index.
+    """Delete a frame by index.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -373,7 +382,7 @@ async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOu
 
 
 async def delete_tag(filename: str = "", *, name: str) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Delete an animation tag by name.
+    """Delete an animation tag by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -388,7 +397,7 @@ async def delete_tag(filename: str = "", *, name: str) -> ToolOutput[EditReceipt
 
 
 async def set_cel_opacity(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, opacity: Byte) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set the opacity of a single cel (0-255).
+    """Set the opacity of a single cel (0-255).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)

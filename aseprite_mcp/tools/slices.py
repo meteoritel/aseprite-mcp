@@ -7,7 +7,7 @@ from ..core.results import EditReceipt, SliceInfo
 from ..core.state import prepare_filename
 
 async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Create a named slice (a rectangular region usable by game engines).
+    """Create a named slice (a rectangular region usable by game engines).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -31,7 +31,7 @@ async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: 
 
 
 async def set_slice_center(filename: str = "", *, name: str, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set a slice's 9-patch center rectangle (relative to the slice origin).
+    """Set a slice's 9-patch center rectangle (relative to the slice origin).
 
     The center defines the stretchable region for 9-patch scaling in
     game engines.
@@ -56,7 +56,7 @@ async def set_slice_center(filename: str = "", *, name: str, x: int, y: int, wid
 
 
 async def set_slice_pivot(filename: str = "", *, name: str, x: int, y: int) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set a slice's pivot point (relative to the slice origin).
+    """Set a slice's pivot point (relative to the slice origin).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -74,7 +74,7 @@ async def set_slice_pivot(filename: str = "", *, name: str, x: int, y: int) -> T
 
 
 async def list_slices(filename: str = "") -> ToolOutput[list[SliceInfo]]:
-    """[Step 3: Inspect — requires Step 1 project] List all slices with their bounds, 9-patch centers, and pivots.
+    """List all slices with their bounds, 9-patch centers, and pivots.
 
     Args:
         filename: Aseprite file to read (optional; defaults to the
@@ -90,7 +90,7 @@ async def list_slices(filename: str = "") -> ToolOutput[list[SliceInfo]]:
 
 
 async def delete_slice(filename: str = "", *, name: str) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Delete a slice by name.
+    """Delete a slice by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the

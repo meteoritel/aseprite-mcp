@@ -9,7 +9,7 @@ from ..core.state import prepare_filename
 
 
 async def flip_layer(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, direction: Literal['horizontal', 'vertical']='horizontal') -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Flip a layer's image horizontally or vertically.
+    """Flip a layer's image horizontally or vertically.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -30,7 +30,7 @@ async def flip_layer(filename: str='', *, layer_name: LayerRef, frame_index: Fra
 
 
 async def rotate_layer(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, angle: Literal[90, 180, 270]=90) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Rotate a layer's image 90, 180, or 270 degrees clockwise.
+    """Rotate a layer's image 90, 180, or 270 degrees clockwise.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -51,7 +51,7 @@ async def rotate_layer(filename: str='', *, layer_name: LayerRef, frame_index: F
 , filename, execution, frame_index)
 
 async def resize_canvas(filename: str = "", *, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Scale the canvas and all its content to new dimensions.
+    """Scale the canvas and all its content to new dimensions.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -71,7 +71,7 @@ async def resize_canvas(filename: str = "", *, width: PositiveInt, height: Posit
 
 
 async def crop_canvas(filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Crop the canvas to the given rectangle, discarding content outside it.
+    """Crop the canvas to the given rectangle, discarding content outside it.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)

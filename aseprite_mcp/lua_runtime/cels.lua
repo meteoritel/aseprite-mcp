@@ -3,7 +3,7 @@ local cels = {}
 function cels.require_frame(sprite, index)
     if index < 1 or index > #sprite.frames then
         error("Frame index " .. index .. " out of range (sprite has " .. #sprite.frames
-            .. " frame(s), 1-based); call add_frame (step 2), add_frames or copy_frame first")
+            .. " frame(s), 1-based); call add_frames (step 2) or use call_tool for copy_frame first")
     end
     return sprite.frames[index]
 end

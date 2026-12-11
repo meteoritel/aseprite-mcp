@@ -6,7 +6,7 @@ local animation = {}
 local function require_frame_range(sprite, first, last)
     if first < 1 or last > #sprite.frames or first > last then
         error("Frame range out of bounds (sprite has " .. #sprite.frames
-            .. " frame(s), 1-based); call add_frame / add_frames (step 2) first")
+            .. " frame(s), 1-based); call add_frames (step 2) first")
     end
 end
 

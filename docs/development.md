@@ -15,8 +15,8 @@ uv run --locked -m aseprite_mcp
 
 ## 维护工具契约
 
-1. 在工具层定义函数。用类型注解描述输入与输出，用 docstring 描述用途。docstring 的 `Args` 和 Pydantic 字段描述进入输入 schema。 [契约实现](../aseprite_mcp/core/contracts.py)
-2. 在目录中登记核心或扩展归属。需要示范多字段搭配时，在目录登记输入示例。装配时校验并发布到 `inputSchema.examples`。 [工具目录](../aseprite_mcp/tool_catalog.py)
+1. 在工具层定义函数。用类型注解描述输入与输出，用 docstring 描述用途。工具目录为描述和建议提供工作流步骤。docstring 的 `Args` 和 Pydantic 字段描述进入输入 schema。 [契约实现](../aseprite_mcp/core/contracts.py)
+2. 在目录中登记通道、步骤、资源策略和检索词。为扩展工具提供输入示例。服务装配时校验示例，由 `search_tools(detail="full")` 返回。 [工具目录](../aseprite_mcp/tool_catalog.py)
 3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [协议测试](../tests/test_toolchain_workflow.py)
 
 ## 添加内置 Lua 操作

@@ -16,7 +16,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from .colors import parse_hex_color
-from .contracts import ContractModel, FrameIndex, LayerPath, LayerRef, Palette, Region, SpriteMapEdit
+from .contracts import (
+    REVIEW_BASELINE, REVIEW_BATCH_BASELINE, REVIEW_LAYER_SELECTION,
+    ContractModel, FrameIndex, LayerPath, LayerRef, Palette, Region, SpriteMapEdit,
+)
 from .image_read import is_raster_image, read_raster_rgba
 from .editing import EditExecution
 from .operations import read_operation_result, run_operation
@@ -200,12 +203,9 @@ def prepare_frame_review(
 ) -> PreparedFrameReview:
     """Validate what can be known before sampling or editing the resolved project."""
     layer_names, layer_name = options.layer_names, options.layer_name
-    if layer_names is not None and layer_name is not None:
-        raise ToolError("Choose either layer_name or layer_names")
-    if options.before is not None and options.before_id is not None:
-        raise ToolError("Choose either before or before_id")
-    if options.before is not None and layer_names is not None:
-        raise ToolError("Use before_id with layer_names")
+    REVIEW_LAYER_SELECTION.select({"layer_name": layer_name, "layer_names": layer_names})
+    REVIEW_BASELINE.select({"before": options.before, "before_id": options.before_id})
+    REVIEW_BATCH_BASELINE.select({"before": options.before, "layer_names": layer_names})
     refs = layer_names if layer_names is not None else [layer_name] if layer_name is not None else []
     if options.preview_mode != "composite" and not refs:
         raise ToolError("Layer previews require layer_name or layer_names")

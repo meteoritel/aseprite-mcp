@@ -1,22 +1,17 @@
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.colors import parse_hex_color
+from ..core.colors import parse_hex_color, parse_hex_rgb
 from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 
-def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
-    """RGB-only parse (alpha dropped); unified via core.colors.parse_hex_color."""
-    rgba = parse_hex_color(value)
-    return rgba[:3] if rgba else None
-
 
 async def outline_cel(
     filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
-    color: str = "#000000", include_diagonals: bool = False, inner_notch_color: HexColor | None = None,
+    color: HexColor = "#000000", include_diagonals: bool = False, inner_notch_color: HexColor | None = None,
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Add a 1px outline around all opaque pixels of a cel.
+    """Draw a one-pixel outline around a cel with optional diagonal and notch handling.
 
     Transparent pixels adjacent to opaque pixels are filled with the
     outline color. Great for making sprites read clearly against any
@@ -34,7 +29,7 @@ async def outline_cel(
     """
     filename = prepare_filename(filename)
 
-    rgb = _parse_hex_color(color)
+    rgb = parse_hex_rgb(color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {color}")
     notch = None
@@ -56,7 +51,7 @@ async def drop_shadow(
     *, filename: str = "", layer_name: LayerRef, frame_index: FrameIndex, shadow_layer: LayerRef,
     dx: int, dy: int, color: HexColor = "#00000080", clip_to_layer: LayerRef | None = None,
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Generate an offset RGBA shadow on a separate image layer.
+    """Generate an offset RGBA shadow on a separate image layer.
 
     Args:
         filename: RGB native project (defaults to the active file).
@@ -81,8 +76,8 @@ async def drop_shadow(
     return edit_output("Drop shadow generated", filename, execution, frame_index)
 
 
-async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, from_color: str, to_color: str, tolerance: Byte=0) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Replace one color with another in a cel, preserving alpha.
+async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, from_color: HexColor, to_color: HexColor, tolerance: Byte=0) -> ToolOutput[EditReceipt]:
+    """Replace one color with another in a cel, preserving alpha.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -95,8 +90,8 @@ async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: 
     """
     filename = prepare_filename(filename)
 
-    src = _parse_hex_color(from_color)
-    dst = _parse_hex_color(to_color)
+    src = parse_hex_rgb(from_color)
+    dst = parse_hex_rgb(to_color)
     if src is None or dst is None:
         raise ToolError("Colors must use #RRGGBB values")
     if tolerance < 0 or tolerance > 255:
@@ -114,7 +109,7 @@ async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: 
 
 
 async def adjust_hsl(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, hue_shift: float=0, saturation_shift: float=0, lightness_shift: float=0) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Shift hue, saturation, and lightness of all opaque pixels in a cel.
+    """Shift the cel pixels directly: shift hue, saturation, and lightness of all opaque pixels in a cel.
 
     Useful for creating palette-swapped variants and shading: e.g. darken
     a duplicated layer for shadows or hue-shift toward blue for night
@@ -149,8 +144,8 @@ async def adjust_hsl(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     )
 
 
-async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: str, color_end: str, horizontal: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Fill a rectangle with a two-color gradient using Bayer 4x4 ordered dithering.
+async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: HexColor, color_end: HexColor, horizontal: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Fill a rectangle with a two-color gradient using Bayer 4x4 ordered dithering.
 
     This is the classic pixel-art way to blend two colors without
     introducing new intermediate colors. The gradient runs from
@@ -175,8 +170,8 @@ async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame
     if width <= 0 or height <= 0:
         raise ToolError("Width and height must be > 0")
 
-    start = _parse_hex_color(color_start)
-    end = _parse_hex_color(color_end)
+    start = parse_hex_rgb(color_start)
+    end = parse_hex_rgb(color_end)
     if start is None or end is None:
         raise ToolError("Colors must use #RRGGBB values")
     execution = await execute_edit_operation(
@@ -193,8 +188,8 @@ async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame
     )
 
 
-async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_a: str, color_b: str, density: float=0.5, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Fill a rectangle with a uniform Bayer-dithered mix of two colors.
+async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_a: HexColor, color_b: HexColor, density: float=0.5, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Fill a rectangle with a uniform Bayer-dithered mix of two colors.
 
     density controls the ratio: 0.0 = all color_a, 0.5 = checkerboard,
     1.0 = all color_b. Useful for textures (stone, grass) and flat
@@ -221,8 +216,8 @@ async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_
     if not (0 <= density <= 1):
         raise ToolError("density must be between 0.0 and 1.0")
 
-    a = _parse_hex_color(color_a)
-    b = _parse_hex_color(color_b)
+    a = parse_hex_rgb(color_a)
+    b = parse_hex_rgb(color_b)
     if a is None or b is None:
         raise ToolError("Colors must use #RRGGBB values")
     execution = await execute_edit_operation(
@@ -247,10 +242,10 @@ async def draw_dither_detail(
     y: int,
     width: PositiveInt,
     height: PositiveInt,
-    color: str,
+    color: HexColor,
     density: float=0.5,
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Overlay a Bayer-dithered accent on opaque pixels in an existing cel.
+    """Overlay a Bayer-dithered accent on opaque pixels in an existing cel.
 
     The pattern follows sprite coordinates. Unselected pixels and
     transparency stay unchanged, and selected pixels keep their alpha.
@@ -276,7 +271,7 @@ async def draw_dither_detail(
     if len(color_digits) not in (3, 6):
         raise ToolError("Color must contain 3 or 6 RGB hex digits")
 
-    rgb = _parse_hex_color(color)
+    rgb = parse_hex_rgb(color)
     if rgb is None:
         raise ToolError("Color must be a valid RGB hex value")
     execution = await execute_edit_operation(

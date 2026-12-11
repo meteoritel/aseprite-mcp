@@ -11,7 +11,7 @@ from pydantic import Field, JsonValue
 
 from .core.contracts import ContractModel, ContractTool, ToolOutput
 from .core.workflow import build_next_steps
-from .tool_catalog import TOOL_SEARCH_TERMS
+from .tool_catalog import TOOL_CATALOG
 
 _STOP_WORDS = frozenset({
     "a", "an", "and", "at", "by", "for", "from", "in", "into", "is", "of",
@@ -69,11 +69,11 @@ def _cjk_bigrams(chunks: list[str]) -> set[str]:
     return bigrams
 
 
-def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[str, tuple[str, Tool]] | None = None) -> list[Tool]:
-    catalog = {**(core or {}), **extensions}
+def create_discovery_tools(tools: dict[str, Tool]) -> list[Tool]:
+    catalog = {name: (TOOL_CATALOG[name].category, tool) for name, tool in tools.items()}
     categories = list(dict.fromkeys(category for category, _ in catalog.values()))
     tool_terms = {
-        name: tuple(term.casefold() for term in TOOL_SEARCH_TERMS.get(name, ()))
+        name: tuple(term.casefold() for term in TOOL_CATALOG[name].terms)
         for name in catalog
     }
     cjk_terms = {term for terms in tool_terms.values() for term in terms if not term.isascii()}
@@ -180,7 +180,8 @@ def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[s
         return sorted(scored)[:3]
 
     def definition(name, category, tool, detail):
-        invocation = "call_tool" if name in extensions else "direct"
+        spec = TOOL_CATALOG[name]
+        invocation = spec.invocation
         if detail == "brief":
             return BriefToolDefinition(
                 name=name, category=category, invocation=invocation,
@@ -189,7 +190,7 @@ def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[s
         return ToolDefinition(
             name=name, category=category, invocation=invocation,
             description=tool.description, inputSchema=tool.parameters, outputSchema=tool.output_schema,
-            examples=tool.parameters.get("examples", []),
+            examples=list(spec.examples),
         )
 
     async def search_tools(
@@ -200,12 +201,6 @@ def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[s
         detail: Literal["brief", "full"] = "brief",
     ) -> ToolOutput[SearchResults]:
         """[Discovery] Discover all core and extension tools (including tools hidden behind call_tool).
-
-        Extension capabilities discovered here and invoked via `call_tool`:
-        - fx/native_fx: 1px outlines (outline_native, outline_cel), HSL & brightness/contrast, Bayer dither fills/gradients, blur/sharpen/emboss convolution.
-        - scene/sprite_map: copy_layers_between_sprites (cross-file layer reuse), create_layered_sprite (split composite ASCII grid into layers).
-        - slices/export: create_slice, 9-patch centers, export_slices_to_minecraft (batch item sets), export_spritesheet, export_layers.
-        - animation/quality/text/tilemap/preview: eased tweening & oscillation, scene/animation audit & sanitize, pixel text, tilemaps, local HTTP preview.
 
         Use `detail="brief"` to browse, then query the exact tool name with `detail="full", limit=1` for its inputSchema and verified examples.
 
@@ -251,17 +246,29 @@ def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[s
             name: Extension name from search_tools, such as outline_native, adjust_brightness_contrast, copy_layers_between_sprites, create_layered_sprite, or export_slices_to_minecraft.
             arguments: Target tool arguments matching its inputSchema and examples.
         """
-        if name not in extensions:
+        if name not in catalog or TOOL_CATALOG[name].tier != "extension":
             if name in catalog:
                 raise ToolError(f"'{name}' is a core tool; call {name} directly with its arguments.")
             suggestions = "; ".join(
-                f"{key} ({'call_tool' if key in extensions else 'direct'}): {tool.description.splitlines()[0]}"
+                f"{key} ({TOOL_CATALOG[key].invocation}): {tool.description.splitlines()[0]}"
                 for _, key, _, tool in candidates(name)
             )
             raise ToolError(
                 f"Unknown extension tool '{name}'. Use search_tools(query=..., detail='full', limit=1) to inspect contracts. "
                 f"Candidates: {suggestions}"
             )
-        return await extensions[name][1].run(arguments, ctx, convert_result=True)
+        return await tools[name].run(arguments, ctx, convert_result=True)
 
-    return [ContractTool.from_function(search_tools), ContractTool.from_function(call_tool)]
+    category_examples = {}
+    for spec in TOOL_CATALOG.values():
+        if spec.tier == "extension":
+            category_examples.setdefault(spec.category, spec.name)
+    categories_hint = "Extension categories: " + ", ".join(
+        f"{category} ({tool_name})" for category, tool_name in category_examples.items()
+    ) + "."
+    summary, rest = search_tools.__doc__.split("\n", 1)
+    search_description = f"{summary}\n\n        {categories_hint}\n{rest}"
+    return [
+        ContractTool.from_function(search_tools, description=search_description),
+        ContractTool.from_function(call_tool),
+    ]

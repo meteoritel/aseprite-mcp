@@ -29,7 +29,7 @@ _BLEND_MODES = {
 
 
 async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Delete a layer by name.
+    """Delete a layer by name.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -47,7 +47,7 @@ async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutpu
 
 
 async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: str) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Rename a layer.
+    """Rename a layer.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -68,7 +68,7 @@ async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: st
 
 
 async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name: str = "", group: LayerRef = "") -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Duplicate a layer with all its cels across every frame.
+    """Duplicate a layer with all its cels across every frame.
 
     The copy inherits the source's opacity and blend mode. By default it is
     placed directly above the source layer; pass `group` to place it inside a
@@ -96,7 +96,7 @@ async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name:
 
 
 async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Move a layer to a new position in the layer stack.
+    """Move a layer to a new position in the layer stack.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -117,7 +117,7 @@ async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: P
 
 
 async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode: str) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set a layer's blend mode.
+    """Set a layer's blend mode.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -143,7 +143,7 @@ async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode
 
 
 async def merge_layer_down(filename: str = "", *, layer_name: LayerRef) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Merge a layer into the layer directly below it.
+    """Merge a layer into the layer directly below it.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
@@ -161,7 +161,7 @@ async def merge_layer_down(filename: str = "", *, layer_name: LayerRef) -> ToolO
 
 
 async def flatten_sprite(filename: str = "") -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Flatten all layers into a single layer.
+    """Flatten all layers into a single layer.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the

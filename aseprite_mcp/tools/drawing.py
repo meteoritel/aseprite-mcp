@@ -17,7 +17,7 @@ from ..core.ui_panel import (
 
 
 async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, pixels: list[Pixel], create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw pixels on a specific layer/frame.
+    """Draw pixels on a specific layer/frame.
 
     Args:
         filename: Name of the Aseprite file to modify (optional; defaults to the session's active file)
@@ -38,7 +38,7 @@ async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index:
             raise ToolError(f"Invalid pixel coordinates: x={pixel.get('x')!r}, "
                 f"y={pixel.get('y')!r} — must be integers")
         x, y = xy
-        rgba = parse_hex_color(pixel.get("color", "#000000"))
+        rgba = parse_hex_color(pixel["color"])
         if rgba is None:
             raise ToolError(f"Invalid color value: {pixel.get('color')}")
         prepared_pixels.append({"x": x, "y": y, "rgba": rgba})
@@ -51,8 +51,8 @@ async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index:
     )
     return edit_output(f"Pixels drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
-async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x1: int, y1: int, x2: int, y2: int, color: str='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw a line on a specific layer/frame.
+async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x1: int, y1: int, x2: int, y2: int, color: HexColor='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Draw a line on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -82,8 +82,8 @@ async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     )
     return edit_output(f"Line drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
-async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw a rectangle on a specific layer/frame.
+async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color: HexColor='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Draw a rectangle on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -115,8 +115,8 @@ async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_ind
     )
     return edit_output(f"Rectangle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
-async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius: int, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw a circle on a specific layer/frame.
+async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius: int, color: HexColor='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Draw a circle on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -146,8 +146,8 @@ async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index:
     )
     return edit_output(f"Circle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
-async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, color: str='#000000', create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Fill an area on a specific layer/frame.
+async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, color: HexColor='#000000', create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Fill an area on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -174,8 +174,8 @@ async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     )
     return edit_output(f"Area filled on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
-async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw a polygon on a specific layer/frame.
+async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: HexColor='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Draw a polygon on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -197,8 +197,8 @@ async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: F
     return edit_output(f"Polygon drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 
-async def draw_path(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: str='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw a path using a polyline on a specific layer/frame.
+async def draw_path(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: HexColor='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Draw a path using a polyline on a specific layer/frame.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -224,7 +224,7 @@ async def draw_geometry(
     *, filename: str = "", frame_index: FrameIndex,
     operations: Annotated[list[GeometryOperation], Field(min_length=1)],
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw polygons and paths in order on one frame with one native commit.
+    """Draw polygons and paths in order on one frame with one native commit.
 
     Args:
         filename: Native project (defaults to the active file).
@@ -236,8 +236,8 @@ async def draw_geometry(
     return edit_output("Geometry operations applied in order", filename, execution, frame_index)
 
 
-async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: str, color_end: str, horizontal: bool=True, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Apply a linear gradient fill to a rectangle.
+async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: HexColor, color_end: HexColor, horizontal: bool=True, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Apply a linear gradient fill to a rectangle.
 
     Args:
         filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
@@ -275,8 +275,8 @@ async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_i
     return edit_output(f"Gradient applied on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
 
-async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius_x: PositiveInt, radius_y: PositiveInt, color: str='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw an ellipse on a specific layer/frame.
+async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius_x: PositiveInt, radius_y: PositiveInt, color: HexColor='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+    """Draw an ellipse on a specific layer/frame.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -328,7 +328,7 @@ async def draw_bevel_panel(
     corner_style: CornerStyle | None = None,
     create_if_missing: bool = True,
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Draw a pixel-art beveled UI panel or recessed slot.
+    """Draw a pixel-art beveled UI panel or recessed slot.
 
     Supports domain-neutral pixel bevel panels and built-in Minecraft UI presets
     (`mc_slot`, `mc_panel`, `mc_button`). Any explicit color, bevel_width, or
@@ -390,7 +390,7 @@ async def draw_nine_slice_panel(
     fill_mode: NineSliceFillMode = "tile",
     create_if_missing: bool = True,
 ) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project] Render an arbitrary-size panel from a 9-slice template with slice.center set.
+    """Render an arbitrary-size panel from a 9-slice template with slice.center set.
 
     Reads an existing named slice and its 9-patch center rectangle (created via
     create_slice + set_slice_center), preserves the four corners at 1:1 pixel scale,

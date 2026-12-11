@@ -199,8 +199,8 @@ def test_visible_readback_analysis_and_review_images(new_sprite, tmp_path):
 def test_clipped_shadow_replaces_only_its_cel(tmp_path):
     filename = str(tmp_path / "quill.aseprite")
     with connected_server() as (send, receive):
-        def invoke(tool, **arguments):
-            reply = call(send, receive, tool, arguments)
+        def invoke(tool_name, **arguments):
+            reply = call(send, receive, tool_name, arguments)
             assert not reply["isError"], reply
             return reply["structuredContent"]["data"]
 
@@ -214,9 +214,9 @@ def test_clipped_shadow_replaces_only_its_cel(tmp_path):
         receipt = invoke("call_tool", name="drop_shadow", arguments=arguments)
         assert receipt["layer_paths"] == [["shadow"]]
         assert [layer["name"] for layer in invoke("get_sprite_info")["layers"]] == ["body", "shadow", "quill"]
-        shadow = invoke("get_pixel_color", layer_name="shadow", frame_index=1, x=3, y=3)
+        shadow = invoke("call_tool", name="get_pixel_color", arguments=dict(layer_name="shadow", frame_index=1, x=3, y=3))
         assert (shadow["r"], shadow["g"], shadow["b"], shadow["a"]) == (18, 52, 86, 64)
-        assert invoke("get_pixel_color", layer_name="shadow", frame_index=1, x=4, y=3)["a"] == 0
+        assert invoke("call_tool", name="get_pixel_color", arguments=dict(layer_name="shadow", frame_index=1, x=4, y=3))["a"] == 0
         source_region = {"layer_name": "quill", "width": 8, "height": 8}
         before = invoke("get_sprite_map", **source_region)
         invoke("call_tool", name="drop_shadow", arguments=arguments | {"dx": -8})
@@ -256,8 +256,8 @@ def test_geometry_batch_matches_ordered_single_tools_and_rolls_back(tmp_path):
     ]
     operations = [op | {"layer_name": "ink"} for op in operations]
     with connected_server() as (send, receive):
-        def invoke(tool, **arguments):
-            reply = call(send, receive, tool, arguments)
+        def invoke(tool_name, **arguments):
+            reply = call(send, receive, tool_name, arguments)
             assert not reply["isError"], reply
             return reply["structuredContent"]["data"]
 
@@ -265,8 +265,8 @@ def test_geometry_batch_matches_ordered_single_tools_and_rolls_back(tmp_path):
             invoke("create_canvas", filename=str(filename), width=12, height=12)
         for op in operations:
             arguments = {key: value for key, value in op.items() if key != "kind"}
-            invoke("draw_polygon" if op["kind"] == "polygon" else "draw_path",
-                   filename=str(single), frame_index=1, **arguments)
+            tool_name = "draw_polygon" if op["kind"] == "polygon" else "draw_path"
+            invoke("call_tool", name=tool_name, arguments={"filename": str(single), "frame_index": 1, **arguments})
         arguments = {"filename": str(batch), "frame_index": 1, "operations": operations}
         assert invoke("call_tool", name="draw_geometry", arguments=arguments)["layer_paths"] == [["ink"]]
         committed = digest(batch)

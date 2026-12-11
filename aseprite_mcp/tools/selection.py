@@ -1,20 +1,15 @@
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.colors import parse_hex_color
-from ..core.contracts import Byte, FrameIndex, LayerRef, PositiveInt, ToolOutput
+from ..core.colors import parse_hex_rgb
+from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 
 
-def _parse_hex_color(value: str) -> tuple[int, int, int] | None:
-    """RGB-only parse (alpha dropped); unified via core.colors.parse_hex_color."""
-    rgba = parse_hex_color(value)
-    return rgba[:3] if rgba else None
-
 
 async def move_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, dest_x: int, dest_y: int) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Cut a rectangular region of pixels and paste it at a new position.
+    """Cut a rectangular region of pixels and paste it at a new position.
 
     Coordinates are sprite-global. The source area is left transparent.
     Pixels moved outside the canvas are discarded. Fully transparent
@@ -48,7 +43,7 @@ async def move_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
 
 
 async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, dest_x: int, dest_y: int, target_layer_name: LayerRef='', target_frame_index: int=0) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Copy a rectangular region of pixels to another position, layer, or frame.
+    """Copy a rectangular region of pixels to another position, layer, or frame.
 
     Coordinates are sprite-global. Fully transparent source pixels do not
     overwrite destination pixels. The destination cel is created when missing.
@@ -85,7 +80,7 @@ async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
 
 
 async def erase_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Erase (make transparent) a rectangular region of pixels.
+    """Erase (make transparent) a rectangular region of pixels.
 
     Coordinates are sprite-global.
 
@@ -114,8 +109,8 @@ async def erase_region(filename: str='', *, layer_name: LayerRef, frame_index: F
     )
 
 
-async def erase_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, color: str, tolerance: Byte=0) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Make all pixels of a given color transparent (like a magic eraser).
+async def erase_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, color: HexColor, tolerance: Byte=0) -> ToolOutput[EditReceipt]:
+    """Make all pixels of a given color transparent (like a magic eraser).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -126,7 +121,7 @@ async def erase_color(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     """
     filename = prepare_filename(filename)
 
-    rgb = _parse_hex_color(color)
+    rgb = parse_hex_rgb(color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {color}")
     if tolerance < 0 or tolerance > 255:

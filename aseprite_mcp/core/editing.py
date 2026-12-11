@@ -46,7 +46,7 @@ def edit_output(
     execution: EditExecution | None = None,
     frame: int | None = None,
     *,
-    tool_name: str = "edit",
+    tool_name: str | None = None,
     next_steps: list[NextStep] | None = None,
 ) -> ToolOutput[EditReceipt]:
     receipt = EditReceipt(

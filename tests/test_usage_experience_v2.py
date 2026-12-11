@@ -13,7 +13,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from aseprite_mcp.core import commands, editing, state
 from aseprite_mcp.core.commands import AsepriteCommand
-from aseprite_mcp.core.concurrency import plan_resource_locks
+from aseprite_mcp.core.frame_review import EditReview
+from aseprite_mcp.tool_catalog import TOOL_CATALOG
 from aseprite_mcp.core.frame_review import EditReview
 from aseprite_mcp.tools import analysis, animation, canvas, native_fx, palette, review, script, slices, sprite_map
 from support import call, connected_server, digest, failure, frame_image, payload, run
@@ -373,8 +374,8 @@ def test_edit_review_reports_saved_result_and_review_failures_separately(tmp_pat
         assert no_change["write_status"] == "unchanged"
         assert {item["code"] for item in no_change["warnings"]} == {"transparent_composite", "transparent_cel"}
 
-    direct = plan_resource_locks("review_frame", {"filename": str(project), "save_preview_to": str(saved)})
-    combined = plan_resource_locks("draw_sprite_maps", {"filename": str(project), "review": options})
+    direct = TOOL_CATALOG["review_frame"].resources({"filename": str(project), "save_preview_to": str(saved)})
+    combined = TOOL_CATALOG["draw_sprite_maps"].resources({"filename": str(project), "review": EditReview.model_validate(options)})
     preview_key = next(key for key, write in direct if write)
     assert (preview_key, True) in combined
 
@@ -693,7 +694,7 @@ def test_ui_bevel_and_nine_slice_panels_and_locks(tmp_path):
     assert payload(run(pixel_read.get_pixel_color(filename=str(target), layer_name="slots", frame_index=1, x=10, y=10)))["hex"].lower() == "#8b8b8b"
 
     from os.path import normcase
-    locks = plan_resource_locks("draw_nine_slice_panel", {"filename": str(target), "source_filename": str(template)})
+    locks = TOOL_CATALOG["draw_nine_slice_panel"].resources({"filename": str(target), "source_filename": str(template)})
     assert locks == sorted([(normcase(str(target)), True), (normcase(str(template)), False)])
 
     assert "smaller than 9-slice fixed border" in failure(drawing.draw_nine_slice_panel(

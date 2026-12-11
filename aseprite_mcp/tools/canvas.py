@@ -4,7 +4,7 @@ from typing import Annotated
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import FrameIndex, HexColor, LayerGroupSpec, LayerRef, PositiveInt, ToolOutput
+from ..core.contracts import FrameIndex, LayerGroupSpec, LayerRef, PositiveInt, StoredPaletteColors, ToolOutput
 from ..core.editing import (
     compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path,
     parse_palette_colors,
@@ -21,11 +21,10 @@ async def create_canvas(
     overwrite: bool = False,
     initial_layers: Annotated[list[str], Field(min_length=1)] | None = None,
     layer_groups: Annotated[list[LayerGroupSpec], Field(min_length=1)] | None = None,
-    palette: Annotated[list[HexColor], Field(min_length=1)] | None = None,
+    palette: StoredPaletteColors | None = None,
 ) -> ToolOutput[CreateCanvasReceipt]:
-    """[Step 1: Init] Create and anchor a new .aseprite/.ase project (call BEFORE Step 2/3/4 tools).
+    """Create and anchor a new .aseprite/.ase project (call BEFORE Step 2/3/4 tools).
 
-    Minimal call: {"width": 16, "height": 16, "filename": "D:/art/sprite.aseprite", "initial_layers": ["base", "detail"]}.
     Pass `initial_layers`, `layer_groups`, and `palette` to build a multi-layer or grouped project
     with its stored palette in one invocation. To split a composite ASCII grid into editable
     layers in one step, use `call_tool("create_layered_sprite", ...)`.
@@ -68,7 +67,7 @@ async def create_canvas(
     )
 
 async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = "") -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Add a new layer to the Aseprite file.
+    """Add a new layer to the Aseprite file.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -84,7 +83,7 @@ async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = ""
     return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None, tool_name="add_layer")
 
 async def add_group(filename: str = "", *, group_name: str, parent_group: LayerRef = "") -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Add a new, empty group layer.
+    """Add a new, empty group layer.
 
     Combine with add_layer(group=...) / duplicate_layer(group=...) to build a
     grouped layer structure.
@@ -103,7 +102,7 @@ async def add_group(filename: str = "", *, group_name: str, parent_group: LayerR
     return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None, tool_name="add_group")
 
 async def add_frame(filename: str = "") -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Add a new frame to the Aseprite file.
+    """Add a new frame to the Aseprite file.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -116,7 +115,7 @@ async def add_frame(filename: str = "") -> ToolOutput[EditReceipt]:
 
 
 async def set_frame_duration(filename: str = "", *, frame_index: FrameIndex, duration_ms: PositiveInt) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Set the duration of a frame in milliseconds.
+    """Set the duration of a frame in milliseconds.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)

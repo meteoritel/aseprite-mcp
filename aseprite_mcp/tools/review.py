@@ -1,5 +1,6 @@
 """MCP entry points for frame and contact-sheet review."""
 
+from dataclasses import dataclass
 from pathlib import Path
 import shutil
 import tempfile
@@ -12,7 +13,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult
 from pydantic import Field
 
-from ..core.contracts import ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, image_tool_result
+from ..core.contracts import (
+    CONTACT_SHEET_FILE_PATHS, CONTACT_SHEET_SOURCE,
+    ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, image_tool_result,
+)
 from ..core.frame_review import (
     FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
     prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
@@ -62,9 +66,8 @@ async def review_frame(
     before_id: str | None = None,
     ctx: Context[ReviewSnapshots] | None = None,
 ) -> Annotated[CallToolResult, ToolOutput[FrameReview]]:
-    """[Step 3: Review — requires Step 1 project or read-only external image] Render inline PNG previews and optional exact grids/diffs.
+    """Render inline PNG previews and optional exact grids/diffs.
 
-    Minimal call (skip reading $defs): {"frame_index": 1} or {"frame_index": 1, "backgrounds": ["dark", "light", "checker"], "grid_mode": "none", "preview_scale": "auto"}.
     Supports multi-background compositing (`backgrounds`, e.g. `["#303034", "#8B8B8B", "checker"]`
     or presets `dark`, `light`, `checker`, `mc_hud`, `mc_slot`, `mc_dark`) and pixel coordinate grids (`show_grid=True`).
     Use `grid_mode="none"` for lightweight visual/diff re-checks with `before_id`, and `save_preview_to` to keep
@@ -159,6 +162,21 @@ async def _render_slice_batch(source: str, frame_index: int, slice_names: list[s
         return items
 
 
+@dataclass(frozen=True, slots=True)
+class _SheetFiles:
+    paths: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _SheetFrames:
+    indices: list[int]
+
+
+@dataclass(frozen=True, slots=True)
+class _SheetSlices:
+    names: list[str]
+
+
 async def review_contact_sheet(
     *,
     filenames: Annotated[list[str], Field(min_length=1, max_length=12)] | None = None,
@@ -173,7 +191,7 @@ async def review_contact_sheet(
     columns: Annotated[int, Field(ge=1, le=12)] | None = None,
     save_preview_to: str = "",
 ) -> Annotated[CallToolResult, ToolOutput[ContactSheetReview]]:
-    """[Step 3: Review — requires Step 1 project(s) or external images] Render a side-by-side labeled contact sheet for sprites, frames, or slices.
+    """Render a side-by-side labeled contact sheet for sprites, frames, or slices.
 
     Ideal for aligning proportions, palette harmony, and silhouettes across asset sets
     (e.g. character variants, animation frames, icon sets) or comparing native `.aseprite`
@@ -193,11 +211,15 @@ async def review_contact_sheet(
         columns: Maximum panels per row in single-background mode (default up to 6).
         save_preview_to: Optional persistent PNG path to also save the rendered contact sheet.
     """
-    modes = sum(x is not None for x in (filenames, frame_indices, slice_names))
-    if modes != 1:
-        raise ToolError("Specify exactly one of filenames, frame_indices, or slice_names")
-    if filenames is not None and filename:
-        raise ToolError("Do not pass filename together with filenames")
+    selections = {}
+    if filenames is not None:
+        selections["filenames"] = _SheetFiles(filenames)
+    if frame_indices is not None:
+        selections["frame_indices"] = _SheetFrames(frame_indices)
+    if slice_names is not None:
+        selections["slice_names"] = _SheetSlices(slice_names)
+    source_mode = selections[CONTACT_SHEET_SOURCE.select(selections)]
+    CONTACT_SHEET_FILE_PATHS.select({"filenames": filenames, "filename": filename})
 
     parsed_bgs = parse_backgrounds(backgrounds)
     save_target = resolve_save_preview_path(save_preview_to)
@@ -207,7 +229,8 @@ async def review_contact_sheet(
 
     with tempfile.TemporaryDirectory(prefix="aseprite-contact-") as staging_dir:
         staging = Path(staging_dir)
-        if filenames is not None:
+        if isinstance(source_mode, _SheetFiles):
+            filenames = source_mode.paths
             resolved_paths = [prepare_filename(path, anchor=False) for path in filenames]
             item_labels = labels if labels is not None else _unique_labels([Path(path).stem for path in resolved_paths])
             if len(item_labels) != len(resolved_paths):
@@ -237,7 +260,8 @@ async def review_contact_sheet(
                 ))
                 sheet_items.append(ContactSheetItem(label=label, size=(width, height), rgba=rgba))
 
-        elif frame_indices is not None:
+        elif isinstance(source_mode, _SheetFrames):
+            frame_indices = source_mode.indices
             source = prepare_filename(filename, anchor=False)
             item_labels = labels if labels is not None else [f"F{idx}" for idx in frame_indices]
             if len(item_labels) != len(frame_indices):
@@ -254,7 +278,7 @@ async def review_contact_sheet(
                 sheet_items.append(ContactSheetItem(label=label, size=(width, height), rgba=rgba))
 
         else:
-            assert slice_names is not None
+            slice_names = source_mode.names
             source = prepare_filename(filename, anchor=False)
             if is_raster_image(source):
                 raise ToolError("slice_names requires a native .aseprite or .ase project")

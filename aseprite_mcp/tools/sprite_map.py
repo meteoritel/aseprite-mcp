@@ -47,10 +47,7 @@ async def draw_sprite_maps(
     review: EditReview | None = None,
     ctx: Context[ReviewSnapshots] | None = None,
 ) -> Annotated[CallToolResult, ToolOutput[EditReceipt | ReviewedMapEdit]]:
-    """[Step 2: Draw — requires Step 1 project (create_canvas)] Draw ordered character-grid maps across layers/frames in one atomic commit.
-
-    Minimal call (skip reading $defs):
-    {"palette": {"A": "#8B5A2B", "B": "#F2C48D"}, "maps": [{"layer_name": "base", "frame_index": 1, "rows": [".AA.", "AAAA"]}]}
+    """Draw ordered character-grid maps across layers/frames in one atomic commit.
 
     Pass `sync_palette=True` to write the used palette colors into the project's
     stored palette in the same process. For 1px outlines, HSL/brightness
@@ -150,9 +147,7 @@ async def create_layered_sprite(
     transparent: Character = ".",
     sync_palette: bool = False,
 ) -> ToolOutput[EditReceipt]:
-    """[Step 1: Init] Create one RGB frame with editable layers expanded from a composite character grid.
-
-    Minimal call: {"filename": "D:/art/sprite.aseprite", "rows": [".SS.", "SBB."], "palette": {"B": "#8B5A2B", "S": "#F2C48D"}, "layers": [{"name": "base", "mapping": {"B": "B", "S": "B"}}, {"name": "shine", "mapping": {"S": "S"}}]}.
+    """Create one RGB frame with editable layers expanded from a composite character grid.
 
     Args:
         filename: Path to a new .aseprite or .ase project (absolute, or relative when ASEPRITE_MCP_WORKSPACE is configured). An omitted extension becomes .aseprite.
@@ -185,9 +180,8 @@ async def create_layered_sprite(
 
 
 async def draw_sprite_map(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, rows: List[str], palette: Palette, x: int=0, y: int=0, transparent: Character='.', mirror_x: bool=False, mirror_y: bool=False, erase_transparent: bool=False, create_if_missing: bool=True, sync_palette: bool=False) -> ToolOutput[EditReceipt]:
-    """[Step 2: Draw — requires Step 1 project (create_canvas)] Draw a single region from a character-grid map using flat arguments.
+    """Draw a single region from a character-grid map using flat arguments.
 
-    Minimal call: {"layer_name": "base", "frame_index": 1, "rows": ["AB", "BA"], "palette": {"A": "#8B5A2B", "B": "#F2C48D"}}.
     Use an RGB project. For a reviewed cel, pass a copy of cel.edit from
     review_frame and the project filename. The edit grid erases transparent
     cells inside its rectangle and leaves pixels outside it intact. Next: Step 3 (`review_frame`).
@@ -239,7 +233,7 @@ async def get_sprite_map(
     transparent: Character = ".",
     composite: bool = False,
 ) -> ToolOutput[SpriteMap]:
-    """[Step 3: Inspect — requires Step 1 project or read-only external image] Read a rectangular region back as a character-grid map.
+    """Read a rectangular region back as a character-grid map.
 
     RGB cel reads preserve RGBA with the default settings. Also reads external
     `.png`/`.bmp`/`.webp` reference images directly in read-only mode without

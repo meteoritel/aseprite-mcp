@@ -39,11 +39,11 @@ def test_specimen_box_layer_review_edit_and_static_delivery(tmp_path):
         send("tools/list", {}, 20)
         schemas = {tool["name"]: tool["outputSchema"] for tool in receive(20)["tools"]}
 
-        def invoke(tool, **arguments):
-            result = call(send, receive, tool, arguments)
+        def invoke(tool_name, **arguments):
+            result = call(send, receive, tool_name, arguments)
             assert not result["isError"], result
             data = result["structuredContent"]
-            validate(data, schemas[tool])
+            validate(data, schemas[tool_name])
             assert data == json.loads(result["content"][0]["text"])
             return data["data"], result["content"][1:]
 
@@ -107,7 +107,7 @@ def test_specimen_box_layer_review_edit_and_static_delivery(tmp_path):
             ],
         }
         assert invoke("review_frame", **request, **baseline)[0]["changes"] == changed["changes"]
-        delivery, _ = invoke("export_minecraft_texture", output_filename=str(finished))
+        delivery, _ = invoke("call_tool", name="export_minecraft_texture", arguments=dict(output_filename=str(finished)))
         assert delivery["mcmeta"] is None and list(resources.iterdir()) == [finished]
         with Image.open(finished) as image:
             assert image.size == (16, 16)
@@ -123,8 +123,8 @@ def test_specimen_box_layer_review_edit_and_static_delivery(tmp_path):
 def test_stored_palette_and_visible_rgb_usage_over_stdio(tmp_path):
     project = tmp_path / "colors.aseprite"
     with connected_server() as (send, receive):
-        def invoke(tool, **arguments):
-            result = call(send, receive, tool, arguments)
+        def invoke(tool_name, **arguments):
+            result = call(send, receive, tool_name, arguments)
             assert not result["isError"], result
             return result["structuredContent"]
 
@@ -143,6 +143,12 @@ def test_stored_palette_and_visible_rgb_usage_over_stdio(tmp_path):
         ordered = ["#ABCDEF", "#012345", "#000000"]
         invoke("set_palette", colors=ordered)
         assert invoke("get_palette")["data"] == ordered
+        invoke("add_frames", count=1)
+        invoke("draw_sprite_map", layer_name="ink", frame_index=2, rows=["C"], palette={"C": "#f80"})
+        invoke("call_tool", name="quantize_to_palette", arguments={"start_frame": 2, "end_frame": 0})
+        second = invoke("get_sprite_map", layer_name="ink", frame_index=2, x=0, y=0, width=1, height=1)
+        assert list(second["data"]["palette"].values()) == ["#abcdef"]
+
 
 
 def test_server_discover_then_tools_list_over_stdio():
@@ -208,7 +214,10 @@ def test_core_je_delivery_and_extension_edit_in_one_session(tmp_path, bitmap_fon
         def invoke(tool_name, **arguments):
             result = call(send, receive, tool_name, arguments)
             assert result["isError"] is False, result
-            schema_name = arguments["name"] if tool_name == "call_tool" else tool_name
+            if tool_name == "call_tool" and arguments["name"] in output_schemas:
+                schema_name = arguments["name"]
+            else:
+                schema_name = tool_name
             validate(result["structuredContent"], output_schemas[schema_name])
             data = result["structuredContent"]["data"]
             if tool_name == "search_tools":
@@ -234,7 +243,7 @@ def test_core_je_delivery_and_extension_edit_in_one_session(tmp_path, bitmap_fon
         validation = invoke("call_tool", name="validate_scene", arguments={"required_layers": [["art", "ink"]]})
         assert validation["missing_layers"] == [] and validation["missing_cels"] == []
         invoke("set_layer_visibility", layer_name="hidden", visible=False)
-        assert invoke("copy_frame", source_frame=1)["frame"] == 2
+        assert invoke("call_tool", name="copy_frame", arguments=dict(source_frame=1))["frame"] == 2
         invoke("draw_sprite_map", layer_name="art/ink", frame_index=2, x=1, y=0,
                rows=[".C"], palette=palette, erase_transparent=True)
         assert invoke("get_sprite_map", **read_arguments)["rows"] == ["AB.", "..A"]
@@ -246,7 +255,7 @@ def test_core_je_delivery_and_extension_edit_in_one_session(tmp_path, bitmap_fon
         with Image.open(frame_preview) as image:
             assert image.size == (128, 128)
             assert image.convert("RGBA").getpixel((16, 0)) == (0, 0, 255, 255)
-        hidden = invoke("get_pixels_rect", layer_name="hidden", frame_index=2, x=15, y=15, width=1, height=1)
+        hidden = invoke("call_tool", name="get_pixels_rect", arguments=dict(layer_name="hidden", frame_index=2, x=15, y=15, width=1, height=1))
         assert (hidden[0]["r"], hidden[0]["b"], hidden[0]["a"]) == (255, 255, 255)
 
         definition = invoke("search_tools", query="draw_text", category="text", detail="full", limit=1)["tools"][0]
@@ -255,16 +264,16 @@ def test_core_je_delivery_and_extension_edit_in_one_session(tmp_path, bitmap_fon
             "text": "A", "font": bitmap_font, "x": 8, "y": 1,
             "layer_name": "label", "frame_index": 2, "color": "#ffcc00",
         })
-        text_pixels = invoke("get_pixels_rect", layer_name="label", frame_index=2, x=8, y=1, width=4, height=6)
+        text_pixels = invoke("call_tool", name="get_pixels_rect", arguments=dict(layer_name="label", frame_index=2, x=8, y=1, width=4, height=6))
         assert [(p["r"], p["g"], p["b"], p["a"]) for p in text_pixels] == [
             (255, 204, 0, 255) if cell == "#" else (0, 0, 0, 0)
             for row in FIXTURE_GLYPHS["A"] for cell in row
         ]
-        invoke("set_frame_duration", frame_index=1, duration_ms=100)
-        invoke("set_frame_duration", frame_index=2, duration_ms=150)
+        invoke("call_tool", name="set_frame_duration", arguments=dict(frame_index=1, duration_ms=100))
+        invoke("call_tool", name="set_frame_duration", arguments=dict(frame_index=2, duration_ms=150))
         invoke("set_tag", name="loop", from_frame=1, to_frame=2, direction="reverse")
         before_export = source.read_bytes()
-        artifacts = invoke("export_minecraft_texture", output_filename=str(output), tag_name="loop")
+        artifacts = invoke("call_tool", name="export_minecraft_texture", arguments=dict(output_filename=str(output), tag_name="loop"))
         assert source.read_bytes() == before_export
         assert [frame["source_frame"] for frame in artifacts["frames"]] == [1, 2]
         metadata = json.loads(Path(artifacts["mcmeta"]).read_text())
@@ -301,10 +310,10 @@ def test_native_texture_review_edit_and_recheck(tmp_path):
         send("tools/list", {}, 10)
         schemas = {tool["name"]: tool["outputSchema"] for tool in receive(10)["tools"]}
 
-        def invoke(name, **arguments):
-            reply = call(send, receive, name, arguments)
+        def invoke(tool_name, **arguments):
+            reply = call(send, receive, tool_name, arguments)
             assert not reply["isError"], reply
-            validate(reply["structuredContent"], schemas[name])
+            validate(reply["structuredContent"], schemas[tool_name])
             assert json.loads(reply["content"][0]["text"]) == reply["structuredContent"]
             return reply
 
@@ -347,7 +356,7 @@ def test_native_texture_review_edit_and_recheck(tmp_path):
         assert Path(source).read_bytes() == saved
         delta = {"changed_pixels": 1, "changed_bounds": {"x": 5, "y": 5, "width": 1, "height": 1}}
         assert checked["changes"] == {"composite": delta, "cel": delta}
-        delivery = invoke("export_minecraft_texture", output_filename=output)["structuredContent"]["data"]
+        delivery = invoke("call_tool", name="export_minecraft_texture", arguments=dict(output_filename=output))["structuredContent"]["data"]
         expected = Image.new("RGBA", (16, 16))
         expected.paste((85, 51, 34, 255), (4, 5, 7, 7))
         expected.putpixel((4, 5), (255, 221, 170, 255))
@@ -363,7 +372,8 @@ def test_discover_and_execute_extensions_without_aseprite(bitmap_font):
         send("tools/list", {}, 1)
         initial = receive(1)
         names = {tool["name"] for tool in initial["tools"]}
-        assert {"draw_sprite_map", "get_sprite_map", "export_minecraft_texture", "search_tools", "call_tool"} <= names
+        assert {"draw_sprite_map", "get_sprite_map", "search_tools", "call_tool"} <= names
+        assert "export_minecraft_texture" not in names
         assert not names.intersection({"draw_text", "measure_text", "list_text_fonts"})
 
         measured = call(send, receive, "call_tool", {
@@ -411,14 +421,22 @@ def test_failed_calls_preserve_project_and_allow_editing_again(tmp_path):
         original = source.read_bytes()
 
         for name, arguments, diagnostic in [
-            ("draw_pixels_at", {"layer_name": "missing", "frame_index": 1, "create_if_missing": False,
-                                "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}]}, "Existing layers:"),
-            ("draw_pixels_at", {"layer_name": "Layer 1", "frame_index": 999,
-                                "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}]}, "1-based"),
-            ("draw_pixels_at", {"layer_name": "Layer 1", "frame_index": 1,
-                                "pixels": [{"x": "0); error('injected') --", "y": 0, "color": "#ff0000"}]}, "pixels.0.x"),
-            ("draw_pixels_at", {"layer_name": "missing/child", "frame_index": 1,
-                                "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}]}, "not found"),
+            ("call_tool", {"name": "draw_pixels_at", "arguments": {
+                "layer_name": "missing", "frame_index": 1, "create_if_missing": False,
+                "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}],
+            }}, "Existing layers:"),
+            ("call_tool", {"name": "draw_pixels_at", "arguments": {
+                "layer_name": "Layer 1", "frame_index": 999,
+                "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}],
+            }}, "1-based"),
+            ("call_tool", {"name": "draw_pixels_at", "arguments": {
+                "layer_name": "Layer 1", "frame_index": 1,
+                "pixels": [{"x": "0); error('injected') --", "y": 0, "color": "#ff0000"}],
+            }}, "pixels.0.x"),
+            ("call_tool", {"name": "draw_pixels_at", "arguments": {
+                "layer_name": "missing/child", "frame_index": 1,
+                "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}],
+            }}, "not found"),
             ("get_sprite_info", {"filename": "../角色.aseprite"}, "traversal"),
             ("create_canvas", {"width": 8, "height": 8, "filename": str(source)}, "already exists"),
             ("call_tool", {"name": "create_canvas", "arguments": {}}, "create_canvas"),
@@ -431,10 +449,10 @@ def test_failed_calls_preserve_project_and_allow_editing_again(tmp_path):
             assert diagnostic in result["content"][0]["text"], result
             assert source.read_bytes() == original
 
-        drawn = call(send, receive, "draw_pixels_at", {
+        drawn = call(send, receive, "call_tool", {"name": "draw_pixels_at", "arguments": {
             "filename": "精灵/角色.aseprite", "layer_name": layer_name, "frame_index": 1,
             "pixels": [{"x": 2, "y": 3, "color": "#1234567f"}],
-        })
+        }})
         assert drawn["isError"] is False, drawn
         printed = call(send, receive, "run_lua_script", {
             "script": 'local spr = app.activeSprite; print("中文:" .. spr.width .. "x" .. spr.height)',
@@ -451,9 +469,9 @@ def test_failed_calls_preserve_project_and_allow_editing_again(tmp_path):
             "frame_index": 999, "output_filename": str(tmp_path / "bad.png"),
         })["isError"] is True
         assert not (tmp_path / "bad.png").exists()
-        assert not call(send, receive, "draw_pixels_at", {
+        assert not call(send, receive, "call_tool", {"name": "draw_pixels_at", "arguments": {
             "layer_name": layer_name, "frame_index": 1,
             "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}],
-        })["isError"]
+        }})["isError"]
     assert source.exists()
     assert not list(source.parent.glob(".aseprite-edit-*"))

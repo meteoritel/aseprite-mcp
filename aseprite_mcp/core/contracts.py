@@ -1,10 +1,12 @@
 """Shared input contracts and the successful MCP result envelope."""
 
 from base64 import b64encode
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 import inspect
 import re
-from typing import Annotated, Any, Generic, TypedDict, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypedDict, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool
@@ -44,10 +46,15 @@ class ContractModel(BaseModel):
 Character = Annotated[str, Field(min_length=1, max_length=1)]
 HexColor = Annotated[str, Field(pattern=r"^\s*#*(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\s*$")]
 Palette = dict[Character, HexColor]
+StoredPaletteColors = Annotated[list[HexColor], Field(min_length=1)]
 PositiveInt = Annotated[int, Field(ge=1)]
 NonnegativeInt = Annotated[int, Field(ge=0)]
 Byte = Annotated[int, Field(ge=0, le=255)]
 FrameIndex = Annotated[int, Field(ge=1, description="External frame number, starting at 1.")]
+LastFrame = FrameIndex | Literal[0]
+EXPORT_SCALE_MIN = 1
+EXPORT_SCALE_MAX = 64
+ExportScale = Annotated[int, Field(ge=EXPORT_SCALE_MIN, le=EXPORT_SCALE_MAX)]
 LayerPath = Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)]
 LayerRef = Annotated[str | LayerPath, Field(description="A name or group path, or exact path segments from get_sprite_info. Use an array to distinguish a nested layer from a name containing '/'.")]
 
@@ -117,69 +124,190 @@ class LayerGroupSpec(ContractModel):
 LayerGroupSpec.model_rebuild()
 
 
-def _simplify_input_schema(node: Any) -> Any:
-    """Collapse simple nullable `anyOf` branches into JSON Schema 2020-12 `type: [T, "null"]`."""
-    if isinstance(node, list):
-        return [_simplify_input_schema(item) for item in node]
-    if not isinstance(node, dict):
-        return node
-    out = {key: _simplify_input_schema(value) for key, value in node.items()}
-    any_of = out.get("anyOf")
-    if isinstance(any_of, list) and len(any_of) == 2:
-        non_null = [branch for branch in any_of if branch != {"type": "null"}]
-        if len(non_null) == 1:
-            branch = non_null[0]
-            if (
-                isinstance(branch, dict)
-                and "$ref" not in branch
-                and "anyOf" not in branch
-                and isinstance(branch.get("type"), str)
-            ):
-                del out["anyOf"]
-                for key, value in branch.items():
-                    if key == "type":
-                        out["type"] = [value, "null"]
-                    elif key not in out:
-                        out[key] = value
-    return out
+def validate_export_scale(scale: int) -> None:
+    if not EXPORT_SCALE_MIN <= scale <= EXPORT_SCALE_MAX:
+        raise ToolError(f"scale must be between {EXPORT_SCALE_MIN} and {EXPORT_SCALE_MAX}")
+
+
+@dataclass(frozen=True, slots=True)
+class ExclusiveArguments:
+    fields: tuple[str, ...]
+    error: str
+    required: bool = False
+    empty_string_is_absent: str | None = None
+
+    def select(self, arguments: Mapping[str, Any]) -> str | None:
+        selected = []
+        for field in self.fields:
+            value = arguments.get(field)
+            if value is not None and not (field == self.empty_string_is_absent and value == ""):
+                selected.append(field)
+        if len(selected) > 1 or (self.required and not selected):
+            raise ToolError(self.error)
+        return selected[0] if selected else None
+
+    def schema(self) -> dict:
+        present = []
+        for field in self.fields:
+            absent = {"type": "null"}
+            if field == self.empty_string_is_absent:
+                absent = {"enum": [None, ""]}
+            present.append({"required": [field], "properties": {field: {"not": absent}}})
+        if not self.required:
+            present.append({"not": {"anyOf": present.copy()}})
+        return {"oneOf": present}
+
+
+CONTACT_SHEET_SOURCE = ExclusiveArguments(
+    ("filenames", "frame_indices", "slice_names"),
+    "Specify exactly one of filenames, frame_indices, or slice_names",
+    required=True,
+)
+CONTACT_SHEET_FILE_PATHS = ExclusiveArguments(
+    ("filenames", "filename"), "Do not pass filename together with filenames",
+    empty_string_is_absent="filename",
+)
+REVIEW_LAYER_SELECTION = ExclusiveArguments(("layer_name", "layer_names"), "Choose either layer_name or layer_names")
+REVIEW_BASELINE = ExclusiveArguments(("before", "before_id"), "Choose either before or before_id")
+REVIEW_BATCH_BASELINE = ExclusiveArguments(("before", "layer_names"), "Use before_id with layer_names")
+
+
+_SCHEMA_MAPS = {"$defs", "properties", "patternProperties", "dependentSchemas"}
+_SCHEMA_LISTS = {"allOf", "anyOf", "oneOf", "prefixItems"}
+_SCHEMA_CHILDREN = {
+    "additionalProperties", "contains", "else", "if", "items", "not", "propertyNames", "then",
+}
+_NULLABLE_CONSTRAINTS = {
+    "type", "properties", "required", "additionalProperties", "items", "propertyNames", "pattern",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
+    "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "description",
+}
+
+
+def _schema_nodes(schema: Any) -> Iterator[dict]:
+    if not isinstance(schema, dict):
+        return
+    yield schema
+    for keyword, children in schema.items():
+        if keyword in _SCHEMA_MAPS:
+            for child in children.values():
+                yield from _schema_nodes(child)
+        elif keyword in _SCHEMA_LISTS:
+            for child in children:
+                yield from _schema_nodes(child)
+        elif keyword in _SCHEMA_CHILDREN:
+            yield from _schema_nodes(children)
+
+
+def _compact_schema(schema: dict) -> dict:
+    """Inline single-use leaf definitions and retain shared or recursive references."""
+    references = Counter(node["$ref"] for node in _schema_nodes(schema) if "$ref" in node)
+    definitions = schema.get("$defs", {})
+    inline = {}
+    for name, definition in definitions.items():
+        ref = f"#/$defs/{name}"
+        if references[ref] == 1 and all("$ref" not in node for node in _schema_nodes(definition)):
+            inline[ref] = definition
+    used_refs = set()
+
+    def compact(node):
+        if not isinstance(node, dict):
+            return node
+        if (ref := node.get("$ref")) in inline:
+            siblings = {key: value for key, value in node.items() if key not in {"$ref", "title"}}
+            definition = inline[ref]
+            if (siblings.keys() & definition.keys()) <= {"description"}:
+                used_refs.add(ref)
+                node = definition | siblings
+
+        output = {}
+        for keyword, value in node.items():
+            if keyword in {"title", "discriminator"}:
+                continue
+            if keyword in _SCHEMA_MAPS:
+                value = {name: compact(child) for name, child in value.items()}
+            elif keyword in _SCHEMA_LISTS:
+                value = [compact(child) for child in value]
+            elif keyword in _SCHEMA_CHILDREN:
+                value = compact(value)
+            output[keyword] = value
+
+        branches = output.get("anyOf", [])
+        if len(branches) != 2 or {"type": "null"} not in branches:
+            return output
+        typed = branches[0] if branches[1] == {"type": "null"} else branches[1]
+        if (
+            isinstance(typed, dict)
+            and isinstance(typed.get("type"), str)
+            and typed["type"] != "null"
+            and typed.keys() <= _NULLABLE_CONSTRAINTS
+            and (typed.keys() & output.keys()) <= {"description"}
+        ):
+            del output["anyOf"]
+            output = typed | output | {"type": [typed["type"], "null"]}
+        return output
+
+    compacted = compact(schema)
+    if definitions:
+        retained = {
+            name: definition for name, definition in compacted["$defs"].items()
+            if f"#/$defs/{name}" not in used_refs
+        }
+        if retained:
+            compacted["$defs"] = retained
+        else:
+            del compacted["$defs"]
+    return compacted
+
+
+LISTED_OUTPUT_SCHEMA = _compact_schema(ToolOutput[Any].model_json_schema())
+
+
+def _documented_arguments(docstring: str) -> tuple[str, dict[str, str]]:
+    description, section, arguments = docstring.partition("\nArgs:")
+    if not section:
+        return description, {}
+
+    arguments, *remaining_sections = re.split(r"\n(?=\S)", arguments, maxsplit=1)
+    if remaining_sections:
+        description = description.rstrip() + "\n\n" + remaining_sections[0]
+
+    descriptions = {}
+    entries = re.split(r"\n(?=    \w+(?: *\([^\n]*\))?:)", arguments)
+    for entry in entries:
+        heading, separator, content = entry.strip().partition(":")
+        if separator:
+            name = heading.split("(")[0].strip()
+            descriptions[name] = " ".join(content.split())
+    return description.rstrip(), descriptions
 
 
 class ContractTool(Tool):
     """Keep SDK execution while rejecting fields the published schema does not accept."""
 
     @classmethod
-    def from_function(cls, fn, **kwargs):
+    def from_function(cls, fn, *, exclusive_arguments: tuple[ExclusiveArguments, ...] = (), **kwargs):
         tool = super().from_function(fn, **kwargs)
-        tool.parameters = _simplify_input_schema(tool.parameters)
+        tool.parameters = _compact_schema(tool.parameters)
         tool.parameters["additionalProperties"] = False
-        _, _, arguments = (inspect.getdoc(fn) or "").partition("\nArgs:")
-        arguments = re.split(r"\n(?=\S)", arguments)[0]
-        for entry in re.split(r"\n(?=    \w+(?:\([^)]*\))?:)", arguments.strip("\n")):
-            name, separator, description = entry.strip().partition(":")
-            name = name.split("(")[0].strip()
-            field = tool.parameters.get("properties", {}).get(name)
-            if separator and field is not None:
-                existing = field.get("description", "")
-                description = " ".join(description.split())
-                field["description"] = description + (" " + existing if existing and existing != description else "")
+        if exclusive_arguments:
+            tool.parameters.setdefault("allOf", []).extend(choice.schema() for choice in exclusive_arguments)
+        docstring = inspect.cleandoc(tool.description)
+        tool.description, descriptions = _documented_arguments(docstring)
+        for name, field in tool.parameters.get("properties", {}).items():
+            if description := descriptions.get(name):
+                field["description"] = description
         return tool
 
     def validate_example(self, arguments):
         unknown = arguments.keys() - self.parameters.get("properties", {}).keys()
         if unknown:
             raise ValueError(f"{self.name} example has unknown fields: {sorted(unknown)}")
-        self.fn_metadata.arg_model.model_validate(arguments)
+        self.fn_metadata.validate_arguments(arguments)
 
     async def run(self, arguments, context, convert_result=False):
         unknown = sorted(arguments.keys() - self.parameters.get("properties", {}).keys())
         if unknown:
             fields = ", ".join(self.parameters.get("properties", {}))
             raise ToolError(f"Error executing tool {self.name}: Unknown argument(s): {', '.join(unknown)}. Accepted fields: {fields}")
-        result = await super().run(arguments, context, convert_result=False)
-        if isinstance(result, ToolOutput) and not result.next:
-            from .workflow import build_next_steps
-
-            result.next = build_next_steps(self.name, arguments=arguments, data=result.data)
-        if convert_result and not isinstance(result, CallToolResult):
-            return self.fn_metadata.convert_result(result)
-        return result
+        return await super().run(arguments, context, convert_result=convert_result)

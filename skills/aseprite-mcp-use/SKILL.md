@@ -80,7 +80,7 @@ Pass `.png`, `.bmp`, or `.webp` paths to `review_frame`, `get_sprite_map`, `get_
 | Copy layers across `.aseprite` files | `call_tool` | `copy_layers_between_sprites` |
 | 1px outlines & clipped drop shadows | `call_tool` | `outline_native` / `outline_cel` / `drop_shadow` |
 | HSL, brightness/contrast, blur/sharpen/emboss | `call_tool` | `adjust_hsl_native` / `adjust_brightness_contrast` / `apply_convolution` |
-| Bayer dither fills, accents & gradients | MCP / `call_tool` | `draw_dither_detail` / `apply_dither_pattern` / `apply_dither_gradient` |
+| Bayer dither fills, accents & gradients | `call_tool` | `draw_dither_detail` / `apply_dither_pattern` / `apply_dither_gradient` |
 | Beveled UI panels, slots & 9-slice rendering | `call_tool` | `draw_bevel_panel` / `draw_nine_slice_panel` |
 | Slice bounds, 9-patch metadata, spritesheets & split layers | `call_tool` | `create_slice` / `set_slice_center` / `export_spritesheet` / `export_layers` |
 | Eased animation tweening, oscillation & QA | `call_tool` | `tween_cel_positions_eased` / `oscillate_cel_positions` / `validate_scene` / `audit_animation` / `animation_sanitize` |

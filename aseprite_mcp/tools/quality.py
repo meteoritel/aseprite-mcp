@@ -65,7 +65,7 @@ def _pairs(entries):
 
 
 async def ensure_layers_present(filename: str = "", *, layer_names: Annotated[list[LayerRef], Field(min_length=1)], start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """[Step 2: Edit — requires Step 1 project] Create missing cels on existing image layers; every requested layer must resolve.
+    """Create missing cels on existing image layers; every requested layer must resolve.
 
     Args:
         filename: Project, defaulting to the active file.
@@ -83,7 +83,7 @@ async def ensure_layers_present(filename: str = "", *, layer_names: Annotated[li
 
 
 async def validate_scene(filename: str = "", *, required_layers: Annotated[list[LayerRef], Field(min_length=1)], start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None) -> ToolOutput[SceneValidation]:
-    """[Step 3: Inspect — requires Step 1 project] Check requested layers and cels, including exact nested paths.
+    """Check requested layers and cels, including exact nested paths.
 
     Args:
         filename: Project, defaulting to the active file.
@@ -108,7 +108,7 @@ async def audit_animation(filename: str = "", start_frame: FrameIndex = 1, end_f
                           report_cels: bool = False, report_bounds: bool = False,
                           max_overlaps: Annotated[int, Field(ge=0)] = 200,
                           max_out_of_range: Annotated[int, Field(ge=0)] = 200) -> ToolOutput[AnimationAudit]:
-    """[Step 3: Inspect — requires Step 1 project] Audit leaf-layer cel bounds and activity across an inclusive frame range.
+    """Audit leaf-layer cel bounds and activity across an inclusive frame range.
 
     Args:
         layer_names: Exact targets; omitted selects all nested leaf layers.
@@ -136,7 +136,7 @@ async def animation_sanitize(filename: str = "", start_frame: FrameIndex = 1, en
                              out_of_range_action: Literal["set_opacity_zero", "delete_cels", "none"] = "set_opacity_zero",
                              out_of_range_opacity: Annotated[int, Field(ge=0, le=255)] = 0,
                              report_only: bool = False, include_stats: bool = True) -> ToolOutput[SanitizeReport]:
-    """[Step 2: Edit — requires Step 1 project] Repair cel activity and optionally reorder sibling layers, or report proposed effects.
+    """Repair cel activity and optionally reorder sibling layers, or report proposed effects.
 
     Args:
         layer_names: Targets; omitted selects every nested leaf layer.
