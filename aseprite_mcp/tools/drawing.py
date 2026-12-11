@@ -5,12 +5,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.colors import parse_hex_color
 from ..core.commands import lua_escape, parse_pixel_xy
-from ..core.contracts import FrameIndex, LayerRef, Pixel, Point, PositiveInt, ToolOutput
+from ..core.contracts import FrameIndex, HexColor, LayerRef, NonnegativeInt, Pixel, Point, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_script
 from ..core.geometry import GeometryOperation, PathOperation, PolygonOperation, geometry_edit_lua
 from ..core.lua import EDIT_TARGET, NORMALIZE_CEL, PSET, lua_layer_ref
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
+from ..core.ui_panel import (
+    CornerStyle, NineSliceFillMode, PanelPreset, render_bevel_panel_image, render_nine_slice_image,
+    sample_nine_slice_template, stamp_rgba_patch,
+)
 
 
 async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, pixels: list[Pixel], create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
@@ -524,3 +528,121 @@ async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index
 
     execution = await execute_edit_script(script, filename)
     return edit_output(f"Ellipse drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
+
+
+async def draw_bevel_panel(
+    *,
+    filename: str = "",
+    layer_name: LayerRef,
+    frame_index: FrameIndex = 1,
+    x: int = 0,
+    y: int = 0,
+    width: PositiveInt,
+    height: PositiveInt,
+    preset: PanelPreset = "custom",
+    fill_color: HexColor | None = None,
+    top_left_color: HexColor | None = None,
+    bottom_right_color: HexColor | None = None,
+    border_color: HexColor | None = None,
+    bevel_width: NonnegativeInt | None = None,
+    corner_style: CornerStyle | None = None,
+    create_if_missing: bool = True,
+) -> ToolOutput[EditReceipt]:
+    """[Step 2: Draw — requires Step 1 project] Draw a pixel-art beveled UI panel or recessed slot.
+
+    Supports domain-neutral pixel bevel panels and built-in Minecraft UI presets
+    (`mc_slot`, `mc_panel`, `mc_button`). Any explicit color, bevel_width, or
+    corner_style parameter overrides the selected preset.
+
+    Args:
+        filename: Aseprite file to modify (optional; defaults to the session's active file)
+        layer_name: Layer name or group path to draw on
+        frame_index: Frame index starting at 1 (default 1)
+        x: Top-left x of the panel in canvas pixels (default 0)
+        y: Top-left y of the panel in canvas pixels (default 0)
+        width: Total panel width including border and bevel
+        height: Total panel height including border and bevel
+        preset: Palette/bevel preset: 'custom', 'mc_slot', 'mc_panel', or 'mc_button'
+        fill_color: Interior fill hex color (overrides preset)
+        top_left_color: Top and left bevel edge hex color (overrides preset)
+        bottom_right_color: Bottom and right bevel edge hex color (overrides preset)
+        border_color: Optional 1px outer border hex color (pass #00000000 to suppress a preset border)
+        bevel_width: Bevel edge thickness in pixels >= 0 (overrides preset)
+        corner_style: Outer corner treatment: 'square' or 'cut_1px' (overrides preset)
+        create_if_missing: Create a missing top-level layer and cel (default True)
+    """
+    filename = prepare_filename(filename)
+    patch = render_bevel_panel_image(
+        width,
+        height,
+        preset=preset,
+        fill_color=fill_color,
+        top_left_color=top_left_color,
+        bottom_right_color=bottom_right_color,
+        border_color=border_color,
+        bevel_width=bevel_width,
+        corner_style=corner_style,
+    )
+    execution = await stamp_rgba_patch(
+        filename, layer_name, frame_index, x, y, patch, create_if_missing=create_if_missing,
+    )
+    return edit_output(
+        f"Bevel panel ({preset}) drawn at ({x},{y}) {width}x{height} on '{layer_name}' frame {frame_index} in {filename}",
+        filename,
+        execution,
+        frame_index,
+    )
+
+
+async def draw_nine_slice_panel(
+    *,
+    filename: str = "",
+    layer_name: LayerRef,
+    frame_index: FrameIndex = 1,
+    x: int = 0,
+    y: int = 0,
+    width: PositiveInt,
+    height: PositiveInt,
+    slice_name: str,
+    source_filename: str = "",
+    source_frame: FrameIndex = 1,
+    source_layer: LayerRef | None = None,
+    fill_mode: NineSliceFillMode = "tile",
+    create_if_missing: bool = True,
+) -> ToolOutput[EditReceipt]:
+    """[Step 2: Draw — requires Step 1 project] Render an arbitrary-size panel from a 9-slice template with slice.center set.
+
+    Reads an existing named slice and its 9-patch center rectangle (created via
+    create_slice + set_slice_center), preserves the four corners at 1:1 pixel scale,
+    and tiles or stretches edges and center into the target rectangle.
+
+    Args:
+        filename: Target Aseprite file to draw on (optional; defaults to the session's active file)
+        layer_name: Target layer name or group path
+        frame_index: Target frame index starting at 1 (default 1)
+        x: Target top-left x in canvas pixels (default 0)
+        y: Target top-left y in canvas pixels (default 0)
+        width: Target panel width (must be at least left + right fixed corner widths)
+        height: Target panel height (must be at least top + bottom fixed corner heights)
+        slice_name: Name of the template slice whose center rect defines the 9-patch regions
+        source_filename: Optional template Aseprite file (defaults to target filename)
+        source_frame: Source frame index in template project, starting at 1 (default 1)
+        source_layer: Optional source image layer in template project (omit for visible composite)
+        fill_mode: How edges and center expand: 'tile' (pixel-exact repeat, default) or 'stretch'
+        create_if_missing: Create a missing top-level target layer and cel (default True)
+    """
+    target_file = prepare_filename(filename)
+    template_file = prepare_filename(source_filename, anchor=False) if source_filename else target_file
+    if not slice_name:
+        raise ToolError("slice_name cannot be empty")
+    source_img, center = await sample_nine_slice_template(template_file, slice_name, source_frame, source_layer)
+    rendered = render_nine_slice_image(source_img, center, width, height, fill_mode=fill_mode)
+    execution = await stamp_rgba_patch(
+        target_file, layer_name, frame_index, x, y, rendered, create_if_missing=create_if_missing,
+    )
+    return edit_output(
+        f"9-slice panel '{slice_name}' ({fill_mode}) drawn at ({x},{y}) {width}x{height} on '{layer_name}' frame {frame_index} in {target_file}",
+        target_file,
+        execution,
+        frame_index,
+    )

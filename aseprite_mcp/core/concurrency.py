@@ -210,6 +210,12 @@ def plan_resource_locks(tool_name: str, args: Mapping[str, Any]) -> list[tuple[s
         locks.append((_canonical_key(args.get("target_filename", ""), allow_active=False), True))
         return _merge_locks(locks)
 
+    if tool_name == "draw_nine_slice_panel":
+        locks.append((_canonical_key(args.get("filename", "")), True))
+        if source := args.get("source_filename"):
+            locks.append((_canonical_key(source, allow_active=False), False))
+        return _merge_locks(locks)
+
     if tool_name in EXPORT_TOOLS:
         locks.append((_canonical_key(args.get("filename", "")), False))
         for field in ("output_filename", "output_directory", "data_filename"):

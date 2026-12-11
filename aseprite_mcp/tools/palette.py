@@ -1,6 +1,6 @@
 import colorsys
 import json
-from typing import List
+from typing import List, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -255,24 +255,71 @@ async def apply_palette_preset(filename: str = "", *, preset: str) -> ToolOutput
     return edit_output(f"Palette preset '{preset}' ({len(colors)} colors) applied to {filename}", filename, None, None)
 
 
+def _cool_hue_direction(hue_degrees: float) -> float:
+    """Return +1 or -1 for the shortest angular path toward cool blue (~240 deg) from warm yellow (~52 deg)."""
+    return 1.0 if 52.0 < hue_degrees < 240.0 else -1.0
+
+
+def _distribute_ramp_lightness(
+    lightness: float,
+    steps: int,
+    lightness_range: float,
+    preserve_endpoint_contrast: bool,
+) -> list[tuple[float, float]]:
+    """Compute (u in [-1, 1], target_lightness) per ramp step."""
+    mid = (steps - 1) / 2.0
+    if not preserve_endpoint_contrast or lightness_range <= 0:
+        pairs: list[tuple[float, float]] = []
+        for index in range(steps):
+            u = (index - mid) / mid if mid > 0 else 0.0
+            nl = min(1.0, max(0.0, lightness + (u * 0.5) * lightness_range))
+            pairs.append((u, nl))
+        return pairs
+
+    max_hi = max(0.0, max(lightness, 0.985) - lightness) if lightness < 1.0 else 0.0
+    max_lo = max(0.0, lightness - min(lightness, 0.06)) if lightness > 0.0 else 0.0
+    hi_span = min(0.5 * lightness_range, max_hi)
+    lo_span = min(max_lo, lightness_range - hi_span)
+    if lo_span < 0.5 * lightness_range:
+        hi_span = min(max_hi, lightness_range - lo_span)
+
+    pairs = []
+    for index in range(steps):
+        if hi_span <= 1e-6 and lo_span > 1e-6 and steps > 1:
+            frac = index / (steps - 1)
+            pairs.append((frac - 1.0, (lightness - lo_span) + frac * lo_span))
+        elif lo_span <= 1e-6 and hi_span > 1e-6 and steps > 1:
+            frac = index / (steps - 1)
+            pairs.append((frac, lightness + frac * hi_span))
+        else:
+            u = (index - mid) / mid if mid > 0 else 0.0
+            nl = lightness if u == 0.0 else (lightness + u * lo_span if u < 0.0 else lightness + u * hi_span)
+            pairs.append((u, nl))
+    return pairs
+
+
 async def generate_color_ramp(
     base_color: str,
     steps: int = 5,
     hue_shift_degrees: float = 20,
     lightness_range: float = 0.5,
+    tone_mode: Literal["cool_shadow", "warm_shadow", "linear"] = "cool_shadow",
+    preserve_endpoint_contrast: bool = True,
 ) -> ToolOutput[list[str]]:
     """[Utility] Generate a shading ramp (dark to light) from a base color.
 
-    Produces the standard pixel-art shading technique of hue-shifting:
-    shadows lean cooler (hue shifted one way), highlights lean warmer.
-    Use the returned colors for shading instead of plain darker/lighter
-    versions of the same hue.
+    In `cool_shadow` mode (default), shadows rotate along the shortest color-wheel
+    arc toward cool blue/plum while highlights warm toward golden ivory, keeping
+    chroma controlled on light/pastel colors so off-whites do not turn muddy yellow.
+    Use `warm_shadow` to invert the temperature arc or `linear` for legacy direct hue rotation.
 
     Args:
-        base_color: Hex color the ramp is built around, e.g. "#D04648"
+        base_color: Hex color the ramp is built around, e.g. "#D04648" or "#F4E6D6"
         steps: Number of colors in the ramp, 2-16 (default 5)
-        hue_shift_degrees: Total hue rotation across the ramp (default 20)
+        hue_shift_degrees: Hue rotation span across the ramp (default 20; negative flips direction)
         lightness_range: Total lightness span across the ramp, 0-1 (default 0.5)
+        tone_mode: Temperature strategy: "cool_shadow" (default), "warm_shadow", or "linear"
+        preserve_endpoint_contrast: Redistribute highlight/shadow headroom on very light or dark bases so endpoints stay distinct instead of clamping repeatedly to #FFFFFF or #000000 (default True)
 
     Returns:
         JSON array of hex colors ordered darkest to lightest.
@@ -284,23 +331,58 @@ async def generate_color_ramp(
         raise ToolError("steps must be between 2 and 16")
     if not (0 <= lightness_range <= 1):
         raise ToolError("lightness_range must be between 0 and 1")
+    if tone_mode not in ("cool_shadow", "warm_shadow", "linear"):
+        raise ToolError("tone_mode must be 'cool_shadow', 'warm_shadow', or 'linear'")
 
     r, g, b = (c / 255 for c in rgb)
     h, l, s = colorsys.rgb_to_hls(r, g, b)
+    base_chroma = (1.0 - abs(2.0 * l - 1.0)) * s
+    lightness_steps = _distribute_ramp_lightness(l, steps, lightness_range, preserve_endpoint_contrast)
 
     ramp = []
-    mid = (steps - 1) / 2
-    for i in range(steps):
-        # t in [-0.5, 0.5]: negative = shadow side, positive = highlight side
-        t = (i - mid) / (steps - 1) if steps > 1 else 0
-        nh = (h - t * (hue_shift_degrees / 360)) % 1.0
-        nl = min(1.0, max(0.0, l + t * lightness_range))
-        # Shadows slightly more saturated, highlights slightly less
-        ns = min(1.0, max(0.0, s - t * 0.15))
+    if tone_mode == "linear":
+        for u, nl in lightness_steps:
+            t = u * 0.5
+            nh = (h - t * (hue_shift_degrees / 360)) % 1.0
+            ns = min(1.0, max(0.0, s - t * 0.15))
+            nr, ng, nb = colorsys.hls_to_rgb(nh, nl, ns)
+            ramp.append("#{:02X}{:02X}{:02X}".format(
+                round(nr * 255), round(ng * 255), round(nb * 255)))
+        return ToolOutput(summary="Generate color ramp completed", data=ramp)
+
+    cool_sign = _cool_hue_direction(h * 360.0)
+    if tone_mode == "warm_shadow":
+        cool_sign = -cool_sign
+    ambient_hue = 245.0 / 360.0 if tone_mode == "cool_shadow" else 42.0 / 360.0
+
+    for u, nl in lightness_steps:
+        t = u * 0.5
+        if base_chroma < 0.02:
+            if hue_shift_degrees == 0:
+                nh, nc = h, 0.0
+            else:
+                warm_neutral = (45.0 / 360.0) if tone_mode == "cool_shadow" else (230.0 / 360.0)
+                cool_neutral = (230.0 / 360.0) if tone_mode == "cool_shadow" else (45.0 / 360.0)
+                nh = cool_neutral if u < 0 else warm_neutral
+                nc = min(0.08, abs(u) * 0.06)
+        else:
+            nh = (h + (-t) * cool_sign * (hue_shift_degrees / 360.0)) % 1.0
+            nc = max(0.0, base_chroma * (1.0 - 0.10 * u) + (-0.04 * u if u < 0 else 0.0))
+
+        max_c = 1.0 - abs(2.0 * nl - 1.0)
+        ns = min(1.0, max(0.0, min(nc, max_c) / max_c)) if max_c > 1e-6 else 0.0
         nr, ng, nb = colorsys.hls_to_rgb(nh, nl, ns)
+
+        if u < 0 and hue_shift_degrees > 0:
+            pull = min(0.28, (-u) * (hue_shift_degrees / 60.0) * (1.0 - 0.5 * base_chroma))
+            ar, ag, ab = colorsys.hls_to_rgb(ambient_hue, nl, min(0.25, ns + 0.1))
+            nr = nr * (1.0 - pull) + ar * pull
+            ng = ng * (1.0 - pull) + ag * pull
+            nb = nb * (1.0 - pull) + ab * pull
+
         ramp.append("#{:02X}{:02X}{:02X}".format(
             round(nr * 255), round(ng * 255), round(nb * 255)))
-    return ToolOutput(summary='Generate color ramp completed', data=ramp)
+    return ToolOutput(summary="Generate color ramp completed", data=ramp)
 
 
 async def quantize_to_palette(

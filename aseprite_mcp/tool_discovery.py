@@ -236,13 +236,13 @@ def create_discovery_tools(extensions: dict[str, tuple[str, Tool]], core: dict[s
             next_offset=next_offset if next_offset < len(matches) else None,
         )
         return ToolOutput(
-            summary="Matching tools (call 'direct' tools by name; call 'call_tool' extensions via call_tool(name=..., arguments=...)).",
+            summary="Matching tools ('direct' tools are MCP tools on this server; 'call_tool' extensions run via call_tool(name=..., arguments=...)).",
             data=result_data,
             next=build_next_steps("search_tools", data=result_data),
         )
 
     async def call_tool(name: str, arguments: dict[str, Any], ctx: Context) -> ToolOutput[JsonValue]:
-        """[Discovery] Execute an extension tool (invocation='call_tool' from search_tools); core tools are called directly.
+        """[Discovery] Execute an extension tool (invocation='call_tool' from search_tools); MCP direct tools run via the host's MCP tool interface.
 
         Fetch the exact inputSchema and verified examples first via
         `search_tools(query="<tool_name>", detail="full", limit=1)`.

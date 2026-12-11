@@ -143,6 +143,8 @@ EXTENSION_TOOLS = {
     ),
     "drawing": (
         "draw_geometry",
+        "draw_bevel_panel",
+        "draw_nine_slice_panel",
     ),
     "fx": (
         "outline_cel",
@@ -182,7 +184,7 @@ EXTENSION_TOOLS = {
 
 TOOL_SEARCH_TERMS = {
     # Core authoring & review workflow terms
-    "create_canvas": ("建布", "新建画布", "初始化图层"),
+    "create_canvas": ("建布", "新建画布", "初始化图层", "分组", "嵌套图层", "layer_groups", "套装"),
     "draw_sprite_map": ("绘制", "修改", "擦除", "字符网格"),
     "draw_sprite_maps": ("绘制", "修改", "批量", "字符网格", "色板同步"),
     "get_sprite_map": ("读取网格", "参考图", "字符画", "reference", "png"),
@@ -207,6 +209,8 @@ TOOL_SEARCH_TERMS = {
     "outline_cel": ("描边", "轮廓", "外框", "outline", "border", "stroke"),
     "drop_shadow": ("投影", "落影", "阴影", "drop shadow", "cast shadow", "clipped shadow"),
     "draw_geometry": ("批量绘图", "几何绘制", "多边形路径", "batch geometry", "batch drawing"),
+    "draw_bevel_panel": ("UI面板", "斜角", "物品槽", "窗体框架", "按钮面板", "gui", "panel", "bevel", "mc_slot", "mc_panel"),
+    "draw_nine_slice_panel": ("九宫格", "九宫格绘制", "拉伸面板", "UI面板", "9-slice", "9-patch", "panel", "gui"),
     "adjust_hsl": ("色相", "色相偏移", "色相调整", "饱和度", "调色", "hue", "saturation", "hsl"),
     "adjust_hsl_native": ("色相", "饱和度", "调色", "明度", "hue", "saturation", "hsl"),
     "adjust_brightness_contrast": ("亮度", "对比度", "明暗", "提亮", "变暗", "brightness", "contrast", "darken", "lighten"),
@@ -265,6 +269,13 @@ TOOL_EXAMPLES = {
             "width": 16, "height": 16, "filename": "D:/art/potion.aseprite",
             "initial_layers": ["bottle_back", "potion_liquid", "bottle_front"],
             "palette": ["#1E1428", "#6DC2CA", "#DEEED6"],
+        },
+        {
+            "width": 16, "height": 64, "filename": "D:/art/cat_armor_set.aseprite",
+            "layer_groups": [
+                {"name": "helmet", "layers": ["base", "shade", "highlight", "accents", "outline"]},
+                {"name": "chestplate", "layers": ["base", "shade", "highlight", "accents", "outline"]},
+            ],
         },
     ],
     "draw_sprite_maps": [
@@ -329,7 +340,10 @@ TOOL_EXAMPLES = {
     ],
     "get_color_stats": [{"filename": "D:/art/vanilla_potion.png", "top": 16}],
     "extract_palette": [{"filename": "D:/art/vanilla_potion.png", "max_colors": 16}],
-    "generate_color_ramp": [{"base_color": "#6DC2CA", "steps": 5, "hue_shift_degrees": 20, "lightness_range": 0.5}],
+    "generate_color_ramp": [
+        {"base_color": "#6DC2CA", "steps": 5, "hue_shift_degrees": 20, "lightness_range": 0.5},
+        {"base_color": "#F4E6D6", "steps": 5, "tone_mode": "cool_shadow", "preserve_endpoint_contrast": True},
+    ],
     "outline_native": [{"layer_name": "body", "frame_index": 1, "color": "#1E1428", "place": "outside", "matrix": "circle"}],
     "outline_cel": [{"layer_name": "body", "frame_index": 1, "color": "#1E1428", "include_diagonals": False}],
     "drop_shadow": [{"layer_name": "quill_pen", "frame_index": 1, "shadow_layer": "quill_shadow",
@@ -340,6 +354,16 @@ TOOL_EXAMPLES = {
         {"kind": "path", "layer_name": "quill", "color": "#D2AB64",
          "points": [{"x": 38, "y": 39}, {"x": 45, "y": 33}, {"x": 55, "y": 22}]},
     ]}],
+    "draw_bevel_panel": [
+        {"layer_name": "slots", "frame_index": 1, "x": 7, "y": 7, "width": 18, "height": 18, "preset": "mc_slot"},
+        {"layer_name": "window", "frame_index": 1, "x": 0, "y": 0, "width": 64, "height": 48, "preset": "mc_panel"},
+    ],
+    "draw_nine_slice_panel": [
+        {
+            "layer_name": "dialog", "frame_index": 1, "x": 4, "y": 4, "width": 48, "height": 28,
+            "slice_name": "panel", "source_filename": "D:/art/ui_template.aseprite", "fill_mode": "tile",
+        },
+    ],
     "adjust_hsl_native": [{"layer_name": "body", "frame_index": 1, "hue": 15, "saturation": 10, "lightness": 12}],
     "adjust_hsl": [{"layer_name": "body", "frame_index": 1, "hue_shift": -15, "saturation_shift": 10, "lightness_shift": 8}],
     "adjust_brightness_contrast": [{"layer_name": "body", "frame_index": 1, "brightness": 15, "contrast": 10}],

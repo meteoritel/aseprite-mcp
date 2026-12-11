@@ -108,6 +108,15 @@ class SpriteLayerRule(ContractModel):
     mapping: dict[Character, Character] = Field(description="Source grid character to palette character painted on this layer.")
 
 
+class LayerGroupSpec(ContractModel):
+    name: Annotated[str, Field(min_length=1, description="Name of the layer group.")]
+    layers: Annotated[list[Annotated[str, Field(min_length=1)]], Field(default_factory=list, description="Child image layer names inside this group, ordered bottom to top.")]
+    groups: Annotated[list["LayerGroupSpec"], Field(default_factory=list, description="Optional nested child layer groups, ordered bottom to top.")]
+
+
+LayerGroupSpec.model_rebuild()
+
+
 def _simplify_input_schema(node: Any) -> Any:
     """Collapse simple nullable `anyOf` branches into JSON Schema 2020-12 `type: [T, "null"]`."""
     if isinstance(node, list):

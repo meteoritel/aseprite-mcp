@@ -30,12 +30,12 @@ def test_startup_requires_readable_nonempty_instructions(tmp_path, resource):
 def test_companion_skill_bundle_is_valid(tmp_path):
     root = Path(__file__).resolve().parents[2]
     assert not (root / "SKILL.md").exists()
-    skill = root / "skills" / "aseprite-mcp" / "SKILL.md"
-    mc_ref = root / "skills" / "aseprite-mcp" / "references" / "minecraft-textures.md"
+    skill = root / "skills" / "aseprite-mcp-use" / "SKILL.md"
+    mc_ref = root / "skills" / "aseprite-mcp-use" / "references" / "minecraft-textures.md"
     assert skill.is_file() and mc_ref.is_file()
     text = skill.read_text(encoding="utf-8")
     assert text.startswith("---\n")
     frontmatter = text.split("---\n", 2)[1]
-    assert "name: aseprite-mcp" in frontmatter
+    assert "name: aseprite-mcp-use" in frontmatter
     assert "description:" in frontmatter
     assert "references/minecraft-textures.md" in text

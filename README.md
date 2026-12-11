@@ -10,7 +10,7 @@
 - **导出交付**：输出 PNG、GIF、精灵表及 Minecraft Java Edition 纹理。单件静态纹理默认发布 PNG，动画和命名切片同时发布 `.png.mcmeta`。
 - **文字与瓦片**：绘制文字，编辑 tilemap 和 slice。
 
-核心工具的定义由 MCP `tools/list` 提供。`search_tools` 浏览目录和调用入口，指定 `detail="full"` 可查参数和示例。配套的运行时指令与独立安装技能见 [运行指令](aseprite_mcp/instructions.md) 与 [配套 Skill](skills/aseprite-mcp/SKILL.md)。
+核心工具的定义由 MCP `tools/list` 提供。`search_tools` 浏览目录和调用入口，指定 `detail="full"` 可查参数和示例。配套的运行时指令与独立安装技能见 [运行指令](aseprite_mcp/instructions.md) 与 [配套 Skill](skills/aseprite-mcp-use/SKILL.md)。
 
 ## 安装与配置
 
@@ -20,7 +20,7 @@
 uv sync --locked
 ```
 
-项目从源码目录运行，服务会加载包内的 [instructions.md](aseprite_mcp/instructions.md) 作为 MCP `instructions`；如需在客户端中独立安装配套工作流指南，可安装或链接 [skills/aseprite-mcp](skills/aseprite-mcp/SKILL.md)。
+项目从源码目录运行，服务会加载包内的 [instructions.md](aseprite_mcp/instructions.md) 作为 MCP `instructions`；如需在客户端中独立安装配套工作流指南，可安装或链接 [skills/aseprite-mcp-use](skills/aseprite-mcp-use/SKILL.md)。
 
 在支持 `mcpServers` 的客户端中添加以下配置，将占位路径替换为本机绝对路径。
 

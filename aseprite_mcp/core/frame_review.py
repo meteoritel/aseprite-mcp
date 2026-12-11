@@ -93,20 +93,20 @@ type GridMode = Literal["full", "composite", "none"]
 class EditReview(ContractModel):
     frame_index: FrameIndex
     region: Region | None = None
+    layer_name: LayerRef | None = None
     layer_names: ReviewLayers | None = None
+    preview_mode: PreviewMode = "composite"
+    palette: Palette | None = None
     before_id: str | None = None
     backgrounds: ReviewBackgrounds | None = None
     preview_scale: PreviewScale = "auto"
     thumbnail_sizes: list[ThumbnailSize] | None = None
+    show_grid: bool = False
+    grid_mode: GridMode = "none"
     save_preview_to: str = ""
 
 
 class FrameReviewOptions(EditReview):
-    palette: Palette | None = None
-    layer_name: LayerRef | None = None
-    preview_mode: PreviewMode = "composite"
-    show_grid: bool = False
-    grid_mode: GridMode = "none"
     before: FrameReviewSnapshot | None = None
 
 

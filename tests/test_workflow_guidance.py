@@ -158,14 +158,58 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
             "draw_sprite_maps",
             palette={"B": "#00ff00"},
             maps=[{"layer_name": "detail", "frame_index": 1, "rows": ["B"]}],
-            review={"frame_index": 1, "before_id": snap_id},
+            review={
+                "frame_index": 1,
+                "before_id": snap_id,
+                "grid_mode": "none",
+                "show_grid": True,
+            },
         )
         new_snap = step2_reviewed["data"]["review"]["snapshot_id"]
         assert [(item["tool"], item["step"]) for item in step2_reviewed["next"]] == [
             ("draw_sprite_maps", 2),
             ("export_frame", 4),
         ]
+        assert step2_reviewed["next"][0]["args"]["filename"] == str(project)
         assert step2_reviewed["next"][0]["args"]["review"]["before_id"] == new_snap
+
+        # Inline review also supports layer_name, preview_mode="both", palette, and grid_mode="full".
+        step2_layer_reviewed = invoke(
+            "draw_sprite_maps",
+            palette={"B": "#00ff00"},
+            maps=[{"layer_name": "detail", "frame_index": 1, "rows": ["B"]}],
+            review={
+                "frame_index": 1,
+                "layer_name": ["detail"],
+                "preview_mode": "both",
+                "palette": {"B": "#00ff00"},
+                "grid_mode": "full",
+            },
+        )
+        assert step2_layer_reviewed["data"]["review"]["cel"]["edit"] is not None
+        assert len(step2_layer_reviewed["data"]["review"]["previews"]) == 2
+
+        # Inline review on run_lua_script also accepts grid_mode.
+        lua_reviewed = invoke(
+            "run_lua_script",
+            filename=str(project),
+            script='print("ok")',
+            review={"frame_index": 1, "grid_mode": "composite"},
+        )
+        assert lua_reviewed["data"]["review"]["map"] is not None
+
+        # Creating a second project reports the active_file switch and pins next[*].args.filename.
+        second_project = tmp_path / "second.aseprite"
+        grouped = invoke(
+            "create_canvas",
+            width=16,
+            height=16,
+            filename=str(second_project),
+            layer_groups=[{"name": "helmet", "layers": ["base", "outline"]}],
+        )
+        assert str(project) in grouped["summary"]
+        assert grouped["next"][0]["args"]["filename"] == str(second_project)
+        assert grouped["next"][0]["args"]["maps"][0]["layer_name"] == ["helmet", "base"]
 
         # Step 2 with failed inline review -> next falls back to Step 3 review_frame.
         step2_review_fail = invoke(

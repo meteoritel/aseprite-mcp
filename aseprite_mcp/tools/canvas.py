@@ -5,11 +5,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..core.commands import lua_escape
-from ..core.contracts import FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
+from ..core.contracts import FrameIndex, HexColor, LayerGroupSpec, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_script, new_canvas_lua, new_project_path, parse_palette_colors, set_palette_lua
 from ..core.lua import FIND_LAYER, LAYER_NAMES, lua_layer_ref
 from ..core.results import CreateCanvasReceipt, EditReceipt
-from ..core.state import prepare_filename, set_active_file
+from ..core.state import anchor_created_project, prepare_filename
 from ..core.workflow import build_next_steps
 
 async def create_canvas(
@@ -19,13 +19,14 @@ async def create_canvas(
     filename: str,
     overwrite: bool = False,
     initial_layers: Annotated[list[str], Field(min_length=1)] | None = None,
+    layer_groups: Annotated[list[LayerGroupSpec], Field(min_length=1)] | None = None,
     palette: Annotated[list[HexColor], Field(min_length=1)] | None = None,
 ) -> ToolOutput[CreateCanvasReceipt]:
     """[Step 1: Init] Create and anchor a new .aseprite/.ase project (call BEFORE Step 2/3/4 tools).
 
     Minimal call: {"width": 16, "height": 16, "filename": "D:/art/sprite.aseprite", "initial_layers": ["base", "detail"]}.
-    Pass `initial_layers` and `palette` to build a multi-layer project with its
-    stored palette in one invocation. To split a composite ASCII grid into editable
+    Pass `initial_layers`, `layer_groups`, and `palette` to build a multi-layer or grouped project
+    with its stored palette in one invocation. To split a composite ASCII grid into editable
     layers in one step, use `call_tool("create_layered_sprite", ...)`.
     Next: Step 2 (`draw_sprite_maps` / `draw_sprite_map`).
 
@@ -35,7 +36,8 @@ async def create_canvas(
         filename: Project path ending in .aseprite or .ase (absolute, or relative when ASEPRITE_MCP_WORKSPACE is configured).
             An omitted extension becomes .aseprite. The saved project becomes the active file.
         overwrite: Replace an existing native project (default False)
-        initial_layers: Unique top-level layer names, listed bottom to top. Omit to use Aseprite's default layer.
+        initial_layers: Unique top-level layer names, listed bottom to top. Omit when using only layer_groups or Aseprite's default layer.
+        layer_groups: Optional top-level layer groups with nested child layers or subgroups, listed bottom to top (e.g. [{"name": "helmet", "layers": ["base", "shade", "outline"]}]).
         palette: Optional ordered list of hex colors (#RGB, #RGBA, #RRGGBB or #RRGGBBAA) stored as the project palette.
     """
     if width <= 0 or height <= 0:
@@ -48,8 +50,14 @@ async def create_canvas(
         if not palette:
             raise ToolError("palette must contain at least one color")
         palette_lua = set_palette_lua(parse_palette_colors(palette))
-    script = FIND_LAYER + new_canvas_lua(width, height, initial_layers) + palette_lua + """
-    for _, layer in ipairs(spr.layers) do remember_target(layer) end
+    script = FIND_LAYER + new_canvas_lua(width, height, initial_layers, layer_groups) + palette_lua + """
+    local function record_layers(layers)
+        for _, layer in ipairs(layers) do
+            remember_target(layer)
+            if layer.isGroup then record_layers(layer.layers) end
+        end
+    end
+    record_layers(spr.layers)
     save_project(spr)
     """
     if palette is not None:
@@ -57,14 +65,14 @@ async def create_canvas(
 
     execution = await execute_edit_script(script, output_filename=filename)
 
-    set_active_file(filename)
+    notice = anchor_created_project(filename)
     receipt = CreateCanvasReceipt(
         filename=filename,
         layer_paths=execution.layer_paths,
         palette_size=int(execution.stdout) if palette is not None else None,
     )
     return ToolOutput(
-        summary=f"Canvas created: {filename} (anchored as active file for single-file calls; pass explicit filename for parallel multi-file workflows).",
+        summary=f"Canvas created: {filename} ({notice}).",
         data=receipt,
         next=build_next_steps("create_canvas", data=receipt),
     )

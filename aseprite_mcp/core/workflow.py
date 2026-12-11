@@ -94,6 +94,14 @@ def _attr(obj: Any, key: str, default: Any = None) -> Any:
 def _first_layer(data: Any) -> str | list[str]:
     paths = _attr(data, "layer_paths") or []
     if paths:
+        tuple_paths = [tuple(path) for path in paths if isinstance(path, list) and path]
+        for path in paths:
+            if not isinstance(path, list) or not path:
+                continue
+            prefix = tuple(path)
+            is_group_prefix = any(len(other) > len(prefix) and other[:len(prefix)] == prefix for other in tuple_paths)
+            if not is_group_prefix:
+                return path[0] if len(path) == 1 else path
         first = paths[0]
         if isinstance(first, list) and len(first) == 1:
             return first[0]
@@ -115,7 +123,26 @@ def _frame_from_args(arguments: Mapping[str, Any] | None, data: Any) -> int:
     return 1
 
 
-def _inline_review_next(data: Any, frame: int, layer_hint: str | list[str]) -> list[NextStep]:
+def _resolve_target_filename(arguments: Mapping[str, Any] | None, data: Any) -> str | None:
+    filename = _attr(data, "filename")
+    if isinstance(filename, str) and filename:
+        return filename
+    if arguments:
+        arg_filename = arguments.get("filename")
+        if isinstance(arg_filename, str) and arg_filename:
+            return arg_filename
+    return None
+
+
+def _with_filename(args: dict[str, Any], filename: str | None) -> dict[str, Any]:
+    if filename:
+        return {"filename": filename, **args}
+    return args
+
+
+def _inline_review_next(
+    data: Any, frame: int, layer_hint: str | list[str], target_filename: str | None = None,
+) -> list[NextStep]:
     review_payload = _attr(data, "review")
     if review_payload is None:
         return []
@@ -125,7 +152,7 @@ def _inline_review_next(data: Any, frame: int, layer_hint: str | list[str]) -> l
                 tool="review_frame",
                 step=STEP_REVIEW,
                 when="inline review failed after write; retry review separately",
-                args={"frame_index": frame},
+                args=_with_filename({"frame_index": frame}, target_filename),
             )
         ]
     snapshot_id = _attr(review_payload, "snapshot_id")
@@ -137,16 +164,16 @@ def _inline_review_next(data: Any, frame: int, layer_hint: str | list[str]) -> l
             tool="draw_sprite_maps",
             step=STEP_EDIT,
             when="iterate on layers and compare against the latest snapshot",
-            args={
+            args=_with_filename({
                 "maps": [{"layer_name": layer_hint, "frame_index": frame, "rows": ["."]}],
                 "review": review_arg,
-            },
+            }, target_filename),
         ),
         NextStep(
             tool="export_frame",
             step=STEP_EXPORT,
             when="export the reviewed frame once pixels are finalized",
-            args={"frame_index": frame, "output_filename": "output.png", "scale": 1},
+            args=_with_filename({"frame_index": frame, "output_filename": "output.png", "scale": 1}, target_filename),
         ),
     ]
 
@@ -161,6 +188,8 @@ def build_next_steps(
     if tool_name in _TERMINAL_EXPORTS:
         return []
 
+    target_filename = _resolve_target_filename(arguments, data)
+
     if tool_name == "create_canvas":
         first_layer = _first_layer(data)
         return [
@@ -168,16 +197,16 @@ def build_next_steps(
                 tool="draw_sprite_maps",
                 step=STEP_EDIT,
                 when="draw pixels onto the initialized layers",
-                args={
+                args=_with_filename({
                     "palette": {"A": "#000000"},
                     "maps": [{"layer_name": first_layer, "frame_index": 1, "rows": ["A"]}],
-                },
+                }, target_filename),
             ),
             NextStep(
                 tool="add_frame",
                 step=STEP_EDIT,
                 when="add another animation frame if animating",
-                args={},
+                args=_with_filename({}, target_filename),
             ),
         ]
 
@@ -188,16 +217,16 @@ def build_next_steps(
                 tool="review_frame",
                 step=STEP_REVIEW,
                 when="visually inspect the created layered sprite",
-                args={"frame_index": 1, "preview_scale": "auto", "grid_mode": "none"},
+                args=_with_filename({"frame_index": 1, "preview_scale": "auto", "grid_mode": "none"}, target_filename),
             ),
             NextStep(
                 tool="draw_sprite_maps",
                 step=STEP_EDIT,
                 when="refine individual layers",
-                args={
+                args=_with_filename({
                     "palette": {"A": "#000000"},
                     "maps": [{"layer_name": first_layer, "frame_index": 1, "rows": ["A"]}],
-                },
+                }, target_filename),
             ),
         ]
 
@@ -247,10 +276,10 @@ def build_next_steps(
                 tool="draw_sprite_maps",
                 step=STEP_EDIT,
                 when="apply pixel refinements to layers",
-                args={
+                args=_with_filename({
                     "maps": [{"layer_name": layer_hint, "frame_index": frame, "rows": ["."]}],
                     **({"review": {"frame_index": frame, "before_id": snapshot_id}} if snapshot_id else {}),
-                },
+                }, filename),
             )
         ]
         if snapshot_id:
@@ -259,7 +288,7 @@ def build_next_steps(
                     tool="review_frame",
                     step=STEP_REVIEW,
                     when="verify pixel changes against this baseline after editing",
-                    args={"frame_index": frame, "before_id": snapshot_id, "grid_mode": "none"},
+                    args=_with_filename({"frame_index": frame, "before_id": snapshot_id, "grid_mode": "none"}, filename),
                 )
             )
         steps.append(
@@ -267,7 +296,7 @@ def build_next_steps(
                 tool="export_frame",
                 step=STEP_EXPORT,
                 when="export the reviewed frame as a PNG",
-                args={"frame_index": frame, "output_filename": "output.png", "scale": 1},
+                args=_with_filename({"frame_index": frame, "output_filename": "output.png", "scale": 1}, filename),
             )
         )
         return steps
@@ -292,16 +321,16 @@ def build_next_steps(
         frame = 1
         if arguments and isinstance(arguments.get("review"), Mapping):
             frame = arguments["review"].get("frame_index") or 1
-        inline = _inline_review_next(data, frame, "Layer 1")
+        inline = _inline_review_next(data, frame, "Layer 1", target_filename)
         if inline:
             return inline
-        if (arguments and arguments.get("filename")) or _attr(data, "filename"):
+        if target_filename:
             return [
                 NextStep(
                     tool="review_frame",
                     step=STEP_REVIEW,
                     when="inspect sprite pixels if the script modified a project",
-                    args={"frame_index": 1},
+                    args=_with_filename({"frame_index": 1}, target_filename),
                 )
             ]
         return []
@@ -309,7 +338,7 @@ def build_next_steps(
     if tool_name == "draw_sprite_maps":
         frame = _frame_from_args(arguments, data)
         layer_hint = _first_layer(data)
-        inline = _inline_review_next(data, frame, layer_hint)
+        inline = _inline_review_next(data, frame, layer_hint, target_filename)
         if inline:
             return inline
         return [
@@ -317,13 +346,13 @@ def build_next_steps(
                 tool="review_frame",
                 step=STEP_REVIEW,
                 when="inspect the composite preview and capture snapshot_id",
-                args={"frame_index": frame, "preview_scale": "auto", "grid_mode": "none"},
+                args=_with_filename({"frame_index": frame, "preview_scale": "auto", "grid_mode": "none"}, target_filename),
             ),
             NextStep(
                 tool="export_frame",
                 step=STEP_EXPORT,
                 when="export frame once reviewed",
-                args={"frame_index": frame, "output_filename": "output.png", "scale": 1},
+                args=_with_filename({"frame_index": frame, "output_filename": "output.png", "scale": 1}, target_filename),
             ),
         ]
 
@@ -350,13 +379,13 @@ def build_next_steps(
                 tool="draw_sprite_maps",
                 step=STEP_EDIT,
                 when="edit target layers or frames",
-                args={"maps": [{"layer_name": "Layer 1", "frame_index": frame, "rows": ["."]}]},
+                args=_with_filename({"maps": [{"layer_name": "Layer 1", "frame_index": frame, "rows": ["."]}]}, target_filename),
             ),
             NextStep(
                 tool="review_frame",
                 step=STEP_REVIEW,
                 when="visually preview the frame",
-                args={"frame_index": frame},
+                args=_with_filename({"frame_index": frame}, target_filename),
             ),
         ]
 
@@ -457,13 +486,13 @@ def build_next_steps(
                 tool="draw_sprite_maps",
                 step=STEP_EDIT,
                 when="draw into the added layer or frame",
-                args={"palette": {"A": "#000000"}, "maps": [{"layer_name": layer_hint, "frame_index": 1, "rows": ["A"]}]},
+                args=_with_filename({"palette": {"A": "#000000"}, "maps": [{"layer_name": layer_hint, "frame_index": 1, "rows": ["A"]}]}, target_filename),
             ),
             NextStep(
                 tool="review_frame",
                 step=STEP_REVIEW,
                 when="inspect the updated sprite",
-                args={"frame_index": 1},
+                args=_with_filename({"frame_index": 1}, target_filename),
             ),
         ]
 
@@ -473,12 +502,12 @@ def build_next_steps(
             tool="review_frame",
             step=STEP_REVIEW,
             when="inspect the edited frame",
-            args={"frame_index": frame, "preview_scale": "auto", "grid_mode": "none"},
+            args=_with_filename({"frame_index": frame, "preview_scale": "auto", "grid_mode": "none"}, target_filename),
         ),
         NextStep(
             tool="export_frame",
             step=STEP_EXPORT,
             when="export the finalized frame",
-            args={"frame_index": frame, "output_filename": "output.png", "scale": 1},
+            args=_with_filename({"frame_index": frame, "output_filename": "output.png", "scale": 1}, target_filename),
         ),
     ]

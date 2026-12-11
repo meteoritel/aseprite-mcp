@@ -44,6 +44,15 @@ def set_active_file(filename: str) -> None:
     _active_file = filename
 
 
+def anchor_created_project(filename: str) -> str:
+    """Anchor a newly created project and return an active-file notice."""
+    previous = get_active_file()
+    set_active_file(filename)
+    if previous and os.path.normcase(previous) != os.path.normcase(filename):
+        return f"active file switched from {previous}; pass explicit filename on every call when editing multiple files"
+    return "anchored as active file for single-file calls; pass explicit filename for parallel multi-file workflows"
+
+
 def get_active_file() -> str | None:
     """Return the active file selected for this request."""
     return _request_active_file.get(_active_file)

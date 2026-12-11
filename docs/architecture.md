@@ -29,7 +29,7 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 ## 编辑、审阅与交付
 
-- **编辑**在暂存工程上生成结果，验证原生格式后发布。`create_canvas` 在同一次批处理中初始化图层和色板，并回显图层路径。`draw_sprite_maps` 聚合网格诊断后按输入顺序写入，可同步保存色板。分层创建在同一次批处理中把复合网格展开到各层。`draw_geometry` 复用单工具的多边形与路径光栅化，在一次提交中处理同帧操作。 [网格绘制](../aseprite_mcp/tools/sprite_map.py) · [几何绘制](../aseprite_mcp/core/geometry.py) · [原生提交](../aseprite_mcp/core/editing.py)
+- **编辑**在暂存工程上生成结果，验证原生格式后发布。`create_canvas` 在同一次批处理中初始化图层、嵌套图层组和色板，并回显完整图层路径。`draw_sprite_maps` 聚合网格诊断后按输入顺序写入，可同步保存色板。分层创建在同一次批处理中把复合网格展开到各层。`draw_geometry` 复用单工具的多边形与路径光栅化，在一次提交中处理同帧操作；UI 扩展（`draw_bevel_panel` 与 `draw_nine_slice_panel`）在本地生成像素斜角面板或按原生 `slice.center` 裁剪拉伸/平铺后，通过同一原生提交路径写入目标 cel。 [网格绘制](../aseprite_mcp/tools/sprite_map.py) · [几何绘制](../aseprite_mcp/core/geometry.py) · [UI 面板](../aseprite_mcp/core/ui_panel.py) · [原生提交](../aseprite_mcp/core/editing.py)
 - **审阅**在一次 Aseprite 批处理中采样可见合成和所选 cel，外部栅格图走 Pillow 只读路径。预览布局按整次请求的图像尺寸选择自动倍率，将不同背景、坐标刻度和缩略图合成 PNG。差异以原始 RGBA 计算，会话快照支持纯合成、图层子集与重排复审。独立帧审阅、Lua 与网格绘制的可选写后即审共用这一模块。联系表另行拼接多文件、多帧或多切片。 [帧审阅](../aseprite_mcp/core/frame_review.py) · [预览渲染](../aseprite_mcp/core/preview_render.py) · [会话快照](../aseprite_mcp/core/review_snapshots.py) · [联系表](../aseprite_mcp/tools/review.py)
 - **交付**在发布前校验图像及元数据。发布多个文件时，发生 I/O 错误会尝试恢复已替换的目标。Minecraft Java Edition 动画的 `.png.mcmeta` 表达播放顺序与时长。单件静态纹理默认只发布 PNG，`emit_mcmeta="always"` 同时发布空 sidecar。单帧切片从同一张原生渲染快照裁切各区域，为每张 PNG 写入静态 `.png.mcmeta`。 [导出](../aseprite_mcp/tools/export.py)
 

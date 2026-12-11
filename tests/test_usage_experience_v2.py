@@ -523,8 +523,125 @@ def test_bilingual_intent_discovery_and_guidance_bootstrapping():
             ("色阶", {"generate_color_ramp"}),
             ("文字", {"draw_text"}),
             ("补间", {"tween_cel_positions"}),
+            ("九宫格", {"create_slice", "set_slice_center", "draw_nine_slice_panel"}),
+            ("物品槽", {"draw_bevel_panel"}),
+            ("UI面板", {"draw_bevel_panel", "draw_nine_slice_panel"}),
         ]:
             reply = call(send, receive, "search_tools", {"query": query, "limit": 5})
             assert not reply["isError"], (query, reply)
             found = {item["name"] for item in reply["structuredContent"]["data"]["tools"]}
             assert found & expected_any, f"query={query!r} expected one of {expected_any}, got {found}"
+
+
+def test_create_canvas_layer_groups_and_isolation(tmp_path, monkeypatch):
+    project = tmp_path / "armor_set.aseprite"
+    observed = _observe_processes(monkeypatch)
+    created = payload(run(canvas.create_canvas(
+        16, 32, filename=str(project),
+        initial_layers=["bg"],
+        layer_groups=[
+            {"name": "helmet", "layers": ["base", "outline"]},
+            {"name": "armor", "layers": ["trim"], "groups": [{"name": "chest", "layers": ["base"]}]},
+        ],
+    )))
+    assert observed["lua"] == 1 and observed["commits"] == 1
+    info = payload(run(animation.get_sprite_info(str(project))))
+    assert created["layer_paths"] == [layer["path"] for layer in info["layers"]]
+    assert created["layer_paths"] == [
+        ["bg"],
+        ["helmet"],
+        ["helmet", "base"],
+        ["helmet", "outline"],
+        ["armor"],
+        ["armor", "trim"],
+        ["armor", "chest"],
+        ["armor", "chest", "base"],
+    ]
+
+    run(sprite_map.draw_sprite_maps(
+        filename=str(project),
+        palette={"A": "#f4e6d6", "B": "#6dc2ca"},
+        maps=[
+            {"layer_name": ["helmet", "base"], "frame_index": 1, "x": 4, "y": 4, "rows": ["AA"]},
+            {"layer_name": ["armor", "chest", "base"], "frame_index": 1, "x": 4, "y": 20, "rows": ["BB"]},
+        ],
+    ))
+    from aseprite_mcp.tools import fx
+    run(fx.outline_cel(filename=str(project), layer_name=["helmet", "base"], frame_index=1, color="#554455"))
+    img = frame_image(str(project), 1, tmp_path)
+    assert img.getpixel((3, 4)) == (0x55, 0x44, 0x55, 255)
+    assert img.getpixel((3, 20)) == (0, 0, 0, 0)
+
+    assert "Duplicate" in failure(canvas.create_canvas(
+        8, 8, filename=str(tmp_path / "dup.aseprite"),
+        initial_layers=["helmet"],
+        layer_groups=[{"name": "helmet", "layers": ["base"]}],
+    ))
+
+
+def test_color_ramp_cool_shadows_and_endpoint_contrast():
+    cream = payload(run(palette.generate_color_ramp("#F4E6D6", steps=5)))
+    assert len(cream) == 5
+    assert cream[2] == "#F4E6D6"
+    # Highlight steps stay distinct instead of clamping repeatedly to #FFFFFF.
+    assert cream[3] != cream[4] and cream[3] != "#FFFFFF"
+    # Shadow step cools toward taupe/mauve instead of turning dirty yellow (#E6CB88 where B << G).
+    sr, sg, sb = (int(cream[0][i:i + 2], 16) for i in (1, 3, 5))
+    assert sb >= sg - 8
+
+    white_ramp = payload(run(palette.generate_color_ramp("#FFFFFF", steps=5)))
+    assert white_ramp[-1] == "#FFFFFF" and len(set(white_ramp)) == 5
+
+    black_ramp = payload(run(palette.generate_color_ramp("#000000", steps=5)))
+    assert black_ramp[0] == "#000000" and len(set(black_ramp)) == 5
+
+    cool = payload(run(palette.generate_color_ramp("#6DC2CA", steps=5, tone_mode="cool_shadow")))
+    warm = payload(run(palette.generate_color_ramp("#6DC2CA", steps=5, tone_mode="warm_shadow")))
+    assert cool != warm and cool[2] == warm[2] == "#6DC2CA"
+
+    legacy = payload(run(palette.generate_color_ramp(
+        "#F4E6D6", steps=5, hue_shift_degrees=22, tone_mode="linear", preserve_endpoint_contrast=False,
+    )))
+    assert legacy[3] == legacy[4] == "#FFFFFF"
+
+
+def test_ui_bevel_and_nine_slice_panels_and_locks(tmp_path):
+    from aseprite_mcp.tools import drawing, pixel_read
+
+    template = tmp_path / "ui_template.aseprite"
+    target = tmp_path / "hud.aseprite"
+    run(canvas.create_canvas(16, 16, filename=str(template), initial_layers=["panel"]))
+    run(drawing.draw_bevel_panel(
+        filename=str(template), layer_name="panel", frame_index=1,
+        x=0, y=0, width=8, height=8, preset="mc_panel",
+    ))
+    run(slices.create_slice(filename=str(template), name="box", x=0, y=0, width=8, height=8))
+    run(slices.set_slice_center(filename=str(template), name="box", x=3, y=3, width=2, height=2))
+
+    run(canvas.create_canvas(64, 48, filename=str(target), initial_layers=["window", "slots"]))
+    run(drawing.draw_nine_slice_panel(
+        filename=str(target), layer_name="window", frame_index=1,
+        x=2, y=2, width=32, height=24, slice_name="box", source_filename=str(template), fill_mode="tile",
+    ))
+    run(drawing.draw_bevel_panel(
+        filename=str(target), layer_name="slots", frame_index=1,
+        x=6, y=5, width=18, height=18, preset="mc_slot",
+    ))
+
+    # Window outer corner at (2, 2) is cut_1px transparent; stepped corner (3, 3) is black border.
+    assert payload(run(pixel_read.get_pixel_color(filename=str(target), layer_name="window", frame_index=1, x=2, y=2)))["a"] == 0
+    assert payload(run(pixel_read.get_pixel_color(filename=str(target), layer_name="window", frame_index=1, x=3, y=3)))["hex"].lower() == "#000000"
+    # MC slot recessed top-left (#373737), bottom-right (#FFFFFF), interior (#8B8B8B), top-right corner (#8B8B8B).
+    assert payload(run(pixel_read.get_pixel_color(filename=str(target), layer_name="slots", frame_index=1, x=6, y=5)))["hex"].lower() == "#373737"
+    assert payload(run(pixel_read.get_pixel_color(filename=str(target), layer_name="slots", frame_index=1, x=23, y=5)))["hex"].lower() == "#8b8b8b"
+    assert payload(run(pixel_read.get_pixel_color(filename=str(target), layer_name="slots", frame_index=1, x=23, y=22)))["hex"].lower() == "#ffffff"
+    assert payload(run(pixel_read.get_pixel_color(filename=str(target), layer_name="slots", frame_index=1, x=10, y=10)))["hex"].lower() == "#8b8b8b"
+
+    from os.path import normcase
+    locks = plan_resource_locks("draw_nine_slice_panel", {"filename": str(target), "source_filename": str(template)})
+    assert locks == sorted([(normcase(str(target)), True), (normcase(str(template)), False)])
+
+    assert "smaller than 9-slice fixed border" in failure(drawing.draw_nine_slice_panel(
+        filename=str(target), layer_name="window", frame_index=1,
+        x=0, y=0, width=4, height=4, slice_name="box", source_filename=str(template),
+    ))

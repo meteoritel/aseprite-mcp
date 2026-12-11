@@ -10,11 +10,12 @@ import struct
 import tempfile
 
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import ValidationError
 
 from collections.abc import Iterable
 from .colors import parse_hex_color
 from .commands import AsepriteCommand, lua_escape
-from .contracts import NextStep, ToolOutput
+from .contracts import LayerGroupSpec, NextStep, ToolOutput
 from .results import EditReceipt
 from .state import get_configured_workspace_dir, prepare_filename
 from .workflow import build_next_steps
@@ -108,21 +109,97 @@ def set_palette_lua(rgba_colors: list[tuple[int, int, int, int]], sprite_var: st
 """
 
 
-def new_canvas_lua(width: int, height: int, layer_names: list[str] | None = None) -> str:
+def _normalize_layer_groups(
+    groups: list[LayerGroupSpec | dict],
+    sibling_names: set[str],
+    context: str,
+) -> list[dict]:
+    normalized: list[dict] = []
+    for raw_group in groups:
+        if isinstance(raw_group, LayerGroupSpec):
+            group = raw_group
+        else:
+            try:
+                group = LayerGroupSpec.model_validate(raw_group)
+            except ValidationError as exc:
+                raise ToolError(f"Invalid layer group specification {context}: {exc}") from exc
+        name = group.name
+        if not name.strip():
+            raise ToolError("Provide non-blank group names")
+        if name in sibling_names:
+            raise ToolError(f"Duplicate layer or group name {name!r} {context}")
+        sibling_names.add(name)
+        if not group.layers and not group.groups:
+            raise ToolError(f"Layer group {name!r} must define at least one child layer or subgroup")
+        children: list[str | dict] = []
+        child_names: set[str] = set()
+        for layer_name in group.layers:
+            if not layer_name.strip():
+                raise ToolError(f"Provide non-blank layer names inside group {name!r}")
+            if layer_name in child_names:
+                raise ToolError(f"Duplicate layer or group name {layer_name!r} inside group {name!r}")
+            child_names.add(layer_name)
+            children.append(layer_name)
+        if group.groups:
+            children.extend(_normalize_layer_groups(group.groups, child_names, f"inside group {name!r}"))
+        normalized.append({"name": name, "layers": children})
+    return normalized
+
+
+def new_canvas_lua(
+    width: int,
+    height: int,
+    layer_names: list[str] | None = None,
+    layer_groups: list[LayerGroupSpec] | None = None,
+) -> str:
     script = f"local spr = Sprite({width}, {height})\n"
-    if layer_names is None:
-        return script
-    if not layer_names or any(not name.strip() for name in layer_names):
-        raise ToolError("Provide at least one non-blank layer name")
-    if len(set(layer_names)) != len(layer_names):
-        raise ToolError("Layer names must be unique")
-    names = lua_escape(json.dumps(layer_names, ensure_ascii=False))
-    return script + f'''
+    if layer_names is not None:
+        if not layer_names or any(not name.strip() for name in layer_names):
+            raise ToolError("Provide at least one non-blank layer name")
+        if len(set(layer_names)) != len(layer_names):
+            raise ToolError("Layer names must be unique")
+
+    if layer_groups is None:
+        if layer_names is None:
+            return script
+        names = lua_escape(json.dumps(layer_names, ensure_ascii=False))
+        return script + f'''
     local initial_layers = json.decode("{names}")
     spr.layers[1].name = initial_layers[1]
     for index = 2, #initial_layers do
         spr:newLayer().name = initial_layers[index]
     end
+    '''
+
+    top_names = set(layer_names or ())
+    compiled_groups = _normalize_layer_groups(layer_groups, top_names, "at top level")
+    flat_names = lua_escape(json.dumps(layer_names or [], ensure_ascii=False))
+    groups_json = lua_escape(json.dumps(compiled_groups, ensure_ascii=False))
+    return script + f'''
+    local _initial_default = spr.layers[1]
+    local initial_layers = json.decode("{flat_names}")
+    local layer_groups = json.decode("{groups_json}")
+    for _, layer_name in ipairs(initial_layers) do
+        spr:newLayer().name = layer_name
+    end
+    local function build_group(spec, parent)
+        local grp = spr:newGroup()
+        grp.name = spec.name
+        if parent then grp.parent = parent end
+        for _, item in ipairs(spec.layers) do
+            if type(item) == "string" then
+                local lyr = spr:newLayer()
+                lyr.name = item
+                lyr.parent = grp
+            else
+                build_group(item, grp)
+            end
+        end
+    end
+    for _, group_spec in ipairs(layer_groups) do
+        build_group(group_spec, nil)
+    end
+    spr:deleteLayer(_initial_default)
     '''
 
 

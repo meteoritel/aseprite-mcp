@@ -20,7 +20,7 @@ from ..core.region_read import EMIT_REGION_PIXELS, FIND_REGION_CEL, lua_region, 
 from ..core.results import EditReceipt, SpriteMap
 from ..core.review_snapshots import ReviewSnapshots
 from ..core.sprite_grid import compile_layered_sprite, compile_sprite_map, encode_sprite_map, parse_sprite_map
-from ..core.state import prepare_filename, set_active_file
+from ..core.state import anchor_created_project, prepare_filename
 from ..core.workflow import build_next_steps
 
 def _ordered_sync_palette(palettes: list[Palette]) -> list[tuple[int, int, int, int]]:
@@ -245,8 +245,8 @@ async def create_layered_sprite(
     save_project(spr)
     '''
     execution = await execute_edit_script(script, output_filename=filename)
-    set_active_file(filename)
-    return edit_output("Layered sprite created", filename, execution, frame=1, tool_name="create_layered_sprite")
+    notice = anchor_created_project(filename)
+    return edit_output(f"Layered sprite created: {filename} ({notice})", filename, execution, frame=1, tool_name="create_layered_sprite")
 
 
 async def draw_sprite_map(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, rows: List[str], palette: Palette, x: int=0, y: int=0, transparent: Character='.', mirror_x: bool=False, mirror_y: bool=False, erase_transparent: bool=False, create_if_missing: bool=True, sync_palette: bool=False) -> ToolOutput[EditReceipt]:

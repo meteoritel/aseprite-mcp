@@ -104,3 +104,27 @@ def test_layer_and_tagged_sheet_delivery(sprite, tmp_path):
             assert (rect["w"], rect["h"]) == (64, 64)
             assert rgba.getpixel((rect["x"], rect["y"])) == corner
             assert rgba.getpixel((rect["x"] + 16, rect["y"] + 16)) == (208, 70, 72, 255)
+
+
+def test_gui_bevel_and_nine_slice_end_to_end(new_sprite, tmp_path):
+    filename = new_sprite(48, 32)
+    run(drawing.draw_bevel_panel(
+        filename=filename, layer_name="tpl", frame_index=1,
+        x=0, y=0, width=10, height=10, preset="mc_panel",
+    ))
+    run(slices.create_slice(filename=filename, name="win", x=0, y=0, width=10, height=10))
+    run(slices.set_slice_center(filename=filename, name="win", x=3, y=3, width=4, height=4))
+    run(drawing.draw_nine_slice_panel(
+        filename=filename, layer_name="panel", frame_index=1,
+        x=12, y=2, width=32, height=24, slice_name="win", fill_mode="stretch",
+    ))
+    run(drawing.draw_bevel_panel(
+        filename=filename, layer_name="slot", frame_index=1,
+        x=19, y=5, width=18, height=18, preset="mc_slot",
+    ))
+    rendered = frame_image(filename, 1, tmp_path)
+    assert rendered.getpixel((12, 2)) == (0, 0, 0, 0)
+    assert rendered.getpixel((13, 3)) == (0, 0, 0, 255)
+    assert rendered.getpixel((19, 5)) == (0x37, 0x37, 0x37, 255)
+    assert rendered.getpixel((36, 22)) == (255, 255, 255, 255)
+    assert rendered.getpixel((25, 10)) == (0x8B, 0x8B, 0x8B, 255)
