@@ -39,7 +39,7 @@ MAX_REVIEW_LAYERS = 8
 class ReviewedCel(ContractModel):
     layer_name: LayerPath
     status: Literal["exact", "missing_cel", "palette_capacity", "omitted"]
-    edit: SpriteMapEdit | None = Field(description="For an exact grid, pass a copy to draw_sprite_map with the original filename. Transparent cells erase pixels in this rectangle.")
+    edit: SpriteMapEdit | None = Field(description="For an exact grid, pass a copy to draw_sprite_maps(maps=[cel.edit]) with the original filename. Transparent cells erase pixels in this rectangle.")
 
 
 class FrameReviewSnapshot(ContractModel):

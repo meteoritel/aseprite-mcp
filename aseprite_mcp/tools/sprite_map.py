@@ -1,18 +1,17 @@
 """Compact character-grid editing and readback."""
 
 import json
-from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, List
+from typing import Annotated
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult
 from pydantic import Field, ValidationError
 
-from ..core.contracts import BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, LayerRef, NonnegativeInt, Palette, PositiveInt, Region, SpriteLayerRule, SpriteMapEdit, ToolOutput, image_tool_result
-from ..core.editing import EditExecution, compile_canvas_layers, edit_output, execute_edit_operation, new_project_path, parse_palette_colors
+from ..core.contracts import BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, LayerRef, NonnegativeInt, Palette, PositiveInt, Region, SpriteLayerRule, ToolOutput, image_tool_result
+from ..core.editing import compile_canvas_layers, edit_output, execute_edit_operation, new_project_path, parse_palette_colors
 from ..core.frame_review import EditReview, EditReviewResult, edit_and_sample, prepare_edit_review
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
@@ -49,6 +48,7 @@ async def draw_sprite_maps(
 ) -> Annotated[CallToolResult, ToolOutput[EditReceipt | ReviewedMapEdit]]:
     """Draw ordered character-grid maps across layers/frames in one atomic commit.
 
+    For one patch, pass maps=[cel.edit] from review_frame with the same filename.
     Pass `sync_palette=True` to write the used palette colors into the project's
     stored palette in the same process. For 1px outlines, HSL/brightness
     tuning, or two-color Bayer dither fills/gradients, call `search_tools` with
@@ -57,45 +57,31 @@ async def draw_sprite_maps(
     Args:
         filename: Project, defaulting to the active file.
         maps: Ordered grid edits. All frames must exist. New top-level layers follow first occurrence order.
-        palette: Shared character palette for this call. An explicit map palette replaces it for that map.
+        palette: Required for maps without their own palette. A map palette replaces the shared one.
         sync_palette: Write the batch's ordered palette colors into the sprite's stored palette in the same commit (default False).
         review: Optional inline review of the saved frame. If review fails after writing, retry review_frame using the same target.
     """
     filename = prepare_filename(filename)
     cache = ctx.request_context.lifespan_context if ctx is not None else None
     prepared_review = prepare_edit_review(filename, review, cache) if review is not None else None
+    frame, operation = _compile_sprite_maps(maps, palette, sync_palette)
+    summary = "Sprite maps applied in order"
     if prepared_review is None:
-        execution = await _apply_sprite_maps(filename, maps, palette=palette, sync_palette=sync_palette)
-        output = edit_output("Sprite maps applied in order", filename, execution, tool_name="draw_sprite_maps")
-        return image_tool_result(
-            ToolOutput(
-                summary=output.summary,
-                data=output.data,
-                next=build_next_steps("draw_sprite_maps", arguments={"maps": maps}, data=output.data),
-            ),
-            [],
-        )
+        execution = await execute_edit_operation("draw_sprite_maps", operation, filename)
+        return image_tool_result(edit_output(summary, filename, execution, frame), [])
+
     execution, reviewed, images = await edit_and_sample(
         prepared_review,
-        lambda options: _apply_sprite_maps(filename, maps, palette=palette, sync_palette=sync_palette, review=options),
+        lambda options: execute_edit_operation("draw_sprite_maps", operation, filename, review=options),
     )
-    output = edit_output("Sprite maps applied in order", filename, execution, tool_name="draw_sprite_maps")
-    reviewed_data = ReviewedMapEdit(**dict(output.data), **dict(reviewed))
-    return image_tool_result(
-        ToolOutput(
-            summary=output.summary,
-            data=reviewed_data,
-            next=build_next_steps("draw_sprite_maps", arguments={"maps": maps, "review": review}, data=reviewed_data),
-        ),
-        images,
-    )
+    receipt = ReviewedMapEdit(filename=filename, frame=frame, layer_paths=execution.layer_paths, **dict(reviewed))
+    steps = build_next_steps("draw_sprite_maps", arguments={"review": review}, data=receipt)
+    return image_tool_result(ToolOutput(summary=summary, data=receipt, next=steps), images)
 
 
-async def _apply_sprite_maps(
-    filename: str, maps: list[BatchSpriteMapEdit | SpriteMapEdit], *,
-    palette: Palette | None = None, sync_palette: bool,
-    review: Mapping[str, object] | None = None,
-) -> EditExecution:
+def _compile_sprite_maps(
+    maps: list[BatchSpriteMapEdit], palette: Palette | None, sync_palette: bool,
+) -> tuple[int, dict[str, object]]:
     if not maps:
         raise ToolError("maps must contain at least one map")
     compiled = []
@@ -104,7 +90,7 @@ async def _apply_sprite_maps(
     if palette:
         used_palettes.append(palette)
     for index, item in enumerate(maps):
-        if not isinstance(item, (BatchSpriteMapEdit, SpriteMapEdit)):
+        if not isinstance(item, BatchSpriteMapEdit):
             try:
                 item = BatchSpriteMapEdit.model_validate(item)
             except ValidationError as exc:
@@ -135,7 +121,7 @@ async def _apply_sprite_maps(
         extra = f"\n- ... and {len(errors) - len(shown)} more map error(s)" if len(errors) > len(shown) else ""
         raise ToolError(f"Invalid sprite maps ({len(errors)} error(s)):\n- " + "\n- ".join(shown) + extra)
     colors = _ordered_sync_palette(used_palettes) if sync_palette else []
-    return await execute_edit_operation("draw_sprite_maps", {"edits": compiled, "palette": colors}, filename, review=review)
+    return compiled[0]["frame"], {"edits": compiled, "palette": colors}
 
 
 async def create_layered_sprite(
@@ -179,41 +165,6 @@ async def create_layered_sprite(
     return edit_output(f"Layered sprite created: {filename} ({notice})", filename, execution, frame=1, tool_name="create_layered_sprite")
 
 
-async def draw_sprite_map(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, rows: List[str], palette: Palette, x: int=0, y: int=0, transparent: Character='.', mirror_x: bool=False, mirror_y: bool=False, erase_transparent: bool=False, create_if_missing: bool=True, sync_palette: bool=False) -> ToolOutput[EditReceipt]:
-    """Draw a single region from a character-grid map using flat arguments.
-
-    Use an RGB project. For a reviewed cel, pass a copy of cel.edit from
-    review_frame and the project filename. The edit grid erases transparent
-    cells inside its rectangle and leaves pixels outside it intact. Next: Step 3 (`review_frame`).
-
-    Args:
-        filename: Aseprite file to modify (optional; defaults to the session's active file)
-        layer_name: Layer to draw on
-        frame_index: Frame index starting at 1
-        rows: Grid rows, top to bottom; every row must be the same length
-        palette: Character -> hex colour (#RGB, #RGBA, #RRGGBB or #RRGGBBAA)
-        x: Sprite-global x of the grid's top-left cell (default 0)
-        y: Sprite-global y of the grid's top-left cell (default 0)
-        transparent: Character meaning "no pixel here" (default ".")
-        mirror_x: Also draw every cell at its left-right reflection, so a symmetric sprite only has to be authored once. The mirror is in place: the grid keeps its width, so author the full width with the far half left as `transparent`
-        mirror_y: Also draw every cell at its top-bottom reflection (in place)
-        erase_transparent: Clear transparent cells instead of leaving them
-        create_if_missing: Create the layer (top-level names only) and cel if they don't exist
-        sync_palette: Write the palette colors into the sprite's stored palette in the same commit (default False)
-    """
-    try:
-        edit = SpriteMapEdit(
-            layer_name=layer_name, frame_index=frame_index, rows=rows, palette=palette,
-            x=x, y=y, transparent=transparent, mirror_x=mirror_x, mirror_y=mirror_y,
-            erase_transparent=erase_transparent, create_if_missing=create_if_missing,
-        )
-    except ValidationError as exc:
-        raise ToolError(f"Invalid sprite map: {exc}") from exc
-    filename = prepare_filename(filename)
-    execution = await _apply_sprite_maps(filename, [edit], sync_palette=sync_palette)
-    return edit_output("Sprite maps applied in order", filename, execution, frame_index)
-
-
 class _MapSample(ContractModel):
     layer_path: list[str]
 
@@ -240,7 +191,7 @@ async def get_sprite_map(
     starting Aseprite or changing the active file (omit `width`/`height` to read
     the full reference image).
 
-    Reuse rows, palette, transparent and the origin for draw_sprite_map.
+    Reuse rows, palette, transparent and the origin in draw_sprite_maps(maps=[...]).
     Set erase_transparent=true to round-trip removed pixels. To compare
     successive grids, pass the previous palette to keep character assignments.
 

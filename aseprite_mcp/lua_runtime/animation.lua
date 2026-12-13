@@ -77,6 +77,7 @@ end
 function animation.add_frames(args, output)
     local spr = assert(app.activeSprite, "No active sprite")
 
+    local first_added = #spr.frames + 1
     app.transaction(function()
         for _ = 1, args.count do
             local frame = spr:newFrame()
@@ -84,7 +85,7 @@ function animation.add_frames(args, output)
         end
     end)
 
-    return project.save(spr, output, {})
+    return project.save(spr, output, {}, first_added)
 end
 
 function animation.set_frame_duration_all(args, output)
@@ -147,6 +148,7 @@ function animation.duplicate_frame_range(args, output)
     for fi = first, last do
         snapshots[#snapshots + 1] = {cels=snapshot_frame(spr, spr.frames[fi]), duration=spr.frames[fi].duration}
     end
+    local first_added = #spr.frames + 1
     app.transaction(function()
         for repetition = 1, args.times do
             for _, snapshot in ipairs(snapshots) do
@@ -156,7 +158,7 @@ function animation.duplicate_frame_range(args, output)
             end
         end
     end)
-    return project.save(spr, output, {})
+    return project.save(spr, output, {}, first_added)
 end
 
 function animation.set_cel_position(args, output)
@@ -292,7 +294,7 @@ function animation.copy_cel(args, output)
     local spr = assert(app.activeSprite, "No active sprite")
     local src, dst = args.source_frame, args.target_frame
     if src < 1 or src > #spr.frames then error("Source frame out of range") end
-    if dst < 1 or (dst > #spr.frames and not args.create_target_frame) then error("Target frame out of range. Tip: call add_frame first or enable create_target_frame.") end
+    if dst < 1 or (dst > #spr.frames and not args.create_target_frame) then error("Target frame out of range. Tip: call add_frames first or enable create_target_frame.") end
     local layer = layers.find(spr, args.layer_name)
     if not layer then error(("Layer '" .. layers.ref_text(args.layer_name) .. "' not found. Existing layers: [") .. layers.names(spr) .. "]. Tip: call add_layer first.") end
     if layer.isGroup then error("Select a leaf layer for cel copying") end

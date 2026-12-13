@@ -25,12 +25,14 @@ class NextStep(BaseModel):
     step: int
     when: str
     args: dict[str, Any] = Field(default_factory=dict)
+    missing_args: list[str] = Field(default_factory=list, exclude_if=lambda fields: not fields)
 
 
 class ToolOutput(BaseModel, Generic[T]):
     summary: str
     data: T
     next: list[NextStep] = Field(default_factory=list)
+    notice: str | None = Field(default=None, exclude_if=lambda text: text is None)
 
 
 def image_tool_result(output: ToolOutput, pngs: list[bytes]) -> CallToolResult:

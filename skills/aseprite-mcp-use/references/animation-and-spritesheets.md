@@ -6,8 +6,8 @@ Use this guide when authoring multi-frame pixel animations, applying eased motio
 
 - **Keep static and moving parts on separate layers**: Place fixed bases or backgrounds on their own layer and moving parts (limbs, cape, weapon, FX) on dedicated layers or `layer_groups` so cel offsets, tweens, and opacity/scale animations only affect the intended part.
 - **Initialize frames, timing, and tags** (core MCP tools):
-  - `add_frames(count=N, duration_ms=100)` to add frames (or `call_tool` -> `add_frame` for a single frame).
-  - `set_frame_duration_all(duration_ms=100)` for uniform cadence. Use `call_tool` -> `set_frame_durations(frames=[...])` to set distinct durations in one edit. Each item has a 1-based `frame_index` and `duration_ms`.
+  - `add_frames(count=N, duration_ms=100)` to append frames. Use `count=1` for one frame.
+  - `set_frame_duration_all(duration_ms=100)` for uniform cadence. Use `call_tool` -> `set_frame_durations(frames=[...])` to set one or more selected durations in one edit. Each item has a 1-based `frame_index` and `duration_ms`.
   - `set_tag(name="idle", from_frame=1, to_frame=4, direction="forward")` (`"forward"`, `"reverse"`, `"pingpong"`, `"pingpong_reverse"`) to label distinct cycles inside one `.aseprite` file.
 - **Reuse cels across frames** (`call_tool`):
   - `propagate_cels` to copy static layers (e.g., shadow, torso, background) across a frame range without redrawing.
@@ -50,6 +50,6 @@ Hide or delete any guide/reference layers (`set_layer_visibility` / `delete_laye
 | **Per-layer PNGs** | `call_tool` | `export_layers(output_directory="D:/art/layers", include_hidden=false)` |
 | **Minecraft Java Edition animated strip + `.png.mcmeta`** | `call_tool` | `export_minecraft_texture` (see [Minecraft Textures](minecraft-textures.md) for 50ms tick rules) |
 
-Search for `export_animation_gifs` with `detail="full"` for the schema and examples. Give each target its own `output_filename` and select it with an exact `group_path` or a `slice_name`. A group uses one crop around its visible pixels across the chosen frames. Add `slice_name` to a group target to preserve a fixed rectangle with transparent margins. Choose the entire timeline, an existing tag, or an inclusive `start_frame` and `end_frame` pair.
+Fetch the input schema and example with `search_tools(query="export_animation_gifs", detail="call", limit=1)`. Give each target its own `output_filename` and select it with an exact `group_path` or a `slice_name`. A group uses one crop around its visible pixels across the chosen frames. Add `slice_name` to a group target to preserve a fixed rectangle with transparent margins. Choose the entire timeline, an existing tag, or an inclusive `start_frame` and `end_frame` pair.
 
 For playback at a larger size, add `preview` with its own `output_filename` and integer `scale`. The primary GIF is exported at 1× and the preview uses nearest-neighbor scaling. Read the encoded frame durations and repeat count in `gif_artifacts`, or call `inspect_gif` on an existing result. Aseprite encodes GIF delays in 10 ms units, so a 57 ms frame can be reported as 50 ms. GIF transparency is binary. Use `review_contact_sheet` with the GIF paths in `filenames` and a 1-based `frame_index` to compare decoded stills inline.

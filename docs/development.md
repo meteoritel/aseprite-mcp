@@ -16,10 +16,10 @@ uv run --locked -m aseprite_mcp
 ## 维护工具契约
 
 1. 在工具层定义函数。用类型注解描述输入与输出，用 docstring 描述用途。工具目录为描述和建议提供工作流步骤。docstring 的 `Args` 和 Pydantic 字段描述进入输入 schema。 [契约实现](../aseprite_mcp/core/contracts.py)
-2. 在目录中登记通道、步骤、资源策略和检索词。为扩展工具提供输入示例。服务装配时校验示例，由 `search_tools(detail="full")` 返回。 [工具目录](../aseprite_mcp/tool_catalog.py)
+2. 在目录中登记通道、步骤、资源策略、副作用、意图分组与双语检索词。为每个工具提供输入示例，将最小示例放在首位。装配时校验示例，`search_tools(detail="call")` 返回首条，`detail="full"` 返回全部。 [工具目录](../aseprite_mcp/tool_catalog.py)
 3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [协议测试](../tests/test_toolchain_workflow.py)
 
-发布的 Schema 会展开模型引用。图层组 Schema 展示两层的字段定义，运行时递归校验完整层级。审阅参数的互斥规则显示在字段说明中，由运行时工具校验。原生滤镜的 `width` 和 `height` 同时为正时选择矩形区域，任一尺寸非正时处理整个 cel。 [Schema 发布实现](../aseprite_mcp/core/contracts.py) · [原生滤镜](../aseprite_mcp/tools/native_fx.py)
+发布的 Schema 会展开模型引用。图层组 Schema 展示两层的字段定义，运行时递归校验完整层级。`ExclusiveArguments` 同时用于参数说明、发现视图的交叉约束和运行时校验。原生滤镜的 `width` 和 `height` 同时为正时选择矩形区域，任一尺寸非正时处理整个 cel。 [Schema 发布实现](../aseprite_mcp/core/contracts.py) · [原生滤镜](../aseprite_mcp/tools/native_fx.py)
 
 ## 添加内置 Lua 操作
 

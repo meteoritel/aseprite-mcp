@@ -207,8 +207,9 @@ def test_review_backgrounds_grid_stable_palette_and_persistent_preview(tmp_path)
         base_palette = base_review["map"]["palette"]
         red_key = next(k for k, v in base_palette.items() if v.lower() == "#ff0000")
         # Add a brand new color (#000001 sorts before existing colors!) and verify red keeps its key.
-        invoke("draw_sprite_map", filename=str(project), layer_name="body", frame_index=1,
-               rows=["..C."], palette={"C": "#000001"})
+        invoke("draw_sprite_maps", filename=str(project), maps=[{
+            "layer_name": "body", "frame_index": 1, "rows": ["..C."], "palette": {"C": "#000001"},
+        }])
         next_review, _ = invoke("review_frame", filename=str(project), frame_index=1, before_id=base_review["snapshot_id"])
         assert next_review["map"]["palette"][red_key].lower() == "#ff0000"
         assert "#000001" in [v.lower() for v in next_review["map"]["palette"].values()]
@@ -446,14 +447,20 @@ def test_review_contact_sheet_multi_file_with_png_frames_and_slices(tmp_path, mo
     saved = tmp_path / "set_sheet.png"
 
     run(canvas.create_canvas(4, 4, filename=str(first), initial_layers=["ink"]))
-    run(sprite_map.draw_sprite_map(filename=str(first), layer_name="ink", frame_index=1, rows=["AA"], palette={"A": "#ff0000"}))
+    run(sprite_map.draw_sprite_maps(filename=str(first), maps=[{
+        "layer_name": "ink", "frame_index": 1, "rows": ["AA"], "palette": {"A": "#ff0000"},
+    }]))
     run(animation.add_frames(filename=str(first), count=1))
-    run(sprite_map.draw_sprite_map(filename=str(first), layer_name="ink", frame_index=2, rows=[".B"], palette={"B": "#00ff00"}))
+    run(sprite_map.draw_sprite_maps(filename=str(first), maps=[{
+        "layer_name": "ink", "frame_index": 2, "rows": [".B"], "palette": {"B": "#00ff00"},
+    }]))
     run(slices.create_slice(filename=str(first), name="left", x=0, y=0, width=2, height=4))
     run(slices.create_slice(filename=str(first), name="right", x=2, y=0, width=2, height=4))
 
     run(canvas.create_canvas(4, 4, filename=str(second), initial_layers=["ink"]))
-    run(sprite_map.draw_sprite_map(filename=str(second), layer_name="ink", frame_index=1, rows=["CC"], palette={"C": "#0000ff"}))
+    run(sprite_map.draw_sprite_maps(filename=str(second), maps=[{
+        "layer_name": "ink", "frame_index": 1, "rows": ["CC"], "palette": {"C": "#0000ff"},
+    }]))
 
     ref = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
     ref.putpixel((0, 0), (255, 255, 0, 255))

@@ -194,7 +194,7 @@ async def ensure_layers_present(filename: str = "", *, layer_names: Annotated[li
     execution = await execute_edit_operation(
         "ensure_layers_present", {"layer_names": layer_names, "start_frame": start_frame, "end_frame": end_frame}, filename,
     )
-    return edit_output("Ensured cels on every requested layer", filename, execution)
+    return edit_output("Ensured cels on every requested layer", filename, execution, frame=start_frame)
 
 
 async def validate_scene(filename: str = "", *, required_layers: Annotated[list[LayerRef], Field(min_length=1)], start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None) -> ToolOutput[SceneValidation]:

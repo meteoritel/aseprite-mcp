@@ -11,11 +11,10 @@ from support import call, connected_server, digest, failure, frame_image, payloa
 
 def test_dither_detail_preserves_transparency_alpha_and_unselected_pixels(new_sprite):
     filename = new_sprite(12, 12)
-    run(sprite_map.draw_sprite_map(
-        filename=filename, layer_name="ink", frame_index=1, x=5, y=5,
-        rows=["A..A", "ABAA", "AAAA", "A..A"],
-        palette={"A": "#123456", "B": "#00FF0080"},
-    ))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": "ink", "frame_index": 1, "x": 5, "y": 5,
+        "rows": ["A..A", "ABAA", "AAAA", "A..A"], "palette": {"A": "#123456", "B": "#00FF0080"},
+    }]))
     run(drawing.draw_pixels_at(
         filename=filename, layer_name="ink", frame_index=1,
         pixels=[{"x": 4, "y": 5, "color": "#ABCDEF"}],
@@ -244,8 +243,9 @@ def test_outline_distinguishes_a_three_sided_notch_from_outer_edges_and_holes(ne
     filename = new_sprite(7, 7)
     rows = [".X.X...", ".XXX...", ".......", ".....X.", "....X.X", ".....X."]
     for layer in ("regular", "soft"):
-        run(sprite_map.draw_sprite_map(filename=filename, layer_name=layer, frame_index=1,
-                                       rows=rows, palette={"X": "#ffffff"}))
+        run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+            "layer_name": layer, "frame_index": 1, "rows": rows, "palette": {"X": "#ffffff"},
+        }]))
     run(fx.outline_cel(filename, layer_name="regular", frame_index=1))
     run(fx.outline_cel(filename, layer_name="soft", frame_index=1, inner_notch_color="#78889880"))
 
@@ -259,7 +259,7 @@ def test_outline_distinguishes_a_three_sided_notch_from_outer_edges_and_holes(ne
     assert color("soft", 0, 0) == ("#000000", 255)
 
 
-def test_geometry_batch_matches_ordered_single_tools_and_rolls_back(tmp_path):
+def test_geometry_batch_matches_ordered_single_operations_and_rolls_back(tmp_path):
     batch, single = (tmp_path / f"{name}.aseprite" for name in ("batch", "single"))
     def points(*pairs):
         return [{"x": x, "y": y} for x, y in pairs]
@@ -279,9 +279,9 @@ def test_geometry_batch_matches_ordered_single_tools_and_rolls_back(tmp_path):
         for filename in (batch, single):
             invoke("create_canvas", filename=str(filename), width=12, height=12)
         for op in operations:
-            arguments = {key: value for key, value in op.items() if key != "kind"}
-            tool_name = "draw_polygon" if op["kind"] == "polygon" else "draw_path"
-            invoke("call_tool", name=tool_name, arguments={"filename": str(single), "frame_index": 1, **arguments})
+            invoke("call_tool", name="draw_geometry", arguments={
+                "filename": str(single), "frame_index": 1, "operations": [op],
+            })
         arguments = {"filename": str(batch), "frame_index": 1, "operations": operations}
         assert invoke("call_tool", name="draw_geometry", arguments=arguments)["layer_paths"] == [["ink"]]
         committed = digest(batch)
@@ -290,6 +290,16 @@ def test_geometry_batch_matches_ordered_single_tools_and_rolls_back(tmp_path):
         }})
         assert failed["isError"] and "operations[1]" in failed["content"][0]["text"]
         assert digest(batch) == committed
+
+        invoke("add_frames", filename=str(batch), count=1)
+        invoke("call_tool", name="draw_ellipse_at", arguments={
+            "filename": str(batch), "frame_index": 2, "layer_name": "ink", "center_x": 6, "center_y": 6,
+            "radius_x": 3, "radius_y": 3, "color": "#ff0000", "fill": True,
+        })
+        png = tmp_path / "circle.png"
+        invoke("export_frame", filename=str(batch), frame_index=2, output_filename=str(png))
+        with Image.open(png) as image:
+            assert image.convert("RGBA").getpixel((6, 6)) == (255, 0, 0, 255)
     actual = frame_image(batch, 1, tmp_path)
     assert actual.tobytes() == frame_image(single, 1, tmp_path).tobytes()
     assert [actual.getpixel((x, 5)) for x in range(12)] == [(0, 204, 0, 255)] * 12

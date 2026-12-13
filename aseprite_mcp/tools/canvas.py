@@ -5,7 +5,7 @@ from typing import Annotated
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import ContractModel, FrameIndex, LayerGroupSpec, LayerPath, LayerRef, Point, PositiveInt, Region, StoredPaletteColors, ToolOutput
+from ..core.contracts import ContractModel, LayerGroupSpec, LayerPath, LayerRef, Point, PositiveInt, Region, StoredPaletteColors, ToolOutput
 from ..core.editing import (
     compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path,
     parse_palette_colors,
@@ -87,7 +87,7 @@ async def create_canvas(
     Pass `initial_layers`, `layer_groups`, and `palette` to build a multi-layer or grouped project
     with its stored palette in one invocation. To split a composite ASCII grid into editable
     layers in one step, use `call_tool("create_layered_sprite", ...)`.
-    Next: Step 2 (`draw_sprite_maps` / `draw_sprite_map`).
+    Next: Step 2 (`draw_sprite_maps`).
 
     Args:
         width: Width of the canvas in pixels
@@ -159,34 +159,3 @@ async def add_group(filename: str = "", *, group_name: str, parent_group: LayerR
 
     location = f" inside '{parent_group}'" if parent_group else ""
     return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None, tool_name="add_group")
-
-async def add_frame(filename: str = "") -> ToolOutput[EditReceipt]:
-    """Add a new frame to the Aseprite file.
-
-    Args:
-        filename: Aseprite file to modify (optional; defaults to the session's active file)
-    """
-    filename = prepare_filename(filename)
-    
-    execution = await execute_edit_operation("add_frame", {}, filename)
-
-    return edit_output(f"New frame added successfully to {filename}", filename, execution, None, tool_name="add_frame")
-
-
-async def set_frame_duration(filename: str = "", *, frame_index: FrameIndex, duration_ms: PositiveInt) -> ToolOutput[EditReceipt]:
-    """Set the duration of a frame in milliseconds.
-
-    Args:
-        filename: Aseprite file to modify (optional; defaults to the session's active file)
-        frame_index: Frame index starting at 1
-        duration_ms: Duration in milliseconds
-    """
-    filename = prepare_filename(filename)
-    if duration_ms <= 0:
-        raise ToolError("Duration must be > 0")
-
-    execution = await execute_edit_operation(
-        "set_frame_durations", {"frames": [{"frame_index": frame_index, "duration_ms": duration_ms}]}, filename,
-    )
-
-    return edit_output(f"Frame {frame_index} duration set to {duration_ms}ms in {filename}", filename, execution, frame_index)

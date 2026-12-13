@@ -62,9 +62,9 @@ def test_proxy_edit_shares_serialization_cancellation_and_cleanup(tmp_path, bitm
         if mode == "disconnect":
             pass  # Closing the real transport must cancel the active proxy edit.
         else:
-            send("tools/call", {"name": "draw_sprite_map", "arguments": {
+            send("tools/call", {"name": "draw_sprite_maps", "arguments": {"maps": [{
                 "layer_name": "ink", "frame_index": 1, "rows": ["G"], "palette": {"G": "#00ff00"},
-            }}, 3)
+            }]}}, 3)
             if mode == "cancel":
                 send("notifications/cancelled", {"requestId": 2, "reason": "cancel proxy"})
             else:
@@ -126,9 +126,9 @@ def test_concurrent_calls_preserve_both_edits(tmp_path):
         while not marker.exists():
             assert time.monotonic() < deadline, "Lua did not open the project"
             time.sleep(0.01)
-        send("tools/call", {"name": "draw_sprite_map", "arguments": {
+        send("tools/call", {"name": "draw_sprite_maps", "arguments": {"maps": [{
             "layer_name": "Layer 1", "frame_index": 1, "x": 1, "rows": ["G"], "palette": {"G": "#00ff00"},
-        }}, 3)
+        }]}}, 3)
         assert receive(3)["isError"] is False
         assert receive(2)["isError"] is False
         send("tools/call", {"name": "call_tool", "arguments": {"name": "get_pixels_rect", "arguments": {

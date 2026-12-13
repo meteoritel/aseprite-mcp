@@ -532,7 +532,7 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
     if len(frames) > 1:
         for source, duration in zip(frames, durations):
             if duration <= 0 or duration % MILLISECONDS_PER_TICK:
-                raise ToolError(f"Frame {source} duration {duration} ms is not an exact game tick; use call_tool for set_frame_duration with a positive multiple of 50 ms")
+                raise ToolError(f"Frame {source} duration {duration} ms is not an exact game tick; use call_tool for set_frame_durations with a positive multiple of 50 ms")
         metadata = {"animation": {
             "width": info["width"], "height": info["height"], "interpolate": False,
             "frames": [{"index": index, "time": durations[index] // MILLISECONDS_PER_TICK}

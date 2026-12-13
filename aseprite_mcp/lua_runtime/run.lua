@@ -70,7 +70,6 @@ local modules = {
     erase_region = "selection",
     erase_color = "selection",
     copy_layers_between_sprites = "scene",
-    add_frame = "canvas",
     add_group = "canvas",
     add_layer = "canvas",
     adjust_brightness_contrast = "native_filters",

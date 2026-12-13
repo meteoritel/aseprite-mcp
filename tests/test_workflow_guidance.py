@@ -3,10 +3,39 @@
 import json
 from pathlib import Path
 
+import pytest
 from PIL import Image
 from jsonschema import validate
 
 from support import call, connected_server
+
+
+@pytest.mark.parametrize("first", ["generate_color_ramp", "search_tools", "call_tool", "review_frame"])
+def test_first_success_notifies_once_per_session(tmp_path, first):
+    reference = tmp_path / "reference.png"
+    Image.new("RGBA", (2, 2)).save(reference)
+    arguments = {
+        "generate_color_ramp": {"base_color": "#345678"},
+        "search_tools": {"query": "review_frame"},
+        "call_tool": {"name": "list_palette_presets", "arguments": {}},
+        "review_frame": {"filename": str(reference), "frame_index": 1},
+    }
+    with connected_server(env={"ASEPRITE_PATH": "missing-aseprite"}) as (send, receive):
+        assert call(send, receive, "search_tools", {"limit": 0})["isError"]
+        assert call(send, receive, "get_sprite_info", {})["isError"]
+        reply = call(send, receive, first, arguments[first])
+        assert not reply["isError"], reply
+        assert json.loads(reply["content"][0]["text"]) == reply["structuredContent"]
+        if first == "review_frame":
+            assert reply["content"][1]["type"] == "image"
+        notice = reply["structuredContent"]["notice"]
+        assert "Use aseprite-mcp-use first" in notice
+        assert "https://github.com/meteoritel/aseprite-mcp/tree/main/skills/aseprite-mcp-use" in notice
+        assert "continue without it or install it" in notice and "Never decide for the user" in notice
+        for name in ("search_tools", "call_tool", "generate_color_ramp"):
+            later = call(send, receive, name, arguments[name])
+            assert "notice" not in later["structuredContent"]
+            assert json.loads(later["content"][0]["text"]) == later["structuredContent"]
 
 
 def test_instructions_channel_schemas_and_no_project_errors(tmp_path, bitmap_font):
@@ -21,7 +50,6 @@ def test_instructions_channel_schemas_and_no_project_errors(tmp_path, bitmap_fon
         # Step tags appear on line 1 (used by both tools/list and search_tools brief view).
         assert by_name["create_canvas"]["description"].splitlines()[0].startswith("[Step 1: Init]")
         assert by_name["draw_sprite_maps"]["description"].splitlines()[0].startswith("[Step 2: Draw")
-        assert by_name["draw_sprite_map"]["description"].splitlines()[0].startswith("[Step 2: Draw")
         assert by_name["review_frame"]["description"].splitlines()[0].startswith("[Step 3: Review")
         assert by_name["export_sprite"]["description"].splitlines()[0].startswith("[Step 4: Export")
         assert by_name["export_frame"]["description"].splitlines()[0].startswith("[Step 4: Export")
@@ -40,7 +68,7 @@ def test_instructions_channel_schemas_and_no_project_errors(tmp_path, bitmap_fon
         instructions_path = Path(__file__).resolve().parents[1] / "aseprite_mcp" / "instructions.md"
         instructions = instructions_path.read_text(encoding="utf-8")
         assert "NEVER pre-compute" in instructions
-        assert 'detail="full"' in instructions
+        assert 'detail="call"' in instructions
         found_line = call(send, receive, "search_tools", {"query": "draw_line_at", "detail": "full", "limit": 1})
         line = found_line["structuredContent"]["data"]["tools"][0]
         assert line["invocation"] == "call_tool"
@@ -56,29 +84,32 @@ def test_instructions_channel_schemas_and_no_project_errors(tmp_path, bitmap_fon
         brief = call(send, receive, "search_tools", {"query": "outline_native", "detail": "brief", "limit": 1})
         validate(brief["structuredContent"], by_name["search_tools"]["outputSchema"])
         assert brief["structuredContent"]["next"][0]["tool"] == "search_tools"
-        assert brief["structuredContent"]["next"][0]["args"]["detail"] == "full"
+        assert brief["structuredContent"]["next"][0]["args"]["detail"] == "call"
 
         full_ext = call(send, receive, "search_tools", {"query": "outline_native", "detail": "full", "limit": 1})
-        assert full_ext["structuredContent"]["next"][0]["tool"] == "call_tool"
-        assert full_ext["structuredContent"]["next"][0]["args"]["name"] == "outline_native"
+        assert full_ext["structuredContent"]["next"] == []
 
         full_direct = call(send, receive, "search_tools", {"query": "create_canvas", "detail": "full", "limit": 1})
-        assert full_direct["structuredContent"]["next"][0]["tool"] == "create_canvas"
-        assert full_direct["structuredContent"]["next"][0]["step"] == 1
+        assert full_direct["structuredContent"]["next"] == []
 
         measured = call(send, receive, "call_tool", {"name": "measure_text", "arguments": {"text": "A", "font": bitmap_font}})
         assert not measured["isError"]
         assert measured["structuredContent"]["next"][0]["tool"] == "call_tool"
-        assert measured["structuredContent"]["next"][0]["args"]["name"] == "draw_text"
+        label = measured["structuredContent"]["next"][0]
+        assert label["args"]["name"] == "draw_text"
+        assert label["args"]["arguments"]["text"] == "A" and label["args"]["arguments"]["font"] == bitmap_font
+        assert set(label["missing_args"]) == {"filename", "layer_name", "frame_index", "x", "y"}
 
         ramp = call(send, receive, "generate_color_ramp", {"base_color": "#6DC2CA"})
         validate(ramp["structuredContent"], by_name["generate_color_ramp"]["outputSchema"])
-        assert ramp["structuredContent"]["next"][0]["tool"] == "create_canvas"
+        canvas = ramp["structuredContent"]["next"][0]
+        assert canvas["tool"] == "create_canvas"
+        assert canvas["args"] == {"palette": ramp["structuredContent"]["data"]}
+        assert set(canvas["missing_args"]) == {"filename", "width", "height"}
 
         # Out-of-order calls with no active project give step 1 corrective recovery.
         for tool_name, args in [
             ("draw_sprite_maps", {"maps": [{"layer_name": "base", "frame_index": 1, "rows": ["A"]}], "palette": {"A": "#ff0000"}}),
-            ("draw_sprite_map", {"layer_name": "base", "frame_index": 1, "rows": ["A"], "palette": {"A": "#ff0000"}}),
             ("review_frame", {"frame_index": 1}),
             ("export_frame", {"frame_index": 1, "output_filename": str(tmp_path / "out.png")}),
             ("export_sprite", {"output_filename": str(tmp_path / "out.png")}),
@@ -131,7 +162,12 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         step1 = invoke("create_canvas", width=8, height=8, filename=str(project), initial_layers=["base", "detail"])
         assert step1["next"][0]["tool"] == "draw_sprite_maps"
         assert step1["next"][0]["step"] == 2
-        assert step1["next"][0]["args"]["maps"][0]["layer_name"] == ["base"]
+        edit = step1["next"][0]
+        assert edit["args"] == {"filename": str(project)}
+        assert edit["missing_args"] == ["maps"]
+        assert '["base"]' in edit["when"] and "palette" in edit["when"] and "rows" in edit["when"]
+
+        assert step1["next"][1]["missing_args"] == ["count"]
 
         # Step 2 -> next points to Step 3 review_frame.
         step2 = invoke("draw_sprite_maps", palette={"A": "#ff0000"}, maps=[
@@ -140,6 +176,9 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         assert step2["next"][0]["tool"] == "review_frame"
         assert step2["next"][0]["step"] == 3
         assert step2["next"][0]["args"]["frame_index"] == 1
+        export = step2["next"][1]
+        assert export["missing_args"] == ["output_filename"]
+        assert export["args"] == {"filename": str(project), "frame_index": 1}
 
         # Composite review leads to layer inspection and keeps the diff and export actions.
         step3 = invoke("review_frame", frame_index=1)
@@ -210,17 +249,30 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         )
         assert str(project) in grouped["summary"]
         assert grouped["next"][0]["args"]["filename"] == str(second_project)
-        assert grouped["next"][0]["args"]["maps"][0]["layer_name"] == ["helmet", "base"]
+        assert '["helmet", "base"]' in grouped["next"][0]["when"]
         grouped_filename = str(second_project)
         opened_group = invoke("add_group", filename=grouped_filename, group_name="empty")
         assert opened_group["next"][0]["tool"] == "add_layer"
-        assert opened_group["next"][0]["args"]["group"] == ["empty"]
+        group_step = opened_group["next"][0]
+        assert group_step["args"]["group"] == ["empty"]
+        assert group_step["missing_args"] == ["layer_name"]
+        added = invoke(group_step["tool"], **group_step["args"], layer_name="outline")
+        patch = added["next"][0]
+        assert patch["args"] == {"filename": grouped_filename} and patch["missing_args"] == ["maps"]
+        assert '["empty", "outline"]' in patch["when"] and "palette" in patch["when"]
         inspected = invoke("get_sprite_info", filename=grouped_filename)
-        assert inspected["next"][0]["args"]["maps"][0]["layer_name"] == ["helmet", "base"]
+        assert '["helmet", "base"]' in inspected["next"][0]["when"]
+        assert inspected["next"][0]["missing_args"] == ["maps"]
+        region = {"x": 1, "y": 2, "width": 3, "height": 4}
         for layer_selection in ({"layer_name": ["helmet", "outline"]},
                                 {"layer_names": [["helmet", "outline"], ["helmet", "base"]]}):
-            reviewed = invoke("review_frame", filename=grouped_filename, frame_index=1, **layer_selection)
-            assert reviewed["next"][0]["args"]["maps"][0]["layer_name"] == ["helmet", "outline"]
+            reviewed = invoke("review_frame", filename=grouped_filename, frame_index=1, region=region, **layer_selection)
+            patch, follow = reviewed["next"][:2]
+            target = patch["args"]["review"]
+            assert target["region"] == region and target["before_id"] == reviewed["data"]["snapshot_id"]
+            assert layer_selection.items() <= target.items()
+            assert follow["args"] == {"filename": grouped_filename, **target}
+            assert invoke(follow["tool"], **follow["args"])["data"]["changes"]["composite"]["changed_pixels"] == 0
         invoke("add_frames", filename=grouped_filename, count=1)
         sheet = invoke("review_contact_sheet", filename=grouped_filename, frame_indices=[2])
         assert sheet["next"][0]["args"] == {"filename": grouped_filename, "frame_index": 2}
@@ -242,6 +294,10 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         assert lua_group_review["next"][0]["tool"] == "get_sprite_info"
         assert lua_group_review["next"][0]["args"] == {"filename": grouped_filename}
         assert lua_group_review["next"][1]["args"]["frame_index"] == 2
+        deleted = invoke("call_tool", name="delete_frame", arguments={"filename": copy_target, "frame_index": 2})
+        assert deleted["data"]["frame"] == 2
+        refresh, = deleted["next"]
+        assert refresh["tool"] == "get_sprite_info" and refresh["args"] == {"filename": copy_target}
 
         # Step 2 with failed inline review -> next falls back to Step 3 review_frame.
         step2_review_fail = invoke(
@@ -256,8 +312,8 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
 
         # Out-of-order in-project calls surface corrective steps.
         for tool_name, args, expected_tokens in [
-            ("review_frame", {"frame_index": 2}, ("add_frame", "step 2")),
-            ("draw_sprite_maps", {"palette": {"A": "#fff"}, "maps": [{"layer_name": "base", "frame_index": 2, "rows": ["A"]}]}, ("add_frame", "step 2")),
+            ("review_frame", {"frame_index": 2}, ("add_frames", "step 2")),
+            ("draw_sprite_maps", {"palette": {"A": "#fff"}, "maps": [{"layer_name": "base", "frame_index": 2, "rows": ["A"]}]}, ("add_frames", "step 2")),
             ("draw_sprite_maps", {"palette": {"A": "#fff"}, "maps": [{"layer_name": "missing/child", "frame_index": 1, "rows": ["A"]}]}, ("add_group / add_layer (step 2)",)),
             ("call_tool", {"name": "draw_dither_detail", "arguments": {
                 "layer_name": "empty", "frame_index": 1, "x": 0, "y": 0, "width": 2, "height": 2, "color": "#fff",
@@ -276,6 +332,8 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
 
         # External PNG read-only review points to Step 1 create_canvas and contact sheet.
         ext_review = invoke("review_frame", filename=str(ref_png), frame_index=1)
+        assert ext_review["next"][0]["args"] == {"width": 8, "height": 8}
+        assert ext_review["next"][0]["missing_args"] == ["filename"]
         assert [(item["tool"], item["step"]) for item in ext_review["next"]] == [
             ("create_canvas", 1),
             ("review_contact_sheet", 3),

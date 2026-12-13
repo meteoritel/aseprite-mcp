@@ -23,7 +23,7 @@ When a request asks for a **Minecraft armor or equipment set**, confirm which re
 
 ### `32x32+` Textures & GUI Surfaces
 
-- Block broad silhouettes and borders with `draw_geometry`, `draw_polygon`, or `draw_bevel_panel`, add gradients/dither for surface variation, and finish edges with localized `draw_sprite_map` edits.
+- Block broad silhouettes and borders with `draw_geometry` (polygon or path) or `draw_bevel_panel`, add gradients/dither for surface variation, and finish edges with localized `draw_sprite_maps` edits.
 
 ## Single-Canvas Item/Armor Set Workflow (Slices + `layer_groups`)
 
@@ -62,7 +62,7 @@ Author multi-piece `16x16` sets on **one stacked canvas** (`16x64` or `64x16`) s
 - **Single static or animated texture (`export_minecraft_texture`)**:
   - `frame_index` selects a single frame and `tag_name` selects a tag. Pass at most one of these to choose a subset. By default, the tool selects the full timeline.
   - A single selected frame produces a canvas-sized `.png`. Pass `emit_mcmeta="always"` to also write an empty `{}` `.png.mcmeta` sidecar.
-  - Multiple selected frames produce an unpadded vertical strip with `.png.mcmeta` using 0-based strip indices and exact game ticks. Set `duration_ms` to a positive multiple of 50 using `call_tool` -> `set_frame_duration` or the core `set_frame_duration_all` tool.
+  - Multiple selected frames produce an unpadded vertical strip with `.png.mcmeta` using 0-based strip indices and exact game ticks. Set `duration_ms` to a positive multiple of 50 using `call_tool` -> `set_frame_durations(frames=[{"frame_index": 1, "duration_ms": 100}])` or the core `set_frame_duration_all` tool.
 - **Mod icons / documentation renders**: Use `export_frame` (`{"filename": "...", "frame_index": 1, "output_filename": "...", "scale": 4}`) or `export_sprite` rather than `export_minecraft_texture`.
 
 ### Vanilla GUI Sprite Delivery (Java Edition 1.20.2+)

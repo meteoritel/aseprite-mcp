@@ -5,9 +5,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.colors import parse_hex_color
 from ..core.commands import parse_pixel_xy
-from ..core.contracts import FrameIndex, HexColor, LayerRef, NonnegativeInt, Pixel, Point, PositiveInt, ToolOutput
+from ..core.contracts import FrameIndex, HexColor, LayerRef, NonnegativeInt, Pixel, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
-from ..core.geometry import GeometryOperation, PathOperation, PolygonOperation, apply_geometry
+from ..core.geometry import GeometryOperation, apply_geometry
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
 from ..core.ui_panel import (
@@ -115,37 +115,6 @@ async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_ind
     )
     return edit_output(f"Rectangle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
-async def draw_circle_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius: int, color: HexColor='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a circle on a specific layer/frame.
-
-    Args:
-        filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
-        layer_name (str): The name of the layer to draw on.
-        frame_index (int): The index of the frame to draw on.
-        center_x (int): The x coordinate of the center of the circle.
-        center_y (int): The y coordinate of the center of the circle.
-        radius (int): The radius of the circle.
-        color (str, optional): The color to draw the circle with. Defaults to "#000000".
-        fill (bool, optional): Whether to fill the circle. Defaults to False.
-        create_if_missing (bool, optional): Create the layer (top-level names only; never group paths) and cel if they don't exist. Defaults to True.
-    """
-    filename = prepare_filename(filename)
-
-    rgb = parse_hex_color(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
-    execution = await execute_edit_operation(
-        "draw_ellipse_at",
-        {
-            "layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
-            "rgba": rgb,
-            "center_x": center_x, "center_y": center_y,
-            "radius_x": radius, "radius_y": radius, "fill": fill,
-        },
-        filename,
-    )
-    return edit_output(f"Circle drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
-
 async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, color: HexColor='#000000', create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
     """Fill an area on a specific layer/frame.
 
@@ -173,52 +142,6 @@ async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: F
         filename,
     )
     return edit_output(f"Area filled on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
-
-async def draw_polygon(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: HexColor='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a polygon on a specific layer/frame.
-
-    Args:
-        filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
-        layer_name (str): The name of the layer to draw on.
-        frame_index (int): The index of the frame to draw on.
-        points (List[Dict[str, int]]): The list of points to draw the polygon.
-        color (str, optional): The color to draw the polygon with. Defaults to "#000000".
-        fill (bool, optional): Whether to fill the polygon. Defaults to False.
-        create_if_missing (bool, optional): Create the layer (top-level names only; never group paths) and cel if they don't exist. Defaults to True.
-    """
-    filename = prepare_filename(filename)
-    if len(points) < 3:
-        raise ToolError("Polygon requires at least 3 points")
-    operation = PolygonOperation(
-        kind="polygon", layer_name=layer_name, points=points, color=color,
-        fill=fill, create_if_missing=create_if_missing,
-    )
-    execution = await apply_geometry(filename, frame_index, [operation])
-    return edit_output(f"Polygon drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
-
-
-async def draw_path(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, points: list[Point], color: HexColor='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw a path using a polyline on a specific layer/frame.
-
-    Args:
-        filename (str): The path to the Aseprite file (optional; defaults to the session's active file).
-        layer_name (str): The name of the layer to draw on.
-        frame_index (int): The index of the frame to draw on.
-        points (List[Dict[str, int]]): The points to draw the path with.
-        color (str, optional): The color to draw the path with. Defaults to "#000000".
-        thickness (int, optional): The thickness of the path. Defaults to 1.
-        create_if_missing (bool, optional): Create the layer (top-level names only; never group paths) and cel if they don't exist. Defaults to True.
-    """
-    filename = prepare_filename(filename)
-    if len(points) < 2:
-        raise ToolError("Path requires at least 2 points")
-    operation = PathOperation(
-        kind="path", layer_name=layer_name, points=points, color=color,
-        thickness=thickness, create_if_missing=create_if_missing,
-    )
-    execution = await apply_geometry(filename, frame_index, [operation])
-    return edit_output(f"Path drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
-
 
 async def draw_geometry(
     *, filename: str = "", frame_index: FrameIndex,
@@ -276,7 +199,7 @@ async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_i
 
 
 async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, center_x: int, center_y: int, radius_x: PositiveInt, radius_y: PositiveInt, color: HexColor='#000000', fill: bool=False, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
-    """Draw an ellipse on a specific layer/frame.
+    """Draw an ellipse on a layer and frame. Use equal positive radii for a circle.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)

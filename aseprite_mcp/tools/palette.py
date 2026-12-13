@@ -119,7 +119,7 @@ async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef,
         filename,
     )
     return (
-        edit_output(f"Remapped colors on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
+        edit_output(f"Remapped colors on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, frame=start_frame)
     )
 
 
@@ -390,7 +390,7 @@ async def quantize_to_palette(
     execution, count = await execute_edit_with_data(
         "quantize_to_palette", {"layer_name": layer_name, **frame_range}, int, filename=filename,
     )
-    return edit_output(f"Quantized {count} pixels to the palette in {filename}", filename, execution, None)
+    return edit_output(f"Quantized {count} pixels to the palette in {filename}", filename, execution, frame=start_frame)
 
 
 async def set_color_mode(filename: str = "", *, mode: str) -> ToolOutput[EditReceipt]:

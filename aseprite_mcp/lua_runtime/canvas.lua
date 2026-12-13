@@ -176,10 +176,4 @@ function canvas.add_group(args, output)
     return add_layer(sprite, output, args.group_name, args.parent_group, sprite.newGroup)
 end
 
-function canvas.add_frame(_, output)
-    local sprite = assert(app.activeSprite, "No active sprite")
-    app.transaction(function() sprite:newFrame() end)
-    return project.save(sprite, output, {})
-end
-
 return canvas

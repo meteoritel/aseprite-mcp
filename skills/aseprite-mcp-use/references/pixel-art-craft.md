@@ -15,7 +15,7 @@ Use this guide for static pixel-art craft decisions, 1× visual diagnosis, `insp
 Block the silhouette in a middle color on `base`. Reserve the negative spaces and notches that separate parts at the intended viewing size.
 
 - **Single-call check**: Run `review_frame` with `preview_mode="layer"`, `layer_name="base"`, `diagnostic_views=["silhouette"]`, `thumbnail_sizes=["native"]`, `show_grid=true`, `preview_scale="auto"`.
-- **Contour steps**: Follow edges across the grid—straight diagonals keep uniform step lengths; smooth curves change step length monotonically between intentional corners. Fix bumps or creases by moving coordinates with `draw_sprite_map` or revising base geometry before shading.
+- **Contour steps**: Follow edges across the grid—straight diagonals keep uniform step lengths; smooth curves change step length monotonically between intentional corners. Fix bumps or creases by moving coordinates with `draw_sprite_maps` or revising base geometry before shading.
 - **Intentional symmetry**: Only mirror projections that are genuinely symmetric; shade and surface markings still follow the scene light. Check symmetric extents with `call_tool` -> `inspect_pixel_quality`:
   - Pass `checks=["symmetry"]` and `symmetry_axis={"orientation": "vertical", "coordinate": 7.5}` (use `.5` for even-width centers, e.g., `7.5` on a `16`-wide sprite, or integer coordinates for odd-width centers; coordinates are 0-based in source space).
   - Inspect sampled pairs of deviating edge coordinates and verify interior cutouts visually.
@@ -57,5 +57,5 @@ Establish large lit, middle, and shadow planes before adding texture. Temporaril
 | Variant type | What to preserve & tool to use | How to verify |
 | --- | --- | --- |
 | **Same shape, new color** | Keep silhouette, alpha, and cluster layout. Use `call_tool` -> `recolor_by_luminance` with a `target_palette` from `generate_color_ramp` on the target leaf image layer. Use `remap_colors_in_cel_range` for explicit color pairs. | Compare side-by-side at 1× and confirm major value planes stay separated if the target ramp has fewer steps. |
-| **Local state change** | Edit a tight rectangle with `draw_sprite_map` using `x`, `y`, and `rows`. | Review the full canvas before and after the patch using `before_id`. Check that `changed_bounds` stays within the edit rectangle. |
+| **Local state change** | Edit a tight rectangle with `draw_sprite_maps` using one map with `x`, `y`, `rows` and `palette`. | Review the full canvas before and after the patch using `before_id`. Check that `changed_bounds` stays within the edit rectangle. |
 | **Shape / stage change** | Keep the shared anchor and material palette; redraw the new silhouette and exposed faces on the relevant cels. | Compare silhouettes first (`diagnostic_views=["silhouette"]`), then check new overlaps and anchors at 1×. |

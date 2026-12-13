@@ -20,10 +20,13 @@ def animated_project(new_sprite):
     filename = new_sprite()
     run(animation.add_frames(filename=filename, count=3, duration_ms=100))
     for frame, colour in enumerate(("#ff0000", "#00ff00", "#0000ff", "#ffff00"), 1):
-        run(sprite_map.draw_sprite_map(filename=filename, layer_name="ink", frame_index=frame,
-                                       rows=["A"], palette={"A": colour}))
-    for frame, duration in ((2, 50), (3, 100), (4, 150)):
-        run(canvas.set_frame_duration(filename=filename, frame_index=frame, duration_ms=duration))
+        run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+            "layer_name": "ink", "frame_index": frame, "rows": ["A"], "palette": {"A": colour},
+        }]))
+    run(animation.set_frame_durations(filename=filename, frames=[
+        animation.FrameDurationEdit(frame_index=frame, duration_ms=duration)
+        for frame, duration in ((2, 50), (3, 100), (4, 150))
+    ]))
     return filename
 
 
@@ -62,8 +65,9 @@ def test_animation_delivery_maps_tag_frames_and_ticks(new_sprite, tmp_path, dire
 @pytest.mark.parametrize("size", [16, 32])
 def test_static_delivery_and_review_lifetime(new_sprite, tmp_path, size):
     filename = new_sprite(size, size)
-    run(sprite_map.draw_sprite_map(filename=filename, layer_name="ink", frame_index=1,
-                                   rows=["A"], palette={"A": "#1234567f"}))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#1234567f"},
+    }]))
     original = digest(filename)
     result = payload(run(export.export_minecraft_texture(
         filename=filename, output_filename=str(tmp_path / "static.png"),
@@ -84,7 +88,7 @@ def test_static_delivery_and_review_lifetime(new_sprite, tmp_path, size):
 
 def test_selected_static_delivery_and_sidecar_policy_over_stdio(new_sprite, tmp_path):
     filename = new_sprite()
-    run(canvas.add_frame(filename=filename))
+    run(animation.add_frames(filename=filename, count=1))
     run(animation.set_tag(filename=filename, name="still", from_frame=2, to_frame=2))
     target, sidecar = tmp_path / "selected.png", tmp_path / "selected.png.mcmeta"
     with connected_server() as (send, receive):
@@ -129,13 +133,12 @@ def test_selected_static_delivery_and_sidecar_policy_over_stdio(new_sprite, tmp_
 
 def test_unrepresentable_timing_preserves_existing_outputs(new_sprite, tmp_path):
     filename = new_sprite()
-    run(canvas.add_frame(filename=filename))
-    run(canvas.set_frame_duration(filename=filename, frame_index=2, duration_ms=127))
+    run(animation.add_frames(filename=filename, count=1, duration_ms=127))
     target = tmp_path / "texture.png"
     sidecar = tmp_path / "texture.png.mcmeta"
     target.write_bytes(b"old image")
     sidecar.write_bytes(b"old metadata")
-    with pytest.raises(ToolError, match="Frame 2 duration 127"):
+    with pytest.raises(ToolError, match="Frame 2 duration 127.*set_frame_durations"):
         run(export.export_minecraft_texture(filename=filename, output_filename=str(target)))
     assert target.read_bytes() == b"old image"
     assert sidecar.read_bytes() == b"old metadata"
@@ -249,7 +252,7 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
             assert not (tmp_path / "rejected").exists()
         assert digest(source) == original
 
-        assert call(send, receive, "call_tool", {"name": "add_frame", "arguments": {"filename": source.name}})["isError"] is False
+        assert call(send, receive, "add_frames", {"filename": source.name, "count": 1})["isError"] is False
         failed = export_slices(["left"], "animated")
         assert failed["isError"] is True, failed
         assert "single-frame" in failed["content"][0]["text"], failed
@@ -269,8 +272,10 @@ def test_atlas_export_publishes_matching_png_and_named_slice_geometry(tmp_path):
             return invoke("call_tool", name=tool, arguments={"filename": source, **arguments})
 
         invoke("create_canvas", width=256, height=160, filename=source)
-        invoke("draw_sprite_map", filename=source, layer_name="Layer 1", frame_index=1, x=3, y=4,
-               rows=["A"], palette={"A": "#9A342180"})
+        invoke("draw_sprite_maps", filename=source, maps=[{
+            "layer_name": "Layer 1", "frame_index": 1, "x": 3, "y": 4,
+            "rows": ["A"], "palette": {"A": "#9A342180"},
+        }])
         extension("create_slice", name="WIDE", x=1, y=2, width=23, height=13)
         extension("create_slice", name="MARK", x=3, y=4, width=1, height=1)
         extension("set_slice_center", name="WIDE", x=4, y=2, width=14, height=8)
@@ -390,8 +395,9 @@ def test_group_slices_and_pngs_use_isolated_visible_composites(tmp_path):
             (["icons", "button", "hidden"], 0, 0, "#FFFFFF"),
             (["overlay", "paint"], 2, 3, "#FFFF00"),
         ]:
-            invoke("draw_sprite_map", filename=project, layer_name=path, frame_index=1, x=x, y=y,
-                   rows=["A"], palette={"A": color})
+            invoke("draw_sprite_maps", filename=project, maps=[{
+                "layer_name": path, "frame_index": 1, "x": x, "y": y, "rows": ["A"], "palette": {"A": color},
+            }])
         invoke("set_layer_visibility", filename=project, layer_name=["icons", "button", "hidden"], visible=False)
         container = {"container_group": ["icons"]}
         created = extension("create_group_slices", **container, targets=[

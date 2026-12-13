@@ -30,8 +30,15 @@ def test_batch_timeline_edits_validate_all_frames_and_layer_paths(tmp_path):
             return call(send, receive, "call_tool", {"name": name, "arguments": {"filename": source} | arguments})
 
         edits = [{"frame_index": index, "duration_ms": duration} for index, duration in enumerate(durations, 1)]
-        result = extension("set_frame_durations", frames=edits)
-        assert not result.get("isError"), result
+        batch = extension("set_frame_durations", frames=edits[:-1])
+        assert batch["structuredContent"]["data"]["frame"] == 1
+        changed = extension("set_frame_durations", frames=[edits[-1]])["structuredContent"]
+        assert changed["data"]["frame"] == 8
+        follow = changed["next"][0]
+        assert follow["tool"] == "review_frame"
+        assert follow["args"]["frame_index"] == 8
+        replay = call(send, receive, follow["tool"], follow["args"])
+        assert replay["structuredContent"]["data"]["frame"] == 8
         info = call(send, receive, "get_sprite_info", {"filename": source})
         assert info["structuredContent"]["data"]["durations_ms"] == durations
 
@@ -137,7 +144,7 @@ def test_explicit_draw_changes_only_selected_cel(new_sprite, tmp_path):
     filename = new_sprite()
     paint(filename, "guard")
     run(canvas.add_layer(filename=filename, layer_name="ink"))
-    run(canvas.add_frame(filename=filename))
+    run(animation.add_frames(filename=filename, count=1))
     original_first_frame = frame_image(filename, 1, tmp_path).tobytes()
     run(drawing.draw_pixels_at(
         filename=filename, layer_name="ink", frame_index=2,
@@ -160,27 +167,25 @@ def test_explicit_draw_changes_only_selected_cel(new_sprite, tmp_path):
 
 def test_mirror_and_erase_share_one_pixel_semantics(new_sprite, tmp_path):
     filename = new_sprite()
-    run(sprite_map.draw_sprite_map(
-        filename=filename, layer_name="ink", frame_index=1,
-        rows=["A..."], palette={"A": "#ff0000"},
-        mirror_x=True, erase_transparent=True,
-    ))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": "ink", "frame_index": 1,
+        "rows": ["A..."], "palette": {"A": "#ff0000"}, "mirror_x": True, "erase_transparent": True,
+    }]))
     image = frame_image(filename, 1, tmp_path)
     assert [image.getpixel((x, 0)) for x in range(4)] == [
         (255, 0, 0, 255), (0, 0, 0, 0), (0, 0, 0, 0), (255, 0, 0, 255),
     ]
     original = digest(filename)
     with pytest.raises(ToolError, match="[Cc]onflict"):
-        run(sprite_map.draw_sprite_map(
-            filename=filename, layer_name="ink", frame_index=1,
-            rows=["AB"], palette={"A": "#ff0000", "B": "#00ff00"},
-            mirror_x=True, erase_transparent=True,
-        ))
+        run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+            "layer_name": "ink", "frame_index": 1,
+            "rows": ["AB"], "palette": {"A": "#ff0000", "B": "#00ff00"}, "mirror_x": True,
+            "erase_transparent": True,
+        }]))
     assert digest(filename) == original
-    run(sprite_map.draw_sprite_map(
-        filename=filename, layer_name="ink", frame_index=1,
-        rows=[".B.."], palette={"B": "#00ff00"},
-    ))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": "ink", "frame_index": 1, "rows": [".B.."], "palette": {"B": "#00ff00"},
+    }]))
     image = frame_image(filename, 1, tmp_path)
     assert [image.getpixel((x, 0)) for x in range(4)] == [
         (255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 0, 0), (255, 0, 0, 255),
@@ -190,11 +195,11 @@ def test_mirror_and_erase_share_one_pixel_semantics(new_sprite, tmp_path):
 @pytest.mark.parametrize("size", [16, 32])
 def test_exact_grid_round_trip_preserves_alpha_and_outside_region(new_sprite, tmp_path, size):
     filename = new_sprite(size, size)
-    run(sprite_map.draw_sprite_map(
-        filename=filename, layer_name="ink", frame_index=1,
-        rows=["ABCD"], palette={"A": "#ff000001", "B": "#ff00007f", "C": "#ff000080", "D": "#ff0000ff"},
-        x=1, y=2,
-    ))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": "ink", "frame_index": 1,
+        "rows": ["ABCD"],
+        "palette": {"A": "#ff000001", "B": "#ff00007f", "C": "#ff000080", "D": "#ff0000ff"}, "x": 1, "y": 2,
+    }]))
     run(drawing.draw_pixels_at(filename=filename, layer_name="ink", frame_index=1,
                                pixels=[{"x": size - 1, "y": size - 1, "color": "#123456"}]))
     read = payload(run(sprite_map.get_sprite_map(
@@ -204,10 +209,11 @@ def test_exact_grid_round_trip_preserves_alpha_and_outside_region(new_sprite, tm
     assert read["lossy"] is False
     assert "0" not in read["palette"]
     read["palette"] = {char: colour.replace("ff0000", "00ff00") for char, colour in read["palette"].items()}
-    run(sprite_map.draw_sprite_map(
-        filename=filename, layer_name="ink", frame_index=1, x=1, y=2,
-        rows=read["rows"], palette=read["palette"], transparent=read["transparent"], erase_transparent=True,
-    ))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": "ink", "frame_index": 1, "x": 1, "y": 2,
+        "rows": read["rows"], "palette": read["palette"], "transparent": read["transparent"],
+        "erase_transparent": True,
+    }]))
     image = frame_image(filename, 1, tmp_path)
     assert [image.getpixel((x, 2)) for x in range(1, 5)] == [
         (0, 255, 0, 1), (0, 255, 0, 127), (0, 255, 0, 128), (0, 255, 0, 255),

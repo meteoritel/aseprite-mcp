@@ -129,8 +129,10 @@ def test_stored_palette_and_visible_rgb_usage_over_stdio(tmp_path):
             return result["structuredContent"]
 
         invoke("create_canvas", filename=str(project), width=16, height=16, initial_layers=["ink"])
-        invoke("draw_sprite_map", layer_name="ink", frame_index=1, rows=["ABC"],
-               palette={"A": "#000", "B": "#abc8", "C": "#f80"})
+        invoke("draw_sprite_maps", maps=[{
+            "layer_name": "ink", "frame_index": 1,
+            "rows": ["ABC"], "palette": {"A": "#000", "B": "#abc8", "C": "#f80"},
+        }])
         original = project.read_bytes()
         stored = invoke("get_palette")
         assert stored["data"] == ["#000000"] and "get_color_stats" in stored["summary"]
@@ -144,7 +146,9 @@ def test_stored_palette_and_visible_rgb_usage_over_stdio(tmp_path):
         invoke("set_palette", colors=ordered)
         assert invoke("get_palette")["data"] == ordered
         invoke("add_frames", count=1)
-        invoke("draw_sprite_map", layer_name="ink", frame_index=2, rows=["C"], palette={"C": "#f80"})
+        invoke("draw_sprite_maps", maps=[{
+            "layer_name": "ink", "frame_index": 2, "rows": ["C"], "palette": {"C": "#f80"},
+        }])
         invoke("call_tool", name="quantize_to_palette", arguments={"start_frame": 2, "end_frame": 0})
         second = invoke("get_sprite_map", layer_name="ink", frame_index=2, x=0, y=0, width=1, height=1)
         assert list(second["data"]["palette"].values()) == ["#abcdef"]
@@ -244,8 +248,10 @@ def test_core_je_delivery_and_extension_edit_in_one_session(tmp_path, bitmap_fon
         assert validation["missing_layers"] == [] and validation["missing_cels"] == []
         invoke("set_layer_visibility", layer_name="hidden", visible=False)
         assert invoke("call_tool", name="copy_frame", arguments=dict(source_frame=1))["frame"] == 2
-        invoke("draw_sprite_map", layer_name="art/ink", frame_index=2, x=1, y=0,
-               rows=[".C"], palette=palette, erase_transparent=True)
+        invoke("draw_sprite_maps", maps=[{
+            "layer_name": "art/ink", "frame_index": 2, "x": 1, "y": 0,
+            "rows": [".C"], "palette": palette, "erase_transparent": True,
+        }])
         assert invoke("get_sprite_map", **read_arguments)["rows"] == ["AB.", "..A"]
         assert invoke("get_sprite_map", **(read_arguments | {"frame_index": 2}))["rows"] == ["A.C", "..A"]
         reviewed = invoke("review_frame", frame_index=2)
@@ -269,8 +275,9 @@ def test_core_je_delivery_and_extension_edit_in_one_session(tmp_path, bitmap_fon
             (255, 204, 0, 255) if cell == "#" else (0, 0, 0, 0)
             for row in FIXTURE_GLYPHS["A"] for cell in row
         ]
-        invoke("call_tool", name="set_frame_duration", arguments=dict(frame_index=1, duration_ms=100))
-        invoke("call_tool", name="set_frame_duration", arguments=dict(frame_index=2, duration_ms=150))
+        invoke("call_tool", name="set_frame_durations", arguments={"frames": [
+            {"frame_index": 1, "duration_ms": 100}, {"frame_index": 2, "duration_ms": 150},
+        ]})
         invoke("set_tag", name="loop", from_frame=1, to_frame=2, direction="reverse")
         before_export = source.read_bytes()
         artifacts = invoke("call_tool", name="export_minecraft_texture", arguments=dict(output_filename=str(output), tag_name="loop"))
@@ -319,10 +326,10 @@ def test_native_texture_review_edit_and_recheck(tmp_path):
 
         for query, expected in [
             ("审阅", {"review_frame"}),
-            ("找一个绘制工具", {"draw_sprite_map", "draw_sprite_maps"}),
-            ("修改", {"draw_sprite_map", "draw_sprite_maps"}),
+            ("找一个绘制工具", {"draw_sprite_maps"}),
+            ("修改", {"draw_sprite_maps"}),
             ("复核", {"review_frame"}),
-            ("绘制 审阅 修改 复核", {"draw_sprite_map", "draw_sprite_maps", "review_frame"}),
+            ("绘制 审阅 修改 复核", {"draw_sprite_maps", "review_frame"}),
         ]:
             results = invoke("search_tools", query=query)["structuredContent"]["data"]["tools"]
             assert {tool["name"] for tool in results} == expected
@@ -348,9 +355,16 @@ def test_native_texture_review_edit_and_recheck(tmp_path):
             assert image.convert("RGBA").getpixel((0, 0)) == (255, 221, 170, 255)
 
         snapshot = {key: baseline[key] for key in ("filename", "frame", "region", "map", "cel")}
-        edit = baseline["cel"]["edit"] | {"filename": source}
+        edit = baseline["cel"]["edit"].copy()
         edit["rows"] = ["..", edit["rows"][1]]
-        invoke("draw_sprite_map", **edit)
+        patch = baseline_reply["structuredContent"]["next"][0]
+        assert patch["tool"] == "draw_sprite_maps" and patch["missing_args"] == ["maps"]
+        assert "maps=[cel.edit]" in patch["when"]
+        patched = invoke(patch["tool"], **patch["args"], maps=[edit])["structuredContent"]
+        inline = patched["next"][0]["args"]["review"]
+        assert inline["region"] == request["region"] and inline["layer_name"] == request["layer_name"]
+        assert inline["before_id"] == patched["data"]["review"]["snapshot_id"]
+        assert patched["data"]["review"]["changes"]["cel"]["changed_pixels"] == 1
         saved = Path(source).read_bytes()
         checked = invoke("review_frame", before=snapshot, **request)["structuredContent"]["data"]
         assert Path(source).read_bytes() == saved
@@ -372,7 +386,7 @@ def test_discover_and_execute_extensions_without_aseprite(bitmap_font):
         send("tools/list", {}, 1)
         initial = receive(1)
         names = {tool["name"] for tool in initial["tools"]}
-        assert {"draw_sprite_map", "get_sprite_map", "search_tools", "call_tool"} <= names
+        assert {"draw_sprite_maps", "get_sprite_map", "search_tools", "call_tool"} <= names
         assert "export_minecraft_texture" not in names
         assert not names.intersection({"draw_text", "measure_text", "list_text_fonts"})
 

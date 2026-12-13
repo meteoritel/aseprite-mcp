@@ -9,7 +9,7 @@ Author, edit, inspect, and deliver pixel art natively inside `.aseprite` project
 
 ## Invocation Channels & Path Discipline
 
-- **Server MCP tools (`invocation="direct"`)**: Call tools exposed directly by the `aseprite` MCP server (`create_canvas`, `get_sprite_info`, `add_layer`, `add_group`, `rename_layer`, `delete_layer`, `set_layer_visibility`, `add_frames`, `set_frame_duration_all`, `set_tag`, `get_palette`, `set_palette`, `generate_color_ramp`, `extract_palette`, `draw_sprite_maps`, `draw_sprite_map`, `get_sprite_map`, `get_color_stats`, `import_image_as_layer`, `review_frame`, `review_contact_sheet`, `export_frame`, `export_sprite`, `export_tag`, `run_lua_script`, `search_tools`, `call_tool`).
+- **Server MCP tools (`invocation="direct"`)**: Call tools exposed directly by the `aseprite` MCP server (`create_canvas`, `get_sprite_info`, `add_layer`, `add_group`, `rename_layer`, `delete_layer`, `set_layer_visibility`, `add_frames`, `set_frame_duration_all`, `set_tag`, `get_palette`, `set_palette`, `generate_color_ramp`, `extract_palette`, `draw_sprite_maps`, `get_sprite_map`, `get_color_stats`, `import_image_as_layer`, `review_frame`, `review_contact_sheet`, `export_frame`, `export_sprite`, `export_tag`, `run_lua_script`, `search_tools`, `call_tool`).
 - **Extension tools (`invocation="call_tool"`)**: Discover with `search_tools` and run via `call_tool` (`{"name": "<tool>", "arguments": {...}}`).
 - **Explicit project paths**: Creating a new sprite updates the session `active_file`. When working with multiple sprites, pass `filename` to tools that default to the active project. For tools with dedicated path arguments, use those arguments, such as `filenames` on `review_contact_sheet` when comparing files.
 
@@ -23,15 +23,15 @@ Choose project layout, entry path, and drawing mode before initializing:
    - **Resuming or editing an existing `.aseprite`**: Call `get_sprite_info` first to read the canvas dimensions, frame count, tags, and exact layer paths in `layers[].path`.
 2. **Resolution tier**:
    - **`<=16x16` crisp pixel icons**: Author pixel clusters, selective colored outlines, and shading directly with `draw_sprite_maps` and `generate_color_ramp`. Keep `apply_dither_pattern` and `outline_cel` scoped to isolated masks or larger art where 4-neighbor outlines and noise patterns fit the scale.
-   - **`>=32x32` sprites & panels**: Block silhouettes with `draw_geometry` / `draw_polygon` / `draw_ellipse_at` or `draw_bevel_panel`, shade with `generate_color_ramp` / dither tools, and refine details locally with `draw_sprite_map`.
+   - **`>=32x32` sprites & panels**: Block silhouettes with `draw_geometry` (polygon or path) / `draw_ellipse_at` (equal radii for circles) or `draw_bevel_panel`, shade with `generate_color_ramp` / dither tools, and refine details locally with `draw_sprite_maps`.
 
 ## 4-Step Pipeline
 
 1. **Step 1 — Init / Inspect**: Create and anchor a new `.aseprite` file with `create_canvas` (or `call_tool` -> `create_layered_sprite`), or inspect an existing project with `get_sprite_info`.
    - *Done when* the project is ready to edit. Creation receipts return `filename` and `layer_paths`. Use `get_sprite_info` to inspect saved canvas dimensions and layer paths.
-2. **Step 2 — Draw / Edit**: Build and store palettes (`generate_color_ramp`, `set_palette`), expand layers or timeline (`add_layer`, `add_group`, `add_frames`, `set_frame_duration_all`, `set_tag`), block geometry or UI frames, and write pixels layer-by-layer (`draw_sprite_maps` / `draw_sprite_map`).
+2. **Step 2 — Draw / Edit**: Build and store palettes (`generate_color_ramp`, `set_palette`), expand layers or timeline (`add_layer`, `add_group`, `add_frames`, `set_frame_duration_all`, `set_tag`), block geometry or UI frames, and write pixels layer-by-layer with `draw_sprite_maps`.
    - *Done when*: Target cels hold clean silhouettes, separated value groups, and bounded layers.
-3. **Step 3 — Review (Sequential Gates)**: Run `review_frame` / `review_contact_sheet`. Use `review_frame`'s `snapshot_id` with `before_id` for frame diffs. Read the contact sheet's `entries` and PNG for side-by-side review. Combine views in one call where possible to avoid redundant round-trips:
+3. **Step 3 — Review (Sequential Gates)**: Run `review_frame` / `review_contact_sheet`. Use `before_id` with a `review_frame` snapshot to compare edits to one frame. Use `compare_frames` to compare two timeline frames. Read the contact sheet's `entries` and PNG for side-by-side review. Combine views in one call where possible to avoid redundant round-trips:
    1. **Gate 1 — Silhouette & contour**: Run `review_frame` with `layer_name="base"`, `preview_mode="layer"`, `diagnostic_views=["silhouette"]`, `show_grid=true`, and `preview_scale="auto"`. For symmetric parts, run `call_tool` -> `inspect_pixel_quality` with `checks=["symmetry"]` and `symmetry_axis`. Shade and add highlights once silhouette negative spaces, step lengths, and symmetry read cleanly.
    2. **Gate 2 — Values & 1× defects**: Run `review_frame` with `diagnostic_views=["grayscale"]`, `thumbnail_sizes=["native"]`, `preview_scale="auto"` (and temporarily hide `highlight` via `set_layer_visibility` if needed to confirm base/shade volume). *Stop rule*: Fix flat values, pillow/pancake shading, or banding by reshaping clusters—not by adding noise or heavy black outlines.
    3. **Gate 3 — Backgrounds, quality readings & edit boundaries**: Check target and contrasting `backgrounds` (e.g., `["dark", "light", "checker"]`), pass `before_id` for local edits, and run `call_tool` -> `inspect_pixel_quality` (default checks: `alpha`, `isolated`, `outline`) to catch semi-transparent fringe, edge contrast drops, or stray pixels. Keep intentional single-pixel accents (eye glints, rivets, stars).
@@ -56,13 +56,14 @@ For a single-frame atlas with per-icon groups, discover `create_group_slices` to
 
 - `generate_color_ramp` defaults to `tone_mode="cool_shadow"` and `preserve_endpoint_contrast=True`, shifting shadows toward cool hues and keeping pale endpoints from collapsing into repeated `#FFFFFF` or `#000000`. Switch to `tone_mode="warm_shadow"` or `tone_mode="linear"` when warm shadows or fixed linear hue offsets are desired.
 - Use `set_palette` to store a planned palette (such as one from `generate_color_ramp`), or pass `sync_palette=true` on `draw_sprite_maps` to store the colors used by that batch. `extract_palette` stores the extracted palette when run on a native project. `quantize_to_palette` uses the sprite's stored palette.
-- For pixel UI panels and slots, call `call_tool` -> `draw_bevel_panel` (`preset`: `"custom"`, `"mc_slot"`, `"mc_panel"`, `"mc_button"`), or define a template slice with `create_slice` + `set_slice_center` and render arbitrary sizes via `call_tool` -> `draw_nine_slice_panel`.
+- For pixel UI panels and slots, call `call_tool` -> `draw_bevel_panel` (`preset`: `"custom"`, `"mc_slot"`, `"mc_panel"`, `"mc_button"`), or define a template slice with `create_slice` + `set_slice_center` and render arbitrary sizes via `call_tool` -> `draw_nine_slice_panel`. For Minecraft GUI delivery, use `export_minecraft_gui_sprites` to write each sprite with its scaling metadata.
 
 ### Localized Patching & Diff Review (Primary Iteration Loop)
 
 1. Run `review_frame` with `frame_index=1`, `preview_mode="both"`, and either `layer_name="base"` for one cel or `layer_names=[["base"], ["detail"]]` for several. Save `snapshot_id` for the diff.
 2. Reuse `cel.edit` from a single-layer review or `cels[].edit` from a multi-layer review. For a local patch, set `x`, `y`, and `rows` to the edit rectangle. Set `erase_transparent=true` to clear transparent cells inside it and `create_if_missing=false` to require an existing cel.
-3. Pass the edit to `draw_sprite_map` for a single patch or to `draw_sprite_maps` for a batch. To review a batch in the same call, pass `review={"frame_index": 1, "before_id": "<snapshot_id>", "grid_mode": "none"}` to `draw_sprite_maps`. Include the same `region` for a cropped baseline and select the same layers if you want per-cel diffs.
+3. Pass a modified copy as `draw_sprite_maps(filename=..., maps=[cel.edit])`. Each map needs its own palette or a shared top-level `palette`. Combine edits to several layers or frames in the same `maps` array.
+4. For inline review, reuse the suggested `review` object with the actual `frame_index`, `before_id`, `region` and `layer_name` or `layer_names`. One call reviews one frame. Use `review_contact_sheet(frame_indices=...)` for the sequence.
 
 ### External Reference Images & Draft Import
 
@@ -76,7 +77,7 @@ For a single-frame atlas with per-icon groups, discover `create_group_slices` to
 | 1 | `create_canvas` | `{"width": 16, "height": 16, "filename": "D:/art/hero.aseprite", "initial_layers": ["base", "shade", "highlight", "outline"], "palette": ["#1E1428", "#6DC2CA"]}` |
 | 1 (resume) | `get_sprite_info` | `{"filename": "D:/art/hero.aseprite"}` |
 | 2 | `draw_sprite_maps` | `{"filename": "D:/art/hero.aseprite", "palette": {"A": "#8B5A2B", "B": "#F2C48D"}, "sync_palette": true, "maps": [{"layer_name": "base", "frame_index": 1, "x": 0, "y": 0, "rows": [".AA.", "AAAA"]}]}` |
-| 2 (patch) | `draw_sprite_map` | `{"filename": "D:/art/hero.aseprite", "layer_name": "base", "frame_index": 1, "x": 1, "y": 0, "rows": ["B."], "palette": {"B": "#F2C48D"}, "erase_transparent": true, "create_if_missing": false}` |
+| 2 (patch) | `draw_sprite_maps` | `{"filename": "D:/art/hero.aseprite", "maps": [{"layer_name": "base", "frame_index": 1, "x": 1, "y": 0, "rows": ["B."], "palette": {"B": "#F2C48D"}, "erase_transparent": true, "create_if_missing": false}]}` |
 | 3 (diag) | `review_frame` | `{"filename": "D:/art/hero.aseprite", "frame_index": 1, "backgrounds": ["dark", "light", "checker"], "diagnostic_views": ["silhouette", "grayscale"], "thumbnail_sizes": ["native"], "preview_scale": "auto", "grid_mode": "none"}` |
 | 3 (diff) | `review_frame` | `{"filename": "D:/art/hero.aseprite", "frame_index": 1, "before_id": "<snapshot_id>", "grid_mode": "none"}` |
 | 3 (QA) | `call_tool` (`inspect_pixel_quality`) | `{"name": "inspect_pixel_quality", "arguments": {"filename": "D:/art/hero.aseprite", "frame_index": 1, "checks": ["alpha", "isolated", "outline"]}}` |
@@ -89,6 +90,8 @@ For a single-frame atlas with per-icon groups, discover `create_group_slices` to
 | Inspect canvas size, layer paths, frame count, and tags | MCP | `get_sprite_info` |
 | Manage layers, groups, renaming, deletion, and visibility | MCP | `add_layer` / `add_group` / `rename_layer` / `delete_layer` / `set_layer_visibility` |
 | Build animation frames, uniform timing, and loop tags | MCP | `add_frames` / `set_frame_duration_all` / `set_tag` |
+| Append one frame | MCP | `add_frames(count=1)` |
+| Set timing on selected frames | `call_tool` | `set_frame_durations(frames=[{"frame_index": 8, "duration_ms": 150}])` |
 | Inspect, extract, or lock sprite palettes and color counts | MCP | `get_palette` / `set_palette` / `extract_palette` / `get_color_stats` |
 | Generate shading color ramps (cool/warm shadow or linear) | MCP | `generate_color_ramp` |
 | Import external draft/reference PNG with optional resize or chroma-key | MCP | `import_image_as_layer` |
@@ -106,7 +109,9 @@ For a single-frame atlas with per-icon groups, discover `create_group_slices` to
 
 ## Extension Discovery & Lua Escape Hatch
 
-- Search capabilities first with `search_tools` (`{"query": "<intent>", "detail": "brief"}`, supports English/Chinese keywords and `category` filtering), then fetch schema and examples with `search_tools` (`{"query": "<tool_name>", "detail": "full", "limit": 1}`).
+- Search by English or Chinese intent with `search_tools`. The default `brief` view shows effects, required inputs and choices. Use `distinction` to resolve ambiguous matches. Refine a fallback query before calling a tool.
+- Fetch one input contract with `search_tools(query="<exact name>", detail="call", limit=1)`. Use `detail="full"` for the output schema or additional examples. Supply real task values for every `missing_args` entry in a proposed `next` step.
+- Read `effect_note` for conditional writes. Use `animation_sanitize(report_only=true)` to inspect without saving. For raw cel pixels use `get_pixel_color` or `get_pixels_rect`. For the visible composite use `get_composite_pixel` or `get_composite_rect`.
 - Use `run_lua_script` only when no dedicated MCP or `call_tool` tool fits (Lua 5.4: `x^y`, `math.atan(y, x)`; populate `Image` before `spr:newCel` or offset sprite coordinates by `cel.position`; pass `auto_save=True` for atomic staged saves).
 
 ## Specialized References

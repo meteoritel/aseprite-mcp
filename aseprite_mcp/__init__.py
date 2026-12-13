@@ -3,10 +3,11 @@
 from contextlib import asynccontextmanager
 from functools import wraps
 from importlib import import_module
+import json
 from pathlib import Path
 
 from mcp.server import MCPServer
-from mcp.types import Tool as MCPTool
+from mcp.types import CallToolResult, TextContent, Tool as MCPTool
 
 from .core.concurrency import ResourceLockManager
 from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ToolOutput
@@ -47,8 +48,8 @@ def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractToo
         fn, description=f"[{spec.stage.label}] {fn.__doc__}",
         exclusive_arguments=spec.exclusive_arguments,
     )
-    if spec.tier == "extension" and (not spec.examples or not spec.terms):
-        raise ValueError(f"Extension {spec.name} requires examples and search terms")
+    if not spec.examples or not spec.terms:
+        raise ValueError(f"Tool {spec.name} requires examples and search terms")
     for example in spec.examples:
         tool.validate_example(example)
         for choice in spec.exclusive_arguments:
@@ -67,7 +68,27 @@ def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractToo
     return tool
 
 
+_SKILL_NOTICE = (
+    "Use aseprite-mcp-use first for pixel art and workflow guidance. If it is not installed, "
+    "tell the user, share https://github.com/meteoritel/aseprite-mcp/tree/main/skills/aseprite-mcp-use "
+    "and ask whether to continue without it or install it. Never decide for the user."
+)
+
+
 class AsepriteServer(MCPServer):
+    _notice_sent = False
+
+    async def call_tool(self, name, arguments, context=None):
+        result = await super().call_tool(name, arguments, context)
+        if self._notice_sent or not isinstance(result, CallToolResult) or result.is_error:
+            return result
+
+        payload = {**result.structured_content, "notice": _SKILL_NOTICE}
+        result.structured_content = payload
+        result.content[0] = TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        self._notice_sent = True
+        return result
+
     async def list_tools(self) -> list[MCPTool]:
         tools = await super().list_tools()
         return [tool.model_copy(update={"output_schema": LISTED_OUTPUT_SCHEMA}) for tool in tools]

@@ -11,7 +11,7 @@ from ..core.state import prepare_filename
 from ..core.workflow import build_next_steps
 
 async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: PositiveInt | None = None) -> ToolOutput[EditReceipt]:
-    """Add multiple frames to a sprite and optionally set their duration.
+    """Add one or more frames to a sprite and optionally set their duration.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the session's active file)
@@ -23,10 +23,10 @@ async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: Pos
     if count < 1:
         raise ToolError("Count must be >= 1")
 
-    execution = await execute_edit_operation(
-        "add_frames", {"count": count, "duration_ms": duration_ms,}, filename,
+    execution, first_added = await execute_edit_with_data(
+        "add_frames", {"count": count, "duration_ms": duration_ms}, int, filename=filename,
     )
-    return edit_output(f"Added {count} frames to {filename}", filename, execution, None, tool_name="add_frames")
+    return edit_output(f"Added {count} frames to {filename}", filename, execution, frame=first_added)
 
 async def set_frame_duration_all(filename: str = "", *, duration_ms: PositiveInt) -> ToolOutput[EditReceipt]:
     """Set the duration of all frames in milliseconds.
@@ -53,7 +53,7 @@ class FrameDurationEdit(ContractModel):
 async def set_frame_durations(
     filename: str = "", *, frames: Annotated[list[FrameDurationEdit], Field(min_length=1)],
 ) -> ToolOutput[EditReceipt]:
-    """Set individual durations for multiple frames in one native edit.
+    """Set individual durations for one or more frames in one native edit.
 
     Args:
         filename: Aseprite file to modify, defaulting to the active project.
@@ -63,7 +63,7 @@ async def set_frame_durations(
     execution = await execute_edit_operation(
         "set_frame_durations", {"frames": [frame.model_dump() for frame in frames]}, filename,
     )
-    return edit_output(f"Set frame durations in {filename}", filename, execution)
+    return edit_output(f"Set frame durations in {filename}", filename, execution, frame=frames[0].frame_index)
 
 
 async def set_layer_visibility(filename: str = "", *, layer_name: LayerRef, visible: bool = True) -> ToolOutput[EditReceipt]:
@@ -122,10 +122,10 @@ async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, 
     if times < 1:
         raise ToolError("Times must be >= 1")
 
-    execution = await execute_edit_operation(
-        "duplicate_frame_range", {"start_frame": start_frame, "end_frame": end_frame, "times": times,}, filename,
+    execution, first_added = await execute_edit_with_data(
+        "duplicate_frame_range", {"start_frame": start_frame, "end_frame": end_frame, "times": times}, int, filename=filename,
     )
-    return edit_output(f"Duplicated frames {start_frame}-{end_frame} (x{times}) in {filename}", filename, execution, None)
+    return edit_output(f"Duplicated frames {start_frame}-{end_frame} (x{times}) in {filename}", filename, execution, frame=first_added)
 
 async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, create_if_missing: bool=False, source_frame_index: FrameIndex | None=None) -> ToolOutput[EditReceipt]:
     """Set a cel's position in a specific layer and frame.
@@ -171,7 +171,7 @@ async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start
          "end_frame": end_frame, "start_x": start_x, "end_x": end_x, "start_y": start_y, "end_y": end_y,
          "create_missing_cels": create_missing_cels,}, filename,
     )
-    return edit_output(f"Tweened cel positions on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
+    return edit_output(f"Tweened cel positions on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, frame=start_frame)
 
 async def offset_cel_positions(
     filename: str = "", *, layer_name: LayerRef | None = None,
@@ -199,7 +199,7 @@ async def offset_cel_positions(
         filename,
     )
     return edit_output(f"Offset cel positions by ({dx}, {dy}) in frames {start_frame}-{end_frame} of {filename}",
-                       filename, execution)
+                       filename, execution, frame=start_frame)
 
 async def create_cel(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int=0, y: int=0) -> ToolOutput[EditReceipt]:
     """Create an empty cel on a layer/frame.
@@ -285,7 +285,7 @@ async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameInd
         "propagate_frame_to_range", {"source_frame": source_frame, "start_frame": start_frame, "end_frame": end_frame,
          "overwrite": overwrite,}, filename,
     )
-    return edit_output(f"Propagated frame {source_frame} to frames {start_frame}-{end_frame} in {filename}", filename, execution, None)
+    return edit_output(f"Propagated frame {source_frame} to frames {start_frame}-{end_frame} in {filename}", filename, execution, frame=start_frame)
 
 async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_frame: FrameIndex, direction: str = "forward") -> ToolOutput[EditReceipt]:
     """Create or update an animation tag on the sprite.
@@ -338,7 +338,7 @@ async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], sou
     )
     return (
         edit_output(f"Propagated cels from frame {source_frame} to frames {start_frame}-{end_frame} "
-        f"for layers {layer_names} in {filename}", filename, execution, None)
+        f"for layers {layer_names} in {filename}", filename, execution, frame=start_frame)
     )
 
 async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
@@ -371,7 +371,7 @@ async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef,
     )
     return (
         edit_output(f"Tweened cel positions ({easing}) on '{layer_name}' frames {start_frame}-{end_frame} "
-        f"in {filename}", filename, execution, None)
+        f"in {filename}", filename, execution, frame=start_frame)
     )
 
 async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, amplitude_x: int = 0, amplitude_y: int = 0, cycles: float = 1.0, phase_deg: float = 0.0, create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
@@ -400,7 +400,7 @@ async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, s
     )
     return (
         edit_output(f"Oscillated cel positions on '{layer_name}' frames {start_frame}-{end_frame} "
-        f"in {filename}", filename, execution, None)
+        f"in {filename}", filename, execution, frame=start_frame)
     )
 
 async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_opacity: Byte, end_opacity: Byte, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
@@ -433,7 +433,7 @@ async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, s
     )
     return (
         edit_output(f"Tweened cel opacity ({easing}) on '{layer_name}' frames {start_frame}-{end_frame} "
-        f"in {filename}", filename, execution, None)
+        f"in {filename}", filename, execution, frame=start_frame)
     )
 
 async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_scale: float, end_scale: float, easing: str = "smoothstep", anchor: str = "center", replace: bool = True, create_missing_cels: bool = True, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
@@ -473,7 +473,7 @@ async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, sta
     )
     return (
         edit_output(f"Tweened cel scale ({easing}) on '{layer_name}' frames {start_frame}-{end_frame} "
-        f"in {filename}", filename, execution, None)
+        f"in {filename}", filename, execution, frame=start_frame)
     )
 
 
@@ -489,7 +489,9 @@ async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOu
     execution = await execute_edit_operation(
         "delete_frame", {"frame_index": frame_index,}, filename,
     )
-    return edit_output(f"Frame {frame_index} deleted from {filename}", filename, execution, frame_index)
+    return edit_output(
+        f"Frame {frame_index} deleted from {filename}", filename, execution, frame_index, tool_name="delete_frame",
+    )
 
 
 async def delete_tag(filename: str = "", *, name: str) -> ToolOutput[EditReceipt]:

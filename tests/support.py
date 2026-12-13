@@ -137,10 +137,10 @@ def call(send, receive, name, arguments, request_id=1):
 def paint(filename, layer="ink", frame=1):
     from aseprite_mcp.tools import sprite_map
 
-    run(sprite_map.draw_sprite_map(
-        filename=filename, layer_name=layer, frame_index=frame,
-        rows=["A..", ".B."], palette={"A": "#ff0000", "B": "#00ff00"},
-    ))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": layer, "frame_index": frame,
+        "rows": ["A..", ".B."], "palette": {"A": "#ff0000", "B": "#00ff00"},
+    }]))
 
 
 def payload(output):

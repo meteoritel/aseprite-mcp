@@ -10,7 +10,7 @@
 - **导出交付**：输出 PNG、GIF、精灵表及 Minecraft Java Edition 纹理。图层组和命名切片可批量导出 GIF，支持独立的最近邻放大动画预览。Minecraft 动画和静态切片纹理含 `.png.mcmeta`。 [动画导出](skills/aseprite-mcp-use/references/animation-and-spritesheets.md#4-exporting-animations--spritesheets)
 - **文字与瓦片**：绘制文字，编辑 tilemap 和 slice。
 
-核心工具的定义由 MCP `tools/list` 提供。`search_tools` 浏览目录和调用入口，指定 `detail="full"` 可查参数和示例。配套的运行时指令与独立安装技能见 [运行指令](aseprite_mcp/instructions.md) 与 [配套 Skill](skills/aseprite-mcp-use/SKILL.md)。
+核心工具由 MCP `tools/list` 提供。用 `search_tools` 按中英文意图浏览工具，选定后用 `search_tools(query="review_frame", detail="call", limit=1)` 这样的精确查询获取输入契约和示例。`detail="full"` 另含输出 Schema 与全部示例。配套的运行时指令与独立安装技能见 [运行指令](aseprite_mcp/instructions.md) 与 [配套 Skill](skills/aseprite-mcp-use/SKILL.md)。
 
 ## 安装与配置
 

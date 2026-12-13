@@ -93,20 +93,26 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
         listed_bytes = len(json.dumps(initial, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         assert listed_bytes <= 56_000
         assert schemas.keys() == {
-            "create_canvas", "draw_sprite_maps", "draw_sprite_map", "add_layer", "add_group",
+            "create_canvas", "draw_sprite_maps", "add_layer", "add_group",
             "delete_layer", "rename_layer", "import_image_as_layer", "add_frames", "set_frame_duration_all",
             "set_tag", "set_layer_visibility", "set_palette", "review_frame", "review_contact_sheet",
             "get_sprite_info", "get_sprite_map", "get_palette", "get_color_stats", "extract_palette",
             "export_frame", "export_sprite", "export_tag", "generate_color_ramp", "run_lua_script",
             "search_tools", "call_tool",
         }
+        for removed in ("add_frame", "set_frame_duration", "draw_polygon", "draw_path", "draw_circle_at", "draw_sprite_map"):
+            assert call(send, receive, removed, {})["isError"]
+            failed = call(send, receive, "call_tool", {"name": removed, "arguments": {}})
+            assert failed["isError"] and "Unknown extension tool" in failed["content"][0]["text"]
+            search = call(send, receive, "search_tools", {"query": removed})["structuredContent"]
+            assert all(tool["name"] != removed for tool in search["data"]["tools"])
         for tool in schemas.values():
             input_schema = tool["inputSchema"]
             assert_inline_schema(input_schema)
             assert not input_schema.keys() & {"oneOf", "allOf", "not"}
             assert all(field.get("description", "").strip() for field in input_schema["properties"].values())
             assert_inline_schema(tool["outputSchema"])
-            assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next"}
+            assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next", "notice"}
 
         definitions, offset = {}, 0
         while offset is not None:
@@ -118,11 +124,12 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             brief = brief_result["structuredContent"]["data"]
             assert brief["next_offset"] == page["next_offset"]
             assert brief["available_categories"] == page["available_categories"]
-            assert brief["tools"] == [
-                {"name": tool["name"], "category": tool["category"], "invocation": tool["invocation"],
-                 "description": tool["description"].splitlines()[0], "required": tool["inputSchema"].get("required", [])}
-                for tool in page["tools"]
-            ]
+            for card, tool in zip(brief["tools"], page["tools"], strict=True):
+                expected = tool.copy()
+                expected["required"] = expected.pop("inputSchema").get("required", [])
+                expected["description"] = tool["description"].splitlines()[0]
+                del expected["examples"], expected["outputSchema"]
+                assert card == expected
             if offset == 0:
                 full_bytes = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
                 brief_bytes = len(json.dumps(brief_result, ensure_ascii=False).encode("utf-8"))
@@ -139,7 +146,17 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             assert definition["invocation"] == ("direct" if name in core_names else "call_tool")
             assert input_schema["additionalProperties"] is False
             assert "examples" not in input_schema
+            assert definition["effect"] in {
+                "read", "conditional_write", "edit_project", "write_artifact", "session", "escape_hatch",
+            }
             assert definition["examples"] == list(TOOL_CATALOG[name].examples)
+            assert definition["examples"]
+            exact = call(send, receive, "search_tools", {"query": name})["structuredContent"]
+            assert exact["data"]["match_kind"] == "exact"
+            assert [item["name"] for item in exact["data"]["tools"]] == [name]
+            step, = exact["next"]
+            assert step["tool"] == "search_tools"
+            assert step["args"] == {"query": name, "detail": "call", "limit": 1}
             if name in core_names:
                 assert schemas[name]["inputSchema"] == input_schema
             else:
@@ -149,6 +166,10 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             assert_inline_schema(definition["outputSchema"])
             for example in definition["examples"]:
                 validate(example, input_schema)
+                for fields in definition.get("required_choices", []):
+                    assert len(example.keys() & set(fields)) == 1
+                for fields in definition.get("exclusive_constraints", []):
+                    assert len(example.keys() & set(fields)) <= 1
         batch_schema = definitions["draw_sprite_maps"]["inputSchema"]
         batch_validator = Draft202012Validator(batch_schema)
         batch_map = {"layer_name": "ink", "frame_index": 1, "rows": ["A"]}
@@ -175,7 +196,16 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
         quantize = Draft202012Validator(definitions["quantize_to_palette"]["inputSchema"])
         assert quantize.is_valid({"end_frame": 0})
         assert not quantize.is_valid({"end_frame": -1})
-        assert "palette" in definitions["draw_sprite_map"]["inputSchema"]["required"]
+        assert "maps" in batch_schema["required"]
+        assert {"count": 1} in definitions["add_frames"]["examples"]
+        assert any(len(item["frames"]) == 1 for item in definitions["set_frame_durations"]["examples"])
+        assert {"polygon", "path"} == {
+            item["operations"][0]["kind"] for item in definitions["draw_geometry"]["examples"]
+            if len(item["operations"]) == 1
+        }
+        assert any(item["radius_x"] == item["radius_y"] for item in definitions["draw_ellipse_at"]["examples"])
+        assert any(len(item["maps"]) == 1 and "palette" in item["maps"][0]
+                   for item in definitions["draw_sprite_maps"]["examples"])
         frame_data = definitions["review_frame"]["outputSchema"]["properties"]["data"]
         cel_edit = frame_data["properties"]["cels"]["items"]["properties"]["edit"]
         assert cel_edit["type"] == ["object", "null"]
@@ -184,7 +214,6 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
         assert Draft202012Validator(invert["inputSchema"]).is_valid(
             invert["examples"][0] | {"width": -1, "height": 0}
         )
-        assert all(definitions[name]["examples"] for name in extension_names)
         exact = call(send, receive, "search_tools", {"query": "draw_text", "detail": "full", "limit": 1})
         assert exact["structuredContent"]["data"]["tools"] == [definitions["draw_text"]]
         for detail in ("brief", "full"):
@@ -215,7 +244,7 @@ def test_complete_discovery_and_contract_failures_without_aseprite(tmp_path, bit
             ("call_tool", {"name": "draw_line_at", "arguments": {
                 "layer_name": "ink", "frame_index": 1, "x1": 0, "y1": 0, "x2": 1, "y2": 1, "color": "red",
             }}, "color"),
-            ("draw_sprite_map", {"layer_name": "ink", "frame_index": 1, "rows": ["AA", "A"], "palette": {"AA": "#fff"}}, "palette"),
+            ("draw_sprite_maps", {"maps": [batch_map], "palette": {"AA": "#fff"}}, "palette"),
             ("call_tool", {"name": "draw_pixels_at", "arguments": {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "color": "#fff"}]}}, "y"),
             ("call_tool", {"name": "draw_pixels_at", "arguments": {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "y": 1, "color": "#fff", "oops": 2}]}}, "oops"),
             ("get_sprite_info", {"oops": 1}, "Unknown argument"),
@@ -279,7 +308,7 @@ def test_initialized_canvas_and_request_palette_over_stdio(tmp_path):
             assert all(fragment in bad["content"][0]["text"] for fragment in fragments), bad
             assert digest(second) == before
 
-        bad = call(send, receive, "draw_sprite_map", {**maps[0], "rows": ["AZ"], "palette": palette})
+        bad = call(send, receive, "draw_sprite_maps", {"maps": [maps[0] | {"rows": ["AZ"], "palette": palette}]})
         assert bad["isError"] and all(fragment in bad["content"][0]["text"] for fragment in (
             'layer_name=["base"]', "Unknown character 'Z'", "row 0, column 1",
         ))
@@ -504,8 +533,9 @@ def test_batch_keeps_preflight_targets_when_a_new_name_shadows_a_nested_layer(ne
 def test_review_snapshot_accepts_windows_path_variants(new_sprite, tmp_path):
     project = Path(new_sprite())
     other = new_sprite()
-    run(sprite_map.draw_sprite_map(filename=str(project), layer_name="ink", frame_index=1,
-                                   rows=["A"], palette={"A": "#f00"}))
+    run(sprite_map.draw_sprite_maps(filename=str(project), maps=[{
+        "layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#f00"},
+    }]))
     with connected_server(env={"ASERITE_MCP_WORKSPACE": str(tmp_path)}) as (send, receive):
         target = {"frame_index": 1, "layer_name": ["ink"]}
         first = call(send, receive, "review_frame", target | {"filename": str(project)})
@@ -526,7 +556,10 @@ def test_review_matches_independent_render_and_cleans_failed_artifacts(new_sprit
     filename = new_sprite(8, 8)
     run(canvas.add_group(filename=filename, group_name="visible"))
     run(canvas.add_layer(filename=filename, layer_name="ink", group=["visible"]))
-    run(sprite_map.draw_sprite_map(filename=filename, layer_name=["visible", "ink"], frame_index=1, rows=["AB"], palette={"A": "#1234567f", "B": "#ff0000"}))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": ["visible", "ink"], "frame_index": 1,
+        "rows": ["AB"], "palette": {"A": "#1234567f", "B": "#ff0000"},
+    }]))
     run(animation.set_cel_position(filename=filename, layer_name=["visible", "ink"], frame_index=1, x=1, y=2))
     run(animation.set_layer_opacity(filename=filename, layer_name=["visible"], opacity=128))
     run(canvas.add_group(filename=filename, group_name="hidden"))
@@ -657,8 +690,10 @@ def test_review_compares_hidden_cel_by_rgba_in_one_batch(new_sprite, monkeypatch
     run(canvas.add_layer(filename=filename, layer_name="ink", group=["art"]))
     run(canvas.add_layer(filename=filename, layer_name="ink"))
     run(canvas.add_layer(filename=filename, layer_name="empty"))
-    run(sprite_map.draw_sprite_map(filename=filename, layer_name=["art", "ink"], frame_index=1,
-                                   rows=["AB"], palette={"A": "#1234567f", "B": "#ff0000"}))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": ["art", "ink"], "frame_index": 1,
+        "rows": ["AB"], "palette": {"A": "#1234567f", "B": "#ff0000"},
+    }]))
     run(animation.set_cel_position(filename=filename, layer_name=["art", "ink"], frame_index=1, x=7, y=8))
     run(animation.set_layer_visibility(filename=filename, layer_name=["art"], visible=False))
     region = {"x": 6, "y": 8, "width": 4, "height": 1}
@@ -674,7 +709,7 @@ def test_review_compares_hidden_cel_by_rgba_in_one_batch(new_sprite, monkeypatch
     assert payload(run(review.review_frame(**request, before=snapshot, palette=new_palette)))["changes"] == {
         "composite": unchanged, "cel": unchanged,
     }
-    run(sprite_map.draw_sprite_map(filename=filename, **(original | {"rows": ["...."]})))
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[original | {"rows": ["...."]}]))
     saved = digest(filename)
     observed = observe_execution(monkeypatch, filename)
     result = payload(run(review.review_frame(**request, before=snapshot)))
@@ -703,11 +738,11 @@ def test_snapshot_id_matches_inline_grid_and_compares_over_capacity(new_sprite):
             return response["structuredContent"]["data"]
 
         target = {"frame_index": 1, "layer_name": ["ink"]}
-        invoke("draw_sprite_map", **target, rows=["A"], palette={"A": "#f00"})
+        invoke("draw_sprite_maps", maps=[{**target, "rows": ["A"], "palette": {"A": "#f00"}}])
         first = invoke("review_frame", **target)
         baseline = {key: first[key] for key in ("filename", "frame", "region", "map", "cel")}
         assert first["snapshot_id"]
-        invoke("draw_sprite_map", **target, rows=["A"], palette={"A": "#0f0"})
+        invoke("draw_sprite_maps", maps=[{**target, "rows": ["A"], "palette": {"A": "#0f0"}}])
         delta = {"changed_pixels": 1, "changed_bounds": {"x": 0, "y": 0, "width": 1, "height": 1}}
         assert invoke("review_frame", **target, before=baseline)["changes"] == {"composite": delta, "cel": delta}
         assert invoke("review_frame", **target, before_id=first["snapshot_id"])["changes"] == {"composite": delta, "cel": delta}
@@ -723,11 +758,11 @@ def test_snapshot_id_matches_inline_grid_and_compares_over_capacity(new_sprite):
         assert not filled["isError"], filled
         over_capacity = invoke("review_frame", **target)
         assert over_capacity["map"] is None and over_capacity["cel"]["status"] == "palette_capacity"
-        invoke("draw_sprite_map", **target, rows=["A"], palette={"A": "#fff"})
+        invoke("draw_sprite_maps", maps=[{**target, "rows": ["A"], "palette": {"A": "#fff"}}])
         assert invoke("review_frame", **target, before_id=over_capacity["snapshot_id"])["changes"] == {"composite": delta, "cel": delta}
         invoke("set_layer_visibility", layer_name=["ink"], visible=False)
         hidden = invoke("review_frame", **target)
-        invoke("draw_sprite_map", **target, rows=["A"], palette={"A": "#f00"})
+        invoke("draw_sprite_maps", maps=[{**target, "rows": ["A"], "palette": {"A": "#f00"}}])
         assert invoke("review_frame", **target, before_id=hidden["snapshot_id"])["changes"] == {
             "composite": {"changed_pixels": 0, "changed_bounds": None}, "cel": delta,
         }
