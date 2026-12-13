@@ -4,6 +4,7 @@ from base64 import b64decode
 from io import BytesIO
 
 import pytest
+from jsonschema import validate
 from PIL import Image
 
 from aseprite_mcp.core.contracts import Region
@@ -89,13 +90,62 @@ def test_pixel_metrics_distinguish_holes_touching_edges_and_half_axes():
                      bytes(channel for pixel in pixels for channel in pixel))
     assert alpha_counts(grid, 1).samples == [(8, 5)]
     assert isolated_pixels(grid, 1).count == 0
-    assert outline_values(grid).count == 10
+    outline = outline_values(grid, 1)
+    assert outline.count == 10 and outline.unique_colors == 1
+    assert outline.top_colors[0].count == 10
     seams = seam_values(grid, 1)
     assert seams.left_right.max_delta == 0
     assert seams.top_bottom.max_delta == 1
     assert seam_values(PixelGrid(Region(width=1, height=1), bytes(hidden)), 1).left_right.mean_delta is None
     symmetry = symmetry_values(grid, SymmetryAxis(orientation="vertical", coordinate=7.5), 1)
     assert symmetry.deviations == 1 and symmetry.samples == [((8, 5), (8, 5))]
+
+
+def test_empty_outline_ignores_hidden_rgb():
+    grid = PixelGrid(Region(width=2, height=1), bytes([30, 40, 50, 0, 0, 0, 0, 0]))
+    outline = outline_values(grid, 2)
+    assert outline.unique_colors == 0 and outline.top_colors == []
+    for group in (outline, outline.up, outline.down, outline.left, outline.right):
+        assert group.count == 0 and group.mean_value is None
+
+
+def test_outline_counts_corners_once_and_ranks_rgb_across_alpha_levels():
+    red, green = (255, 0, 0, 255), (0, 51, 0, 255)
+    blue, faint_blue = (0, 0, 102, 255), (0, 0, 102, 1)
+    grid = PixelGrid(Region(x=4, y=-1, width=2, height=2), bytes(red + blue + faint_blue + green))
+    outline = outline_values(grid, 2)
+    assert outline.count == 4 and outline.mean_value == pytest.approx(0.5)
+    assert outline.unique_colors == 3
+    assert outline.model_dump()["top_colors"] == [
+        {"color": "#000066", "count": 2, "sample": (5, -1)},
+        {"color": "#FF0000", "count": 1, "sample": (4, -1)},
+    ]
+    for side in (outline.up, outline.left):
+        assert side.count == 2 and side.mean_value == pytest.approx(0.7)
+    for side in (outline.down, outline.right):
+        assert side.count == 2 and side.mean_value == pytest.approx(0.3)
+
+
+def test_outline_measures_the_cropped_window_and_publishes_its_schema(invoke, tmp_path):
+    raster = tmp_path / "inset.png"
+    image = Image.new("RGB", (3, 3), (0, 0, 0))
+    image.putpixel((1, 1), (255, 255, 255))
+    image.save(raster)
+
+    discovery = _ok(invoke("search_tools", query="inspect_pixel_quality", detail="full", limit=1))
+    definition, = discovery["data"]["tools"]
+    request = {"filename": str(raster), "checks": ["outline"]}
+    full = _extension(invoke, definition["name"], **request)
+    validate(full, definition["outputSchema"])
+    outline = full["data"]["outline"]
+    assert outline["count"] == 8 and outline["unique_colors"] == 1
+    assert outline["top_colors"] == [{"color": "#000000", "count": 8, "sample": [0, 0]}]
+
+    center = {"x": 1, "y": 1, "width": 1, "height": 1}
+    cropped = _extension(invoke, definition["name"], **request, region=center, sample_limit=0)
+    inset = cropped["data"]["outline"]
+    assert inset["count"] == 1 and inset["mean_value"] == 1
+    assert inset["unique_colors"] == 1 and inset["top_colors"] == []
 
 
 def test_quality_reports_same_source_coordinates_through_next(invoke, tmp_path):
@@ -110,6 +160,10 @@ def test_quality_reports_same_source_coordinates_through_next(invoke, tmp_path):
     original = digest(project)
     basic = _ok(invoke(inspect["tool"], **inspect["args"]))["data"]
     assert basic["source"] == "cel" and basic["alpha"]["samples"] == [[9, 3]]
+    assert basic["outline"]["top_colors"] == [
+        {"color": "#AA2244", "count": 2, "sample": [6, 3]},
+        {"color": "#22AA44", "count": 1, "sample": [9, 3]},
+    ]
     assert "seams" not in basic and "symmetry" not in basic
     measured = _extension(invoke, "inspect_pixel_quality", **request, checks=["seams", "symmetry"], sample_limit=0,
                           symmetry_axis={"orientation": "vertical", "coordinate": 7.5})

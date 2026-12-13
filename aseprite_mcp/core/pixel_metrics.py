@@ -1,6 +1,7 @@
 """Pixel diagnostics and isolated-color edits on a bounded RGBA sample."""
 
 from collections import Counter, deque
+from collections.abc import Iterator
 from typing import Literal
 
 from pydantic import Field
@@ -11,7 +12,7 @@ type RGBA = tuple[int, int, int, int]
 type Coordinate = tuple[int, int]
 type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry"]
 
-_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+CARDINAL_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 _DIAGONALS = ((-1, -1), (1, -1), (-1, 1), (1, 1))
 
 
@@ -56,7 +57,15 @@ class OutlineValues(ContractModel):
     mean_value: float | None
 
 
+class OutlineColor(ContractModel):
+    color: str
+    count: int
+    sample: Coordinate
+
+
 class OutlineReport(OutlineValues):
+    unique_colors: int
+    top_colors: list[OutlineColor]
     up: OutlineValues
     down: OutlineValues
     left: OutlineValues
@@ -121,7 +130,7 @@ def alpha_counts(grid: PixelGrid, limit: int) -> AlphaCounts:
 
 
 def _orthogonal_colors(grid: PixelGrid, x: int, y: int) -> list[RGBA]:
-    return [grid.at(x + dx, y + dy) for dx, dy in _DIRECTIONS.values()]
+    return [grid.at(x + dx, y + dy) for dx, dy in CARDINAL_DIRECTIONS.values()]
 
 
 def _has_diagonal_color(grid: PixelGrid, x: int, y: int, color: RGBA) -> bool:
@@ -154,7 +163,7 @@ def _exterior(grid: PixelGrid) -> set[Coordinate]:
             pending.append((x, y))
     while pending:
         x, y = pending.popleft()
-        for dx, dy in _DIRECTIONS.values():
+        for dx, dy in CARDINAL_DIRECTIONS.values():
             neighbor = x + dx, y + dy
             if neighbor not in exterior and grid.contains(*neighbor) and grid.at(*neighbor)[3] == 0:
                 exterior.add(neighbor)
@@ -162,28 +171,51 @@ def _exterior(grid: PixelGrid) -> set[Coordinate]:
     return exterior
 
 
-def outline_values(grid: PixelGrid) -> OutlineReport:
+def outline_pixels(grid: PixelGrid) -> Iterator[tuple[Coordinate, tuple[str, ...]]]:
+    """Yield each local boundary position once with all sides exposed to the exterior."""
     exterior = _exterior(grid)
-    values = []
-    directional = {name: [] for name in _DIRECTIONS}
     for x, y in grid.positions():
-        red, green, blue, alpha = grid.at(x, y)
-        if alpha == 0:
+        if grid.at(x, y)[3] == 0:
             continue
-        value = max(red, green, blue) / 255
-        exposed = False
-        for name, (dx, dy) in _DIRECTIONS.items():
+        exposed = []
+        for name, (dx, dy) in CARDINAL_DIRECTIONS.items():
             neighbor = x + dx, y + dy
             if neighbor in exterior or not grid.contains(*neighbor):
-                directional[name].append(value)
-                exposed = True
+                exposed.append(name)
         if exposed:
-            values.append(value)
+            yield (x, y), tuple(exposed)
+
+
+def outline_values(grid: PixelGrid, limit: int) -> OutlineReport:
+    values = []
+    directional = {name: [] for name in CARDINAL_DIRECTIONS}
+    counts = Counter()
+    first_seen = {}
+    for point, exposed in outline_pixels(grid):
+        rgb = grid.at(*point)[:3]
+        value = max(rgb) / 255
+        values.append(value)
+        for name in exposed:
+            directional[name].append(value)
+
+        counts[rgb] += 1
+        if limit and counts[rgb] == 1:
+            first_seen[rgb] = grid.source(*point)
+
+    top_colors = [
+        OutlineColor(color=f"#{r:02X}{g:02X}{b:02X}", count=count, sample=first_seen[r, g, b])
+        for (r, g, b), count in counts.most_common(limit)
+    ]
 
     def summarize(samples: list[float]) -> OutlineValues:
         return OutlineValues(count=len(samples), mean_value=sum(samples) / len(samples) if samples else None)
 
-    return OutlineReport(**summarize(values).model_dump(), **{name: summarize(samples) for name, samples in directional.items()})
+    return OutlineReport(
+        **summarize(values).model_dump(),
+        unique_colors=len(counts),
+        top_colors=top_colors,
+        **{name: summarize(samples) for name, samples in directional.items()},
+    )
 
 
 def _edge_delta(first: RGBA, second: RGBA) -> float:

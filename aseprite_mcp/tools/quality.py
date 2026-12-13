@@ -39,10 +39,10 @@ async def inspect_pixel_quality(
         filename: Native project (defaults to the active file) or an explicit PNG, BMP or WebP path.
         frame_index: Frame number, starting at 1. Raster references support only frame 1.
         layer_name: Exact image layer path for raw RGB cel pixels. Omit for the visible composite.
-        region: Source pixel rectangle, with transparent padding outside the sample and a bounded pixel budget.
+        region: Bounded measurement window with transparent padding outside the source. Its borders count as exterior for outline, so cropping can expose new edges.
         checks: Distinct checks. Defaults to alpha, isolated and outline. Select seams for a complete repeat unit and symmetry for intentionally symmetric extents.
         symmetry_axis: Required with symmetry. Use a vertical or horizontal axis at an integer or half-integer source coordinate.
-        sample_limit: Maximum source-coordinate samples per check or direction. Zero returns counts without locations.
+        sample_limit: Maximum source-coordinate samples per check or direction. For outline, limits top_colors with one location per RGB. Zero keeps aggregates only.
     """
     selected_checks = _DEFAULT_QUALITY_CHECKS if checks is None else tuple(checks)
     if not selected_checks or len(set(selected_checks)) != len(selected_checks):
@@ -87,7 +87,7 @@ async def inspect_pixel_quality(
     if "isolated" in selected_checks:
         report.isolated = isolated_pixels(grid, sample_limit)
     if "outline" in selected_checks:
-        report.outline = outline_values(grid)
+        report.outline = outline_values(grid, sample_limit)
     if "seams" in selected_checks:
         report.seams = seam_values(grid, sample_limit)
     return ToolOutput(summary="Pixel quality inspection", data=report)
