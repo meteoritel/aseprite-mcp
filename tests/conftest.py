@@ -1,4 +1,5 @@
-"""Independent native projects and a deterministic bitmap font for workflows."""
+"""Shared pytest fixtures across unit, contract, native, and lifecycle suites."""
+
 import json
 from pathlib import Path
 import sys
@@ -7,7 +8,11 @@ import uuid
 import pytest
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_DIR = TESTS_DIR.parent
+for entry in (str(TESTS_DIR), str(REPO_DIR)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 
 from aseprite_mcp.core import state
 from aseprite_mcp.tools import canvas, drawing

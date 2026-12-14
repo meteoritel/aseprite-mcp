@@ -16,3 +16,13 @@ dependencies = [
 dev = [
     "pytest>=9.0.3",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/contract"]
+strict_markers = true
+markers = [
+    "unit: Fast pure-Python domain and external raster tests without Aseprite or MCP subprocesses.",
+    "contract: Real MCP stdio discovery, schema, validation, and session isolation contracts without Aseprite.",
+    "native: Real Aseprite batch editing, import, review, and artifact delivery workflows.",
+    "lifecycle: Real OS subprocess tree reaping, cancellation, concurrency, and stdio transport lifecycle tests.",
+]

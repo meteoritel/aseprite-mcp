@@ -43,6 +43,7 @@ class ImportTargetInfo(ContractModel):
     frame_index: int
     x: int
     y: int
+    has_cel: bool
 
 
 class ImportOverlap(ContractModel):

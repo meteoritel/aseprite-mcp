@@ -17,7 +17,7 @@ uv run --locked -m aseprite_mcp
 
 1. 在工具层定义函数。用类型注解描述输入与输出，用 docstring 描述用途。工具目录为描述和建议提供工作流步骤。docstring 的 `Args` 和 Pydantic 字段描述进入输入 schema。 [契约实现](../aseprite_mcp/core/contracts.py)
 2. 在目录中登记通道、步骤、资源策略、副作用、意图分组与双语检索词。为每个工具提供输入示例，将最小示例放在首位。装配时校验示例，`search_tools(detail="call")` 返回首条，`detail="full"` 返回全部。 [工具目录](../aseprite_mcp/tool_catalog.py)
-3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [协议测试](../tests/test_toolchain_workflow.py)
+3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [契约测试](../tests/contract/test_discovery_and_schemas.py) · [会话协议](../tests/contract/test_session_protocol.py)
 
 发布的 Schema 会展开模型引用。图层组 Schema 展示两层的字段定义，运行时递归校验完整层级。`ExclusiveArguments` 同时用于参数说明、发现视图的交叉约束和运行时校验。原生滤镜的 `width` 和 `height` 同时为正时选择矩形区域，任一尺寸非正时处理整个 cel。 [Schema 发布实现](../aseprite_mcp/core/contracts.py) · [原生滤镜](../aseprite_mcp/tools/native_fx.py)
 
@@ -35,14 +35,22 @@ uv run --locked -m aseprite_mcp
 lua-language-server --check=aseprite_mcp/lua_runtime --checklevel=Warning
 ```
 
-默认测试覆盖会话、原生编辑、审阅和交付。测试工程写入 pytest 临时目录。
+测试按职责分为四组：
+
+- `tests/unit`：纯 Python 域逻辑、外部栅格读取与暂存 PNG 编码，不启动 Aseprite。
+- `tests/contract`：真实 MCP stdio 的工具发现、Schema、参数校验与会话隔离，不依赖 Aseprite。
+- `tests/native`：真实 Aseprite 批处理编辑、导入、审阅与交付；找不到可用 Aseprite 时直接报配置失败。
+- `tests/lifecycle`：真实操作系统子进程树回收、取消与 stdio 传输生命周期。
+
+默认测试只运行 `unit` 与 `contract`，可在没有 Aseprite 的环境中验证；GitHub Actions 工作流执行同一默认快组。测试工程写入 pytest 临时目录。
 
 ```sh
 uv run --locked python -B -m pytest -p no:cacheprovider
 ```
 
-按需运行扩展工作流和启动资源检查。
+需要原生或生命周期覆盖时显式运行对应目录：
 
 ```sh
-uv run --locked python -B -m pytest -p no:cacheprovider tests/optional/extension_workflows.py tests/maintenance/checks.py
+uv run --locked python -B -m pytest -p no:cacheprovider tests/native
+uv run --locked python -B -m pytest -p no:cacheprovider tests/lifecycle
 ```

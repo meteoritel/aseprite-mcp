@@ -1,47 +1,38 @@
-"""Decode delivered images and metadata, preserving projects and previous outputs on failure."""
+"""Decode delivered images and metadata independently, preserving projects and previous outputs on failure."""
 
 import base64
 from io import BytesIO
 import json
 from pathlib import Path
 
-import pytest
+from PIL import Image
 from jsonschema import validate
-from PIL import Image, ImageSequence
 from mcp.server.mcpserver.exceptions import ToolError
+import pytest
 
-from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.core import state
+from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.tools import animation, canvas, drawing, export, slices, sprite_map
-from support import call, connected_server, digest, frame_image, payload, run
+from support import (
+    call, connected_server, decode_gif_binary, digest, frame_image, parse_png_binary, payload,
+    render_gif_frames_cli, run,
+)
 
-
-def animated_project(new_sprite):
-    filename = new_sprite()
-    run(animation.add_frames(filename=filename, count=3, duration_ms=100))
-    for frame, colour in enumerate(("#ff0000", "#00ff00", "#0000ff", "#ffff00"), 1):
-        run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
-            "layer_name": "ink", "frame_index": frame, "rows": ["A"], "palette": {"A": colour},
-        }]))
-    run(animation.set_frame_durations(filename=filename, frames=[
-        animation.FrameDurationEdit(frame_index=frame, duration_ms=duration)
-        for frame, duration in ((2, 50), (3, 100), (4, 150))
-    ]))
-    return filename
+pytestmark = pytest.mark.native
 
 
 @pytest.mark.parametrize("direction,indices", [
     ("forward", [0, 1, 2]), ("reverse", [2, 1, 0]),
     ("pingpong", [0, 1, 2, 1]), ("pingpong_reverse", [2, 1, 0, 1]),
 ])
-def test_animation_delivery_maps_tag_frames_and_ticks(new_sprite, tmp_path, direction, indices):
-    filename = animated_project(new_sprite)
+def test_animation_delivery_maps_tag_frames_and_ticks(animated_project, tmp_path, direction, indices):
+    filename = animated_project
     run(animation.set_tag(filename=filename, name="clip", from_frame=2, to_frame=4, direction=direction))
     original = digest(filename)
     result = payload(run(export.export_minecraft_texture(
         filename=filename, output_filename=str(tmp_path / "texture.png"), tag_name="clip",
     )))
-    metadata = json.loads(Path(result["mcmeta"]).read_text())
+    metadata = json.loads(Path(result["mcmeta"]).read_text(encoding="utf-8"))
     assert metadata["animation"] == {
         "width": 16, "height": 16, "interpolate": False,
         "frames": [{"index": index, "time": [1, 2, 3][index]} for index in indices],
@@ -59,6 +50,20 @@ def test_animation_delivery_maps_tag_frames_and_ticks(new_sprite, tmp_path, dire
         for index, colour in enumerate(colours):
             assert all(image.getpixel((x, y + index * 128)) == colour for x in range(8) for y in range(8))
             assert image.getpixel((8, index * 128)) == (0, 0, 0, 0)
+    assert digest(filename) == original
+
+    indexed_output = run(export.export_minecraft_texture(
+        filename=filename, output_filename=str(tmp_path / f"texture-{direction}-indexed.png"),
+        tag_name="clip", png_encoding="indexed",
+    ))
+    assert "png_encoding=indexed" in indexed_output.summary
+    indexed = payload(indexed_output)
+    assert json.loads(Path(indexed["mcmeta"]).read_text(encoding="utf-8")) == metadata
+    indexed_png = parse_png_binary(indexed["png"])
+    assert (indexed_png["color_type"], indexed_png["bit_depth"]) == (3, 2)
+    assert indexed_png["palette"][0] == (0, 0, 0) and indexed_png["trns"] == b"\x00"
+    with Image.open(result["png"]) as original_image, Image.open(indexed["png"]) as indexed_image:
+        assert indexed_image.convert("RGBA").tobytes() == original_image.convert("RGBA").tobytes()
     assert digest(filename) == original
 
 
@@ -183,6 +188,35 @@ def test_publish_failure_restores_existing_pair(new_sprite, tmp_path, monkeypatc
     assert sidecar.read_bytes() == b"old metadata"
 
 
+@pytest.mark.parametrize("corruption", ["png", "json", "layout"])
+def test_corrupt_delivery_is_rejected_before_publication(new_sprite, tmp_path, monkeypatch, corruption):
+    filename = new_sprite()
+    target, sidecar = tmp_path / "texture.png", tmp_path / "texture.png.mcmeta"
+    target.write_bytes(b"old image")
+    sidecar.write_bytes(b"old metadata")
+    original = AsepriteCommand.run_command
+
+    async def corrupt_output(args):
+        output = await original(args)
+        if "--sheet" in args:
+            sheet = Path(args[args.index("--sheet") + 1])
+            data = Path(args[args.index("--data") + 1])
+            if corruption == "png":
+                sheet.write_bytes(b"not a PNG")
+            elif corruption == "json":
+                data.write_text("{broken", encoding="utf-8")
+            else:
+                data.write_text(json.dumps({"frames": [{}]}), encoding="utf-8")
+        return output
+
+    monkeypatch.setattr(AsepriteCommand, "run_command", corrupt_output)
+    with pytest.raises(ToolError):
+        run(export.export_minecraft_texture(filename=filename, output_filename=str(target), emit_mcmeta="always"))
+    assert target.read_bytes() == b"old image"
+    assert sidecar.read_bytes() == b"old metadata"
+    assert not list(tmp_path.glob(".aseprite-*-*"))
+
+
 def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
     source = tmp_path / "indexed.aseprite"
     run(AsepriteCommand.execute_user_script(f"""
@@ -218,9 +252,9 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
         by_export = call(send, receive, "search_tools", {"query": "切片导出", "limit": 1})
         assert by_export["structuredContent"]["data"]["tools"][0]["name"] == definition["name"]
 
-        def export_slices(names, directory):
+        def export_slices(names, directory, **options):
             return call(send, receive, "call_tool", {"name": definition["name"], "arguments": {
-                "filename": source.name, "slice_names": names, "output_directory": directory,
+                "filename": source.name, "slice_names": names, "output_directory": directory, **options,
             }})
 
         result = export_slices(["right", "left"], "textures")
@@ -232,6 +266,18 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
             assert Path(entry["png"]) == tmp_path / "textures" / f"{entry['slice_name']}.png"
             with Image.open(entry["png"]) as image:
                 assert image.size == (2, 1)
+                assert image.convert("RGBA").tobytes() == expected.crop((offset, 0, offset + 2, 1)).tobytes()
+            assert json.loads(Path(entry["mcmeta"]).read_text(encoding="utf-8")) == {}
+
+        indexed = export_slices(["right", "left"], "textures-indexed", png_encoding="indexed")
+        assert indexed["isError"] is False, indexed
+        validate(indexed["structuredContent"], definition["outputSchema"])
+        assert "png_encoding=indexed" in indexed["structuredContent"]["summary"]
+        for entry, offset in zip(indexed["structuredContent"]["data"], (2, 0), strict=True):
+            parsed = parse_png_binary(entry["png"])
+            assert (parsed["color_type"], parsed["bit_depth"]) == (3, 1)
+            assert parsed["palette"][0] == (0, 0, 0) and parsed["trns"] == b"\x00"
+            with Image.open(entry["png"]) as image:
                 assert image.convert("RGBA").tobytes() == expected.crop((offset, 0, offset + 2, 1)).tobytes()
             assert json.loads(Path(entry["mcmeta"]).read_text(encoding="utf-8")) == {}
 
@@ -303,6 +349,20 @@ def test_atlas_export_publishes_matching_png_and_named_slice_geometry(tmp_path):
         extension("create_slice", name="MARK", x=11, y=12, width=1, height=1)
         extension("export_atlas", **arguments)
         assert json.loads(manifest.read_bytes())["sprites"]["MARK"] == {"x": 11, "y": 12, "width": 1, "height": 1}
+        indexed_png, indexed_manifest = tmp_path / "atlas-indexed.png", tmp_path / "atlas-indexed.json"
+        indexed_result = extension(
+            "export_atlas", output_filename=str(indexed_png), data_filename=str(indexed_manifest),
+            slice_names=["WIDE", "MARK"], png_encoding="indexed",
+        )
+        assert "png_encoding=indexed" in indexed_result["summary"]
+        indexed_mapping = json.loads(indexed_manifest.read_bytes())
+        assert indexed_mapping["sha256"] == digest(indexed_png).hex()
+        assert indexed_mapping["sprites"] == json.loads(manifest.read_bytes())["sprites"]
+        assert (indexed_mapping["width"], indexed_mapping["height"]) == (256, 160)
+        parsed = parse_png_binary(indexed_png)
+        assert parsed["color_type"] == 3 and parsed["palette"][0] == (0, 0, 0) and parsed["trns"][0] == 0
+        with Image.open(png) as original_image, Image.open(indexed_png) as indexed_image:
+            assert indexed_image.convert("RGBA").tobytes() == original_image.convert("RGBA").tobytes()
         previous = digest(png), digest(manifest)
 
         extension("set_slice_center", name="WIDE", x=22, y=2, width=4, height=4)
@@ -324,6 +384,10 @@ def test_minecraft_gui_sprites_publish_native_nine_slice_metadata(tmp_path):
             return invoke("call_tool", name=tool, arguments={"filename": project, **arguments})
 
         invoke("create_canvas", width=32, height=28, filename=project)
+        invoke("draw_sprite_maps", filename=project, maps=[{
+            "layer_name": "Layer 1", "frame_index": 1, "x": 0, "y": 0,
+            "rows": ["AB"], "palette": {"A": "#ff0000ff", "B": "#00ff0080"},
+        }])
         for name, width, height, center in (
             ("SYMMETRIC", 22, 22, {"x": 4, "y": 4, "width": 14, "height": 14}),
             ("ASYMMETRIC", 9, 8, {"x": 1, "y": 2, "width": 5, "height": 3}),
@@ -351,6 +415,19 @@ def test_minecraft_gui_sprites_publish_native_nine_slice_metadata(tmp_path):
                 "type": "nine_slice", "width": dims[0], "height": dims[1], "border": border,
             }}}
         published = output / "widget" / "button.png.mcmeta"
+        indexed = extension(
+            definition["name"], output_directory=str(tmp_path / "indexed"), targets=targets,
+            png_encoding="indexed",
+        )
+        validate(indexed, definition["outputSchema"])
+        assert "png_encoding=indexed" in indexed["summary"]
+        for original_delivery, indexed_delivery in zip(result["data"], indexed["data"], strict=True):
+            assert parse_png_binary(indexed_delivery["png"])["color_type"] == 3
+            with Image.open(original_delivery["png"]) as original_image, Image.open(indexed_delivery["png"]) as indexed_image:
+                assert indexed_image.convert("RGBA").tobytes() == original_image.convert("RGBA").tobytes()
+            assert json.loads(Path(indexed_delivery["mcmeta"]).read_bytes()) == json.loads(
+                Path(original_delivery["mcmeta"]).read_bytes()
+            )
         assert published.stat().st_size > 0
         before = digest(published)
         for invalid, message in (
@@ -358,10 +435,10 @@ def test_minecraft_gui_sprites_publish_native_nine_slice_metadata(tmp_path):
             (targets[1] | {"resource_path": "../escape"}, "resource path"),
             (targets[1] | {"slice_name": "UNSET"}, "UNSET"),
         ):
-            failure = call(send, receive, "call_tool", {"name": definition["name"], "arguments": {
+            failed = call(send, receive, "call_tool", {"name": definition["name"], "arguments": {
                 "filename": project, "output_directory": str(output), "targets": [targets[0], invalid],
             }})
-            assert failure["isError"] and message in failure["content"][0]["text"], failure
+            assert failed["isError"] and message in failed["content"][0]["text"], failed
             assert digest(published) == before
 
 
@@ -388,16 +465,16 @@ def test_group_slices_and_pngs_use_isolated_visible_composites(tmp_path):
             ]},
             {"name": "overlay", "layers": ["paint"]},
         ])
-        for path, x, y, color in [
-            (["icons", "standalone"], 5, 6, "#0000FF"),
-            (["icons", "button", "base"], 2, 3, "#FF0000"),
-            (["icons", "button", "accent"], 3, 4, "#00FF0080"),
-            (["icons", "button", "hidden"], 0, 0, "#FFFFFF"),
-            (["overlay", "paint"], 2, 3, "#FFFF00"),
-        ]:
-            invoke("draw_sprite_maps", filename=project, maps=[{
-                "layer_name": path, "frame_index": 1, "x": x, "y": y, "rows": ["A"], "palette": {"A": color},
-            }])
+        invoke("draw_sprite_maps", filename=project, maps=[
+            {"layer_name": path, "frame_index": 1, "x": x, "y": y, "rows": ["A"], "palette": {"A": color}}
+            for path, x, y, color in [
+                (["icons", "standalone"], 5, 6, "#0000FF"),
+                (["icons", "button", "base"], 2, 3, "#FF0000"),
+                (["icons", "button", "accent"], 3, 4, "#00FF0080"),
+                (["icons", "button", "hidden"], 0, 0, "#FFFFFF"),
+                (["overlay", "paint"], 2, 3, "#FFFF00"),
+            ]
+        ])
         invoke("set_layer_visibility", filename=project, layer_name=["icons", "button", "hidden"], visible=False)
         container = {"container_group": ["icons"]}
         created = extension("create_group_slices", **container, targets=[
@@ -410,18 +487,33 @@ def test_group_slices_and_pngs_use_isolated_visible_composites(tmp_path):
         ]
         saved = digest(project)
         for name, slice_name, reason in [("empty", "NO_PIXELS", "No visible pixels"), ("button", "BUTTON", "already exists")]:
-            failure = call_extension("create_group_slices", **container, targets=[
+            failed = call_extension("create_group_slices", **container, targets=[
                 {"layer_name": name, "slice_name": slice_name},
             ])
-            assert failure["isError"] and reason in failure["content"][0]["text"]
+            assert failed["isError"] and reason in failed["content"][0]["text"]
             assert digest(project) == saved
 
         result = extension("export_group_sprites", **container, targets=[{"layer_name": "button", "output_filename": str(png)}])
         assert result["data"]["files"] == [str(png)]
         with Image.open(png) as image:
+            rgba = image.convert("RGBA")
             assert image.size == (2, 2)
-            assert image.convert("RGBA").getpixel((0, 0)) == (255, 0, 0, 255)
-            assert image.convert("RGBA").getpixel((1, 1)) == (0, 255, 0, 128)
+            assert rgba.getpixel((0, 0)) == (255, 0, 0, 255)
+            assert rgba.getpixel((1, 1)) == (0, 255, 0, 128)
+        indexed_png = tmp_path / "icon-indexed.png"
+        indexed_result = extension("export_group_sprites", **container, targets=[
+            {"layer_name": "button", "output_filename": str(indexed_png)},
+        ], png_encoding="indexed")
+        assert "png_encoding=indexed" in indexed_result["summary"]
+        parsed = parse_png_binary(indexed_png)
+        assert (parsed["color_type"], parsed["bit_depth"]) == (3, 2)
+        assert parsed["palette"] == [(0, 0, 0), (0, 255, 0), (255, 0, 0)]
+        assert parsed["trns"] == bytes([0, 128])
+        with Image.open(indexed_png) as image:
+            rgba = image.convert("RGBA")
+            assert rgba.getpixel((0, 0)) == (255, 0, 0, 255)
+            assert rgba.getpixel((1, 1)) == (0, 255, 0, 128)
+            assert rgba.getpixel((0, 1)) == (0, 0, 0, 0)
         assert digest(project) == saved
         png_digest = digest(png)
         collision = call_extension("export_group_sprites", **container, targets=[
@@ -478,71 +570,100 @@ def test_slice_batch_preserves_outputs_on_collision_and_publish_failure(new_spri
     assert digest(source) == original
 
 
-@pytest.mark.parametrize("corruption", ["png", "json", "layout"])
-def test_corrupt_delivery_is_rejected_before_publication(new_sprite, tmp_path, monkeypatch, corruption):
-    filename = new_sprite()
-    target, sidecar = tmp_path / "texture.png", tmp_path / "texture.png.mcmeta"
-    target.write_bytes(b"old image")
-    sidecar.write_bytes(b"old metadata")
-    original = AsepriteCommand.run_command
-
-    async def corrupt_output(args):
-        output = await original(args)
-        if "--sheet" in args:
-            sheet = Path(args[args.index("--sheet") + 1])
-            data = Path(args[args.index("--data") + 1])
-            if corruption == "png":
-                sheet.write_bytes(b"not a PNG")
-            elif corruption == "json":
-                data.write_text("{broken", encoding="utf-8")
-            else:
-                data.write_text(json.dumps({"frames": [{}]}), encoding="utf-8")
-        return output
-    monkeypatch.setattr(AsepriteCommand, "run_command", corrupt_output)
-    with pytest.raises(ToolError):
-        run(export.export_minecraft_texture(filename=filename, output_filename=str(target), emit_mcmeta="always"))
-    assert target.read_bytes() == b"old image"
-    assert sidecar.read_bytes() == b"old metadata"
-    assert not list(tmp_path.glob(".aseprite-*-*"))
-
-
-def test_numbered_png_export_publishes_only_this_sequence(new_sprite, tmp_path):
-    filename = animated_project(new_sprite)
+def test_numbered_png_export_publishes_only_this_sequence(animated_project, tmp_path):
     reference = tmp_path / "texture_reference.png"
     reference.write_bytes(b"reference")
-    result = run(export.export_sprite(filename=filename, output_filename=str(tmp_path / "texture.png")))
+    result = run(export.export_sprite(filename=animated_project, output_filename=str(tmp_path / "texture.png")))
     outputs = sorted(path for path in tmp_path.glob("texture*.png") if path != reference)
     assert len(outputs) == 4
-    for path, colour in zip(outputs, [(255,0,0,255), (0,255,0,255), (0,0,255,255), (255,255,0,255)]):
+    for path, colour in zip(outputs, [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (255, 255, 0, 255)]):
         assert str(path) in payload(result)["files"]
         with Image.open(path) as image:
             assert image.convert("RGBA").getpixel((0, 0)) == colour
     assert reference.read_bytes() == b"reference"
 
 
+def test_layer_and_tagged_sheet_delivery(sprite, tmp_path):
+    directory = tmp_path / "layers"
+    run(export.export_layers(filename=sprite, output_directory=str(directory)))
+    with Image.open(directory / "body.png") as image:
+        assert image.size == (32, 32)
+        assert image.convert("RGBA").getpixel((8, 8)) == (208, 70, 72, 255)
+    indexed_layers = tmp_path / "layers-indexed"
+    layers_result = run(export.export_layers(
+        filename=sprite, output_directory=str(indexed_layers), png_encoding="indexed",
+    ))
+    assert "png_encoding=indexed" in layers_result.summary
+    indexed_body = indexed_layers / "body.png"
+    parsed = parse_png_binary(indexed_body)
+    assert (parsed["color_type"], parsed["bit_depth"]) == (3, 1)
+    assert parsed["trns"] == b"\x00"
+    with Image.open(directory / "body.png") as original_image, Image.open(indexed_body) as indexed_image:
+        assert indexed_image.convert("RGBA").tobytes() == original_image.convert("RGBA").tobytes()
+    run(animation.add_frames(filename=sprite, count=2, duration_ms=150))
+    for frame, colour in [(2, "#00ff00"), (3, "#0000ff")]:
+        run(drawing.draw_pixels_at(
+            filename=sprite, layer_name="body", frame_index=frame,
+            pixels=[{"x": 0, "y": 0, "color": colour}],
+        ))
+    run(animation.set_tag(filename=sprite, name="clip", from_frame=1, to_frame=2))
+    output, data = tmp_path / "sheet.png", tmp_path / "sheet.json"
+    run(export.export_spritesheet(
+        filename=sprite, output_filename=str(output), data_filename=str(data),
+        sheet_type="horizontal", scale=2, padding=1, tag_name="clip",
+    ))
+    frames = json.loads(data.read_text(encoding="utf-8"))["frames"]
+    assert [frame["duration"] for frame in frames] == [100, 150]
+    with Image.open(output) as image:
+        assert image.size == (129, 64)
+        rgba = image.convert("RGBA")
+        for frame, corner in zip(frames, [(0, 0, 0, 0), (0, 255, 0, 255)]):
+            rect = frame["frame"]
+            assert (rect["w"], rect["h"]) == (64, 64)
+            assert rgba.getpixel((rect["x"], rect["y"])) == corner
+            assert rgba.getpixel((rect["x"] + 16, rect["y"] + 16)) == (208, 70, 72, 255)
+    indexed_sheet, indexed_data = tmp_path / "sheet-indexed.png", tmp_path / "sheet-indexed.json"
+    sheet_result = run(export.export_spritesheet(
+        filename=sprite, output_filename=str(indexed_sheet), data_filename=str(indexed_data),
+        sheet_type="horizontal", scale=2, padding=1, tag_name="clip", png_encoding="indexed",
+    ))
+    assert "png_encoding=indexed" in sheet_result.summary
+    assert parse_png_binary(indexed_sheet)["color_type"] == 3
+    assert json.loads(indexed_data.read_text(encoding="utf-8"))["frames"] == frames
+    with Image.open(output) as original_image, Image.open(indexed_sheet) as indexed_image:
+        assert indexed_image.size == original_image.size == (129, 64)
+        assert indexed_image.convert("RGBA").tobytes() == original_image.convert("RGBA").tobytes()
+
+
 def test_export_tag_gif(sprite, tmp_path):
     run(animation.add_frames(filename=sprite, count=1, duration_ms=150))
-    run(drawing.draw_pixels_at(filename=sprite, layer_name="body", frame_index=2,
-        pixels=[{"x": 0, "y": 0, "color": "#00ff00"}]))
+    run(drawing.draw_pixels_at(
+        filename=sprite, layer_name="body", frame_index=2,
+        pixels=[{"x": 0, "y": 0, "color": "#00ff00"}],
+    ))
     run(animation.set_tag(filename=sprite, name="clip", from_frame=1, to_frame=2))
     out = tmp_path / "clip.gif"
     run(export.export_tag(filename=sprite, tag_name="clip", output_filename=str(out), scale=4))
-    with Image.open(out) as image:
-        assert image.size == (128, 128)
-        assert image.n_frames == 2
-        assert image.info["duration"] == 100
-        image.seek(1)
-        assert image.info["duration"] == 150
-        assert image.convert("RGBA").getpixel((0, 0)) == (0, 255, 0, 255)
+
+    parsed = decode_gif_binary(out)
+    assert (parsed["width"], parsed["height"]) == (128, 128)
+    assert parsed["frame_count"] == 2
+    assert parsed["durations_ms"] == [100, 150]
+    rendered_frames = render_gif_frames_cli(out, tmp_path)
+    assert len(rendered_frames) == 2
+    assert rendered_frames[0].getpixel((0, 0))[3] == 0
+    assert rendered_frames[1].getpixel((0, 0)) == (0, 255, 0, 255)
 
 
-def test_slice_animation_gifs_use_fixed_bounds_and_tag_playback(new_sprite, tmp_path):
-    source = animated_project(new_sprite)
+def test_slice_animation_gifs_use_fixed_bounds_and_independent_gif_oracle(animated_project, tmp_path):
+    source = animated_project
     run(slices.create_slice(filename=source, name="left", x=0, y=0, width=2, height=2))
     run(slices.create_slice(filename=source, name="right", x=2, y=0, width=2, height=2))
-    run(drawing.draw_pixels_at(filename=source, layer_name="ink", frame_index=3,
-                               pixels=[{"x": 2, "y": 0, "color": "#ff00ff"}]))
-    colors = ["#00ff00", "#0000ff", "#ffff00"]
+    run(drawing.draw_pixels_at(
+        filename=source, layer_name="ink", frame_index=3,
+        pixels=[{"x": 2, "y": 0, "color": "#ff00ff"}],
+    ))
+    colors = [(0, 255, 0, 255), (0, 0, 255, 255), (255, 255, 0, 255)]
     durations = [50, 100, 150]
     left, right = tmp_path / "left.gif", tmp_path / "right.gif"
     arguments = {"filename": source, "targets": [
@@ -568,27 +689,51 @@ def test_slice_animation_gifs_use_fixed_bounds_and_tag_playback(new_sprite, tmp_
             assert not exported.get("isError"), exported
             data = exported["structuredContent"]["data"]
             assert data["files"] == [str(left), str(right)]
+
+            # Independent raw binary GIF parser + independent Aseprite CLI frame decoding!
+            left_bin = decode_gif_binary(left)
+            expected_durations = [durations[index] for index in order]
+            assert (left_bin["width"], left_bin["height"]) == (2, 2)
+            assert left_bin["frame_count"] == len(order)
+            assert left_bin["durations_ms"] == expected_durations
+            assert left_bin["loop"] == 0 and left_bin["has_transparency"] is True
+
             artifact, other = data["gif_artifacts"]
-            assert artifact["loop"] == 0 and artifact["has_transparency"]
+            assert artifact["durations_ms"] == expected_durations
+            assert artifact["loop"] == 0 and artifact["has_transparency"] is True
             assert (other["width"], other["height"]) == (2, 2)
-            with Image.open(left) as gif:
-                assert gif.size == (2, 2)
-                frames = [frame.convert("RGBA") for frame in ImageSequence.Iterator(gif)]
-            pixels = [frame.getpixel((0, 0)) for frame in frames]
-            assert ["#%02x%02x%02x" % pixel[:3] for pixel in pixels] == [colors[index] for index in order]
-            assert all(frame.getpixel((1, 0))[3] == 0 for frame in frames)
-            assert artifact["durations_ms"] == [durations[index] for index in order]
+
+            rendered_left = render_gif_frames_cli(left, tmp_path)
+            assert [frame.getpixel((0, 0)) for frame in rendered_left] == [colors[index] for index in order]
+            assert all(frame.getpixel((1, 0))[3] == 0 for frame in rendered_left)
             assert digest(source) == tagged
-        with Image.open(right) as gif:
-            assert [frame.convert("RGBA").getpixel((0, 0))[3] for frame in ImageSequence.Iterator(gif)] == [0, 255, 0, 255]
+
+        rendered_right = render_gif_frames_cli(right, tmp_path)
+        assert [frame.getpixel((0, 0))[3] for frame in rendered_right] == [0, 255, 0, 255]
+        assert rendered_right[1].getpixel((0, 0)) == (255, 0, 255, 255)
 
         default = extension("export_animation_gifs", **arguments)
+        assert decode_gif_binary(left)["frame_count"] == 4
         assert default["structuredContent"]["data"]["gif_artifacts"][0]["frame_count"] == 4
+
         ranged = extension("export_animation_gifs", **arguments, start_frame=2, end_frame=3)
-        actual = ranged["structuredContent"]["data"]["gif_artifacts"][0]
-        assert actual["durations_ms"] == [50, 100]
-        inspected = extension("inspect_gif", filename=str(left))
-        assert inspected["structuredContent"]["data"] == actual
+        assert not ranged.get("isError"), ranged
+        ranged_bin = decode_gif_binary(left)
+        assert (ranged_bin["width"], ranged_bin["height"], ranged_bin["frame_count"]) == (2, 2, 2)
+        assert ranged_bin["durations_ms"] == [50, 100]
+        assert ranged_bin["loop"] == 0 and ranged_bin["has_transparency"] is True
+
+        # Verify `inspect_gif` against the independent binary oracle (not against export's own GifArtifact).
+        inspected = extension("inspect_gif", filename=str(left))["structuredContent"]["data"]
+        assert inspected == {
+            "filename": str(left),
+            "width": ranged_bin["width"],
+            "height": ranged_bin["height"],
+            "frame_count": ranged_bin["frame_count"],
+            "durations_ms": ranged_bin["durations_ms"],
+            "loop": ranged_bin["loop"],
+            "has_transparency": ranged_bin["has_transparency"],
+        }
 
         existing = digest(left), digest(right)
         invalid_targets = [arguments["targets"][0], {"slice_name": "missing", "output_filename": str(right)}]
@@ -639,16 +784,20 @@ def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
         data = result["structuredContent"]["data"]
         assert data["files"] == [str(path) for path in (top, preview, left, right, composite)]
         assert data["targets"][0]["preview_filename"] == str(preview)
-        original_info, preview_info, *_ = data["gif_artifacts"]
-        assert original_info["durations_ms"] == preview_info["durations_ms"] == [100, 80, 80]
-        assert original_info["loop"] == preview_info["loop"] == 0
-        with Image.open(top) as gif, Image.open(preview) as zoom:
-            assert gif.size == (3, 1)
-            assert zoom.size == (12, 4)
-            frames = [frame.convert("RGBA") for frame in ImageSequence.Iterator(gif)]
-            assert [frame.getbbox() for frame in frames] == [(0, 0, 1, 1), None, (2, 0, 3, 1)]
-            for frame, enlarged in zip(frames, ImageSequence.Iterator(zoom), strict=True):
-                assert enlarged.convert("RGBA").tobytes() == frame.resize(zoom.size, Image.Resampling.NEAREST).tobytes()
+
+        top_bin = decode_gif_binary(top)
+        preview_bin = decode_gif_binary(preview)
+        assert (top_bin["width"], top_bin["height"]) == (3, 1)
+        assert (preview_bin["width"], preview_bin["height"]) == (12, 4)
+        assert top_bin["durations_ms"] == preview_bin["durations_ms"] == [100, 80, 80]
+        assert top_bin["loop"] == preview_bin["loop"] == 0
+
+        top_frames = render_gif_frames_cli(top, tmp_path)
+        preview_frames = render_gif_frames_cli(preview, tmp_path)
+        assert [frame.getbbox() for frame in top_frames] == [(0, 0, 1, 1), None, (2, 0, 3, 1)]
+        for frame, enlarged in zip(top_frames, preview_frames, strict=True):
+            assert enlarged.tobytes() == frame.resize((12, 4), Image.Resampling.NEAREST).tobytes()
+
         contact = call(send, receive, "review_contact_sheet", {"filenames": [str(preview)], "frame_index": 3, "scale": 2})
         assert not contact.get("isError"), contact
         assert contact["structuredContent"]["data"]["entries"][0]["frame"] == 3
@@ -667,9 +816,8 @@ def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
             (right, (1, 1), (0, 0), (0, 255, 0, 255)),
             (composite, (4, 3), (1, 1), (0, 255, 0, 255)),
         ]:
-            with Image.open(path) as gif:
-                assert gif.size == size
-                assert gif.convert("RGBA").getpixel(point) == color
+            assert (decode_gif_binary(path)["width"], decode_gif_binary(path)["height"]) == size
+            assert render_gif_frames_cli(path, tmp_path)[0].getpixel(point) == color
         before_failure = digest(top)
         rejected = call(send, receive, "call_tool", {"name": "export_animation_gifs", "arguments": {
             "filename": source, "targets": [inputs["targets"][0], {"group_path": ["empty"], "output_filename": str(left)}],
@@ -677,3 +825,85 @@ def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
         assert rejected["isError"] and "No visible pixels" in rejected["content"][0]["text"]
         assert digest(top) == before_failure
         assert digest(source) == original
+
+
+def test_png_encoding_frame_modes_deliver_lossless_indexed_png(new_sprite, tmp_path):
+    filename = new_sprite(64, 64)
+    rows = [("AB" * 32) if y % 2 == 0 else ("A." * 32) for y in range(64)]
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+        "layer_name": "ink", "frame_index": 1, "x": 0, "y": 0, "rows": rows,
+        "palette": {"A": "#ff0000ff", "B": "#00ff0080"},
+    }]))
+    original = digest(filename)
+    expected = frame_image(filename, 1, tmp_path)
+
+    baseline = tmp_path / "frame-default.png"
+    default_result = run(export.export_frame(filename=filename, frame_index=1, output_filename=str(baseline)))
+    assert "png_encoding=" not in default_result.summary
+    baseline_bytes = baseline.read_bytes()
+    assert parse_png_binary(baseline)["color_type"] == 6
+
+    indexed = tmp_path / "frame-indexed.png"
+    indexed_result = run(export.export_frame(
+        filename=filename, frame_index=1, output_filename=str(indexed), png_encoding="indexed",
+    ))
+    assert "png_encoding=indexed" in indexed_result.summary
+    parsed = parse_png_binary(indexed)
+    assert (parsed["color_type"], parsed["bit_depth"]) == (3, 2)
+    assert parsed["palette"] == [(0, 0, 0), (0, 255, 0), (255, 0, 0)]
+    assert parsed["trns"] == bytes([0, 128])
+    with Image.open(indexed) as image:
+        rgba = image.convert("RGBA")
+        assert rgba.tobytes() == expected.tobytes()
+        assert rgba.getpixel((0, 0)) == (255, 0, 0, 255)
+        assert rgba.getpixel((1, 0)) == (0, 255, 0, 128)
+        assert rgba.getpixel((0, 1)) == (255, 0, 0, 255)
+        assert rgba.getpixel((1, 1)) == (0, 0, 0, 0)
+
+    auto = tmp_path / "frame-auto.png"
+    auto_result = run(export.export_frame(
+        filename=filename, frame_index=1, output_filename=str(auto), png_encoding="auto",
+    ))
+    assert "png_encoding=auto" in auto_result.summary and "kept baseline" not in auto_result.summary
+    assert auto.stat().st_size < len(baseline_bytes)
+    assert parse_png_binary(auto)["color_type"] == 3
+    with Image.open(auto) as image:
+        assert image.convert("RGBA").tobytes() == expected.tobytes()
+    assert digest(filename) == original
+
+
+def test_indexed_png_encoding_rejects_over_256_entries_without_publishing(tmp_path):
+    project = str(tmp_path / "many_colors.aseprite")
+    run(canvas.create_canvas(17, 16, filename=project))
+    pixels = [
+        {"x": index % 17, "y": index // 17, "color": f"#{index % 256:02x}{index // 256:02x}00"}
+        for index in range(17 * 16)
+    ]
+    run(drawing.draw_pixels_at(filename=project, layer_name="Layer 1", frame_index=1, pixels=pixels))
+    run(slices.create_slice(filename=project, name="full", x=0, y=0, width=17, height=16))
+
+    output = tmp_path / "textures"
+    run(export.export_slices_to_minecraft(filename=project, output_directory=str(output), slice_names=["full"]))
+    published_png, published_meta = output / "full.png", output / "full.png.mcmeta"
+    before = (digest(published_png), digest(published_meta))
+    with pytest.raises(ToolError) as error:
+        run(export.export_slices_to_minecraft(
+            filename=project, output_directory=str(output), slice_names=["full"], png_encoding="indexed",
+        ))
+    message = str(error.value)
+    assert "272" in message and "256" in message and "losslessly" in message
+    assert (digest(published_png), digest(published_meta)) == before
+    assert sorted(path.name for path in output.iterdir()) == ["full.png", "full.png.mcmeta"]
+
+    fallback = run(export.export_slices_to_minecraft(
+        filename=project, output_directory=str(output), slice_names=["full"], png_encoding="auto",
+    ))
+    assert "kept baseline PNG" in fallback.summary and "272" in fallback.summary
+    assert parse_png_binary(published_png)["color_type"] == 6
+
+    frame_target = tmp_path / "frame.png"
+    with pytest.raises(ToolError) as frame_error:
+        run(export.export_frame(
+            filename=project, frame_index=1, output_filename=str(frame_target), png_encoding="indexed",
+        ))
+    assert "272" in str(frame_error.value) and not frame_target.exists()

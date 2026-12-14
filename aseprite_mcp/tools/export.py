@@ -19,11 +19,12 @@ from pydantic import Field
 
 from ..core.colors import parse_hex_color
 from ..core.commands import AsepriteCommand
-from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor, LayerPath, LayerRef, NextStep, Point, PositiveInt, Region, ToolOutput, validate_export_scale
+from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor, LayerPath, LayerRef, Point, PositiveInt, Region, ToolOutput, validate_export_scale
 from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operation, execute_edit_with_data, native_project_path, validate_native_project
 from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info
 from ..core.operations import run_operation
+from ..core.png_encoding import PngEncoding, PngEncodingResult, apply_png_encoding, describe_png_encoding
 from ..core.preview_render import AUTO_PREVIEW_MAX_PIXELS
 from ..core.raster_import import prepare_import_image
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget
@@ -32,7 +33,6 @@ from ..core.results import (
     ImportReceipt, ImportResult, SliceTextureDelivery, TextureDelivery,
 )
 from ..core.state import get_review_directory, prepare_filename
-from ..tool_catalog import TOOL_CATALOG
 from ..core.workflow import build_next_steps
 
 REVIEW_SCALE = 8
@@ -84,6 +84,15 @@ def _require_distinct_paths(paths: list[Path]) -> None:
         if key in seen:
             raise ToolError(f"Export outputs must have distinct paths: {path}")
         seen.add(key)
+
+
+def _encoding_suffix(results: list[tuple[str, PngEncodingResult]]) -> str:
+    notes = []
+    for label, result in results:
+        note = describe_png_encoding(result)
+        if note:
+            notes.append(f"{label}: {note}" if label else note)
+    return f" ({'; '.join(notes)})" if notes else ""
 
 
 def _publish_files(files: list[tuple[Path, Path]]) -> None:
@@ -201,7 +210,8 @@ async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bo
     return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
 
 
-async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: str, scale: ExportScale = 1) -> ToolOutput[ExportReceipt]:
+async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: str, scale: ExportScale = 1,
+                       png_encoding: PngEncoding = "default") -> ToolOutput[ExportReceipt]:
     """Export one validated frame to an exact PNG path.
 
     Args:
@@ -209,6 +219,7 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
         frame_index: Explicit source frame, 1-based
         output_filename: Output PNG path
         scale: Nearest-neighbor scale factor, 1..64 (default 1)
+        png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries).
     """
     filename = prepare_filename(filename)
     validate_export_scale(scale)
@@ -222,14 +233,19 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
         produced = _generated_images(directory, staged)
         if len(produced) != 1 or _image_size(produced[0]) != (info["width"] * scale, info["height"] * scale):
             raise ToolError("Aseprite returned an invalid single-frame image")
+        encoding = apply_png_encoding(produced[0], png_encoding)
         _publish_files([(produced[0], target)])
-    return ToolOutput(summary=f"Frame {frame_index} exported to {target} at {scale}x", data=ExportReceipt(files=[str(target)]))
+    return ToolOutput(
+        summary=f"Frame {frame_index} exported to {target} at {scale}x{_encoding_suffix([('', encoding)])}",
+        data=ExportReceipt(files=[str(target)]),
+    )
 
 
 async def export_spritesheet(*, filename: str = "", output_filename: str,
                             sheet_type: Literal["horizontal", "vertical", "rows", "columns", "packed"] = "horizontal", data_filename: str = "",
                             scale: ExportScale = 1, padding: int = 0, tag_name: str = "",
-                            data_format: Literal["json-array", "json-hash"] = "json-array", list_tags: bool = False) -> ToolOutput[ExportReceipt]:
+                            data_format: Literal["json-array", "json-hash"] = "json-array", list_tags: bool = False,
+                            png_encoding: PngEncoding = "default") -> ToolOutput[ExportReceipt]:
     """Export a spritesheet and optional Aseprite JSON from this invocation's artifacts.
 
     Args:
@@ -242,6 +258,7 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
         tag_name: Restrict the export to an existing tag
         data_format: json-array or json-hash
         list_tags: Include tag metadata in the JSON (default False)
+        png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries).
     """
     filename = prepare_filename(filename)
     if sheet_type not in ("horizontal", "vertical", "rows", "columns", "packed"):
@@ -266,21 +283,28 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
         args += ["--sheet", str(staged)]
         await AsepriteCommand.run_command(args)
         _image_size(staged)
+        encoding = apply_png_encoding(staged, png_encoding)
         files = [(staged, target)]
         if data_target:
             _read_sheet_data(staged_data, len(frames))
             files.append((staged_data, data_target))
         _publish_files(files)
-    return ToolOutput(summary="Sprite sheet exported to " + ", ".join(str(path) for _, path in files), data=ExportReceipt(files=[str(path) for _, path in files]))
+    return ToolOutput(
+        summary="Sprite sheet exported to " + ", ".join(str(path) for _, path in files)
+        + _encoding_suffix([(target.name, encoding)]),
+        data=ExportReceipt(files=[str(path) for _, path in files]),
+    )
 
 
-async def export_layers(*, filename: str = "", output_directory: str, include_hidden: bool = False) -> ToolOutput[ExportReceipt]:
+async def export_layers(*, filename: str = "", output_directory: str, include_hidden: bool = False,
+                        png_encoding: PngEncoding = "default") -> ToolOutput[ExportReceipt]:
     """Export layers into an exact set of newly generated PNG files.
 
     Args:
         filename: Source project (defaults to the active file)
         output_directory: Destination directory
         include_hidden: Include hidden layers (default False)
+        png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries).
     """
     filename = prepare_filename(filename)
     target = _output_path(output_directory)
@@ -293,9 +317,15 @@ async def export_layers(*, filename: str = "", output_directory: str, include_hi
             raise ToolError("Aseprite exited successfully but wrote no layer PNG files")
         for path in produced:
             _image_size(path)
+        results = [
+            (path.relative_to(directory).as_posix(), apply_png_encoding(path, png_encoding)) for path in produced
+        ]
         files = [(path, target / path.relative_to(directory)) for path in produced]
         _publish_files(files)
-    return ToolOutput(summary="Layers exported to " + ", ".join(str(path) for _, path in files), data=ExportReceipt(files=[str(path) for _, path in files]))
+    return ToolOutput(
+        summary="Layers exported to " + ", ".join(str(path) for _, path in files) + _encoding_suffix(results),
+        data=ExportReceipt(files=[str(path) for _, path in files]),
+    )
 
 
 class GroupSpriteExport(ContractModel):
@@ -308,6 +338,7 @@ async def export_group_sprites(
     filename: str = "",
     container_group: LayerPath,
     targets: Annotated[list[GroupSpriteExport], Field(min_length=1)],
+    png_encoding: PngEncoding = "default",
 ) -> ToolOutput[ExportReceipt]:
     """Export direct children of a group as isolated PNGs cropped to visible pixel bounds.
 
@@ -315,6 +346,7 @@ async def export_group_sprites(
         filename: Single-frame native project, defaulting to the active file.
         container_group: Exact path to the parent group.
         targets: Direct image layers or subgroups and their separate PNG destinations.
+        png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries).
     """
     filename = prepare_filename(filename)
     outputs = [_output_path(item.output_filename) for item in targets]
@@ -334,8 +366,14 @@ async def export_group_sprites(
         )
         if [_image_size(path) for path in staged] != rendered:
             raise ToolError("Aseprite returned invalid group sprite PNGs")
+        results = [
+            (output.name, apply_png_encoding(path, png_encoding)) for path, output in zip(staged, outputs, strict=True)
+        ]
         _publish_files(list(zip(staged, outputs, strict=True)))
-    return ToolOutput(summary="Exported isolated group sprites", data=ExportReceipt(files=[str(path) for path in outputs]))
+    return ToolOutput(
+        summary="Exported isolated group sprites" + _encoding_suffix(results),
+        data=ExportReceipt(files=[str(path) for path in outputs]),
+    )
 
 
 async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: ExportScale = 1) -> ToolOutput[GifExportReceipt | ExportReceipt]:
@@ -502,7 +540,8 @@ def _check_static_sidecar(sidecar: Path) -> None:
 
 async def export_minecraft_texture(*, filename: str = "", output_filename: str,
                                    frame_index: FrameIndex | None = None, tag_name: str = "",
-                                   emit_mcmeta: Literal["auto", "always"] = "auto") -> ToolOutput[TextureDelivery]:
+                                   emit_mcmeta: Literal["auto", "always"] = "auto",
+                                   png_encoding: PngEncoding = "default") -> ToolOutput[TextureDelivery]:
     """Deliver a Java Edition texture and a temporary 8x review PNG.
 
     A single frame yields a canvas-sized PNG. Animation uses
@@ -518,6 +557,7 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
         frame_index: Optional single frame, 1-based; mutually exclusive with tag_name
         tag_name: Optional animation tag; otherwise exports the complete timeline
         emit_mcmeta: Auto publishes metadata for animations and preserves existing non-animation metadata for a static PNG. Always also writes empty metadata for a single frame.
+        png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries). Applied to the whole strip before publication.
 
     Returns:
         JSON with png, the mcmeta path published by this call (or null),
@@ -565,6 +605,7 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
                         or frame.get("duration") != durations[index]
                         or frame.get("rotated") is not False or frame.get("trimmed") is not False):
                     raise ToolError("Aseprite returned an invalid Minecraft frame layout or duration")
+            encoding = apply_png_encoding(staged, png_encoding)
             files = [(staged, target)]
             if publish_mcmeta:
                 staged_sidecar = directory / "texture.png.mcmeta"
@@ -582,7 +623,7 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
         if preview is not None:
             preview.unlink(missing_ok=True)
         raise
-    return ToolOutput(summary="Export minecraft texture completed", data=TextureDelivery(
+    return ToolOutput(summary="Export minecraft texture completed" + _encoding_suffix([('', encoding)]), data=TextureDelivery(
         png=str(target), mcmeta=str(sidecar) if publish_mcmeta else None,
         preview_png=str(preview), preview_scale=REVIEW_SCALE, preview_lifetime="session",
         frames=[{"source_frame": source, "index": index, "duration_ms": duration}
@@ -634,6 +675,7 @@ async def export_atlas(
     output_filename: str,
     data_filename: str,
     slice_names: Annotated[list[str], Field(min_length=1)],
+    png_encoding: PngEncoding = "default",
 ) -> ToolOutput[ExportReceipt]:
     """Export one native GUI atlas as an original-size PNG and a named slice UV manifest.
 
@@ -642,6 +684,7 @@ async def export_atlas(
         output_filename: Destination path ending in .png.
         data_filename: Destination manifest path ending in .json.
         slice_names: Unique names of slices to include, with original case.
+        png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries). The manifest sha256 is computed on the encoded PNG.
     """
     _validate_slice_names(slice_names)
     png, manifest = _output_path(output_filename), _output_path(data_filename)
@@ -654,6 +697,7 @@ async def export_atlas(
         staged_png = staging / "atlas.png"
         staged_manifest = staging / "atlas.json"
         snapshot = await _snapshot_slices(filename, slice_names, staged_png)
+        encoding = apply_png_encoding(staged_png, png_encoding)
         sprites = {}
         for item in sorted(snapshot.slices, key=lambda item: item.name):
             item.validate_center()
@@ -664,7 +708,10 @@ async def export_atlas(
         body = {"schema_version": 1, "width": width, "height": height, "sha256": checksum, "sprites": sprites}
         staged_manifest.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         _publish_files([(staged_png, png), (staged_manifest, manifest)])
-    return ToolOutput(summary=f"Atlas exported to {png} and {manifest}", data=ExportReceipt(files=[str(png), str(manifest)]))
+    return ToolOutput(
+        summary=f"Atlas exported to {png} and {manifest}{_encoding_suffix([(png.name, encoding)])}",
+        data=ExportReceipt(files=[str(png), str(manifest)]),
+    )
 
 
 async def export_slices_to_minecraft(
@@ -672,6 +719,7 @@ async def export_slices_to_minecraft(
     filename: str = "",
     output_directory: str,
     slice_names: Annotated[list[str], Field(min_length=1)],
+    png_encoding: PngEncoding = "default",
 ) -> ToolOutput[list[SliceTextureDelivery]]:
     """Deliver static Minecraft Java Edition textures from named native slices.
 
@@ -682,6 +730,7 @@ async def export_slices_to_minecraft(
         filename: Source native project, defaulting to the active file.
         output_directory: Destination directory. Relative paths use the workspace.
         slice_names: Unique slice names usable as Java Edition resource file names.
+        png_encoding: default keeps the cropped PNGs; auto keeps the smaller lossless indexed PNG per slice; indexed requires lossless indexed PNG per slice and fails above 256 entries.
     """
     _validate_slice_names(slice_names)
     output_root = _output_path(output_directory)
@@ -690,7 +739,7 @@ async def export_slices_to_minecraft(
         if not re.fullmatch(r"[a-z0-9._-]+", name) or name in (".", "..") or isreserved(f"{name}.png"):
             raise ToolError(f"Invalid slice name for a Minecraft texture file: {name!r}")
         outputs.append((output_root / f"{name}.png", output_root / f"{name}.png.mcmeta"))
-    return await _export_slice_textures(prepare_filename(filename), output_root, slice_names, outputs, lambda _: {})
+    return await _export_slice_textures(prepare_filename(filename), output_root, slice_names, outputs, lambda _: {}, png_encoding)
 
 
 def _gui_nine_slice(item: _SliceGeometry) -> dict:
@@ -715,6 +764,7 @@ async def export_minecraft_gui_sprites(
     filename: str = "",
     output_directory: str,
     targets: Annotated[list[GuiSpriteTarget], Field(min_length=1)],
+    png_encoding: PngEncoding = "default",
 ) -> ToolOutput[list[SliceTextureDelivery]]:
     """Deliver 1× nine-sliced GUI sprites for Minecraft Java Edition 1.20.2 and later.
 
@@ -722,6 +772,7 @@ async def export_minecraft_gui_sprites(
         filename: Single-frame native project, defaulting to the active file.
         output_directory: GUI sprite root, such as assets/minecraft/textures/gui/sprites.
         targets: Exact slice names mapped to lowercase relative resource paths, such as widget/button.
+        png_encoding: default keeps the cropped PNGs; auto keeps the smaller lossless indexed PNG per sprite; indexed requires lossless indexed PNG per sprite and fails above 256 entries.
     """
     names = [target.slice_name for target in targets]
     _validate_slice_names(names)
@@ -734,7 +785,7 @@ async def export_minecraft_gui_sprites(
         if any(parent in destinations for parent in path.parents):
             raise ToolError(f"GUI sprite output conflicts with a destination directory: {path}")
     filename = prepare_filename(filename)
-    return await _export_slice_textures(filename, output_root, names, outputs, _gui_nine_slice)
+    return await _export_slice_textures(filename, output_root, names, outputs, _gui_nine_slice, png_encoding)
 
 
 async def _export_slice_textures(
@@ -743,10 +794,12 @@ async def _export_slice_textures(
     slice_names: list[str],
     outputs: list[tuple[Path, Path]],
     build_metadata: Callable[[_SliceGeometry], dict],
+    png_encoding: PngEncoding = "default",
 ) -> ToolOutput[list[SliceTextureDelivery]]:
     _require_distinct_paths([Path(filename), *(path for pair in outputs for path in pair)])
 
     deliveries = []
+    results: list[tuple[str, PngEncodingResult]] = []
     try:
         with tempfile.TemporaryDirectory(prefix="aseprite-slice-export-") as directory:
             staging = Path(directory)
@@ -761,6 +814,7 @@ async def _export_slice_textures(
                 staged_mcmeta = staged_png.with_suffix(".png.mcmeta")
                 cropped = frame.crop(item.box)
                 cropped.save(staged_png)
+                results.append((item.name, apply_png_encoding(staged_png, png_encoding)))
                 if _image_size(staged_png) != cropped.size:
                     raise ToolError(f"Invalid PNG dimensions for slice {item.name!r}")
                 staged_mcmeta.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
@@ -769,7 +823,7 @@ async def _export_slice_textures(
             _publish_files(files)
     except OSError as exc:
         raise ToolError(f"Could not export slices to '{output_root}': {exc}") from exc
-    return ToolOutput(summary="Exported Minecraft textures from slices", data=deliveries)
+    return ToolOutput(summary="Exported Minecraft textures from slices" + _encoding_suffix(results), data=deliveries)
 
 
 async def import_image_as_layer(*, filename: str = "", image_path: str, layer_name: LayerRef,
@@ -834,15 +888,8 @@ async def import_image_as_layer(*, filename: str = "", image_path: str, layer_na
     receipt = ImportReceipt(
         filename=filename, layer_paths=execution.layer_paths, frame=frame_index, **result.model_dump(),
     )
-    steps = []
-    if result.overlap is not None:
-        region = result.overlap.region
-        steps.append(NextStep(
-            tool="get_sprite_map", step=TOOL_CATALOG["get_sprite_map"].stage.step,
-            when="verify the imported pixels in the overlap without rendering the whole image",
-            args={"filename": filename, "layer_name": result.target.layer_path, "frame_index": frame_index,
-                  "x": region.x, "y": region.y, "width": region.width, "height": region.height},
-        ))
     return ToolOutput(
-        summary=f"Import outcome for {image_path}: {result.outcome}", data=receipt, next=steps,
+        summary=f"Import outcome for {image_path}: {result.outcome}",
+        data=receipt,
+        next=build_next_steps("import_image_as_layer", data=receipt),
     )

@@ -1,4 +1,5 @@
-"""Real subprocess execution preserves diagnostics and reaps timed out or cancelled work."""
+"""Real OS subprocess execution preserves diagnostics and reaps timed out or cancelled process trees."""
+
 import asyncio
 import os
 import subprocess
@@ -11,12 +12,15 @@ from aseprite_mcp.core import commands
 from aseprite_mcp.core.commands import AsepriteCommand
 from support import run
 
+pytestmark = pytest.mark.lifecycle
 
-def assert_process_gone(pid):
+
+def assert_process_gone(pid: int) -> None:
     if os.name == "nt":
         result = subprocess.run(
             ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-            capture_output=True, timeout=10,
+            capture_output=True,
+            timeout=10,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         assert str(pid).encode("ascii") not in result.stdout
@@ -57,6 +61,7 @@ def test_cancel_reaps_process_and_allows_next_execution(python_process, tmp_path
             await execution
         assert_process_gone(int(pid_file.read_text()))
         assert (await commands.AsepriteCommand.run_command(["-c", "print('next')"])).strip() == "next"
+
     run(scenario())
 
 
@@ -76,14 +81,12 @@ def test_timeout_reaps_wrapper_and_child(python_process, monkeypatch, tmp_path):
     assert_process_gone(int(child_pid.read_text()))
 
 
-def test_stdout_decoded_as_utf8(monkeypatch):
-    monkeypatch.setenv("ASEPRITE_PATH", sys.executable)
+def test_stdout_decoded_as_utf8(python_process):
     output = run(AsepriteCommand.run_command(["-X", "utf8", "-c", "print('中文路径/精灵')"]))
     assert "中文路径/精灵" in output
 
 
-def test_both_diagnostic_streams_survive_nonzero_exit(monkeypatch):
-    monkeypatch.setenv("ASEPRITE_PATH", sys.executable)
+def test_both_diagnostic_streams_survive_nonzero_exit(python_process):
     with pytest.raises(ToolError) as error:
         run(AsepriteCommand.run_command([
             "-X", "utf8", "-c",

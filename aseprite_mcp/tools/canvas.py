@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import tempfile
 from typing import Annotated
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -10,6 +11,7 @@ from ..core.editing import (
     compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path,
     parse_palette_colors,
 )
+from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
 from ..core.workflow import build_next_steps
@@ -64,11 +66,18 @@ async def create_atlas_project(
         if region.slice is not None and not region.slice.name.strip():
             raise ToolError(f"Region {index} must use a non-blank slice name")
 
-    execution = await execute_edit_operation(
-        "create_atlas_project",
-        {"image_path": image_path, "regions": [region.model_dump(exclude_none=True) for region in regions]},
-        output_filename=filename,
-    )
+    prepared = prepare_import_image(image_path, allowed_formats=("PNG",))
+    with tempfile.TemporaryDirectory(prefix="aseprite-atlas-import-") as staging:
+        staged_png = Path(staging) / "atlas.png"
+        try:
+            prepared.image.save(staged_png)
+        except OSError as exc:
+            raise ToolError(f"Could not stage the decoded atlas PNG: {exc}") from exc
+        execution = await execute_edit_operation(
+            "create_atlas_project",
+            {"image_path": str(staged_png), "regions": [region.model_dump(exclude_none=True) for region in regions]},
+            output_filename=filename,
+        )
     notice = anchor_created_project(filename)
     return edit_output(f"Atlas project created: {filename} ({notice}).", filename, execution, frame=1)
 

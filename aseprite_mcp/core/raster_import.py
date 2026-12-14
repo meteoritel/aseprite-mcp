@@ -55,6 +55,7 @@ def _source_bit_depth(path: Path, image: Image.Image, image_format: str) -> int:
 def prepare_import_image(
     path: str,
     *,
+    allowed_formats: tuple[str, ...] = SUPPORTED_IMPORT_FORMATS,
     resize_to: tuple[int, int] | None = None,
     key: tuple[int, int, int] | None = None,
     tolerance: int = 0,
@@ -66,10 +67,11 @@ def prepare_import_image(
     try:
         with Image.open(source_path) as raster:
             image_format = (raster.format or "").upper()
-            if image_format not in SUPPORTED_IMPORT_FORMATS:
+            if image_format not in allowed_formats:
+                formats_hint = "PNG" if allowed_formats == ("PNG",) else "PNG, BMP, or WebP"
                 raise ToolError(
                     "Unsupported import format for pixel-verified import: "
-                    f"{image_format or source_path.suffix}. Use a single-frame 8-bit PNG, BMP, or WebP.",
+                    f"{image_format or source_path.suffix}. Use a single-frame 8-bit {formats_hint}.",
                 )
             if getattr(raster, "n_frames", 1) != 1:
                 raise ToolError(

@@ -1,5 +1,4 @@
 local cels = require("lua_runtime.cels")
-local composite = require("lua_runtime.composite")
 local layers = require("lua_runtime.layers")
 local project = require("lua_runtime.project")
 local palette = require("lua_runtime.palette")
@@ -69,17 +68,16 @@ function canvas.create_canvas(args, output)
 end
 
 function canvas.create_atlas_project(args, output)
-    local source = assert(app.open(args.image_path), "Could not open source PNG")
-    if #source.frames ~= 1 then error("Atlas source must have one frame") end
+    local pixels = assert(Image {fromFile = args.image_path}, "Could not load prepared RGBA atlas PNG")
 
     local layer_paths, group_paths, slice_names, regions = {}, {}, {}, {}
     for index, entry in ipairs(args.regions) do
         local label = "Region " .. index .. " " .. layers.ref_text(entry.layer_path) .. ": "
         local rect = entry.source
-        if not slices.inside_canvas(source, rect) then error(label .. "source rectangle is outside the PNG") end
+        if not slices.inside_canvas(pixels, rect) then error(label .. "source rectangle is outside the PNG") end
         local origin = entry.destination or rect
         local target = {x = origin.x, y = origin.y, width = rect.width, height = rect.height}
-        if not slices.inside_canvas(source, target) then error(label .. "destination is outside the canvas") end
+        if not slices.inside_canvas(pixels, target) then error(label .. "destination is outside the canvas") end
         local path = {}
         for depth, segment in ipairs(entry.layer_path) do
             path[depth] = segment
@@ -103,8 +101,7 @@ function canvas.create_atlas_project(args, output)
         regions[index] = {source = rect, target = target, path = path, slice = definition}
     end
 
-    local pixels = composite.frame(source, 1)
-    local sprite = Sprite(source.width, source.height, ColorMode.RGB)
+    local sprite = Sprite(pixels.width, pixels.height, ColorMode.RGB)
     local default_layer = sprite.layers[1]
     local groups, targets = {}, {}
     app.transaction(function()

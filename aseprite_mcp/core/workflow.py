@@ -176,6 +176,23 @@ def build_next_steps(
             _edit_target_next(data.filename, 1, next(iter(data.layer_paths), None)),
         ]
 
+    if tool_name == "import_image_as_layer":
+        if data.overlap is None or not data.target.has_cel:
+            return []
+        return [_next_step(
+            "review_frame",
+            when="preview the imported layer pixels in the canvas overlap",
+            args={
+                "filename": data.filename,
+                "frame_index": data.target.frame_index,
+                "region": data.overlap.region.model_dump(),
+                "layer_name": data.target.layer_path,
+                "preview_mode": "layer",
+                "preview_scale": "auto",
+                "grid_mode": "none",
+            },
+        )]
+
     if tool_name == "copy_sprite":
         copied = data.files[0]
         return [
