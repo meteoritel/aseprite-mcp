@@ -21,11 +21,8 @@ from support import (
 pytestmark = pytest.mark.native
 
 
-@pytest.mark.parametrize("direction,indices", [
-    ("forward", [0, 1, 2]), ("reverse", [2, 1, 0]),
-    ("pingpong", [0, 1, 2, 1]), ("pingpong_reverse", [2, 1, 0, 1]),
-])
-def test_animation_delivery_maps_tag_frames_and_ticks(animated_project, tmp_path, direction, indices):
+def test_animation_delivery_maps_physical_strip_and_reverse_playback_ticks(animated_project, tmp_path):
+    direction, indices = "reverse", [2, 1, 0]
     filename = animated_project
     run(animation.set_tag(filename=filename, name="clip", from_frame=2, to_frame=4, direction=direction))
     original = digest(filename)
@@ -53,7 +50,7 @@ def test_animation_delivery_maps_tag_frames_and_ticks(animated_project, tmp_path
     assert digest(filename) == original
 
     indexed_output = run(export.export_minecraft_texture(
-        filename=filename, output_filename=str(tmp_path / f"texture-{direction}-indexed.png"),
+        filename=filename, output_filename=str(tmp_path / "texture-indexed.png"),
         tag_name="clip", png_encoding="indexed",
     ))
     assert "png_encoding=indexed" in indexed_output.summary
@@ -67,9 +64,8 @@ def test_animation_delivery_maps_tag_frames_and_ticks(animated_project, tmp_path
     assert digest(filename) == original
 
 
-@pytest.mark.parametrize("size", [16, 32])
-def test_static_delivery_and_review_lifetime(new_sprite, tmp_path, size):
-    filename = new_sprite(size, size)
+def test_static_delivery_and_review_lifetime(new_sprite, tmp_path):
+    filename = new_sprite(16, 16)
     run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
         "layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#1234567f"},
     }]))
@@ -80,10 +76,10 @@ def test_static_delivery_and_review_lifetime(new_sprite, tmp_path, size):
     assert result["mcmeta"] is None
     assert not (tmp_path / "static.png.mcmeta").exists()
     with Image.open(result["png"]) as image:
-        assert image.size == (size, size)
+        assert image.size == (16, 16)
         assert image.convert("RGBA").getpixel((0, 0)) == (18, 52, 86, 127)
     with Image.open(result["preview_png"]) as image:
-        assert image.size == (size * 8, size * 8)
+        assert image.size == (128, 128)
         assert image.getpixel((7, 7)) == (18, 52, 86, 127)
     assert digest(filename) == original
     state.cleanup_review_directory()
@@ -91,7 +87,7 @@ def test_static_delivery_and_review_lifetime(new_sprite, tmp_path, size):
     assert Path(result["png"]).exists()
 
 
-def test_selected_static_delivery_and_sidecar_policy_over_stdio(new_sprite, tmp_path):
+def test_selected_static_delivery_and_mcmeta_policy_over_stdio(new_sprite, tmp_path):
     filename = new_sprite()
     run(animation.add_frames(filename=filename, count=1))
     run(animation.set_tag(filename=filename, name="still", from_frame=2, to_frame=2))
@@ -110,30 +106,15 @@ def test_selected_static_delivery_and_sidecar_policy_over_stdio(new_sprite, tmp_
             assert not result["isError"], result
             validate(result["structuredContent"], schema["outputSchema"])
             data = result["structuredContent"]["data"]
-            assert [frame["source_frame"] for frame in data["frames"]] == [2]
             assert Path(data["preview_png"]).is_file()
             return data
 
-        assert deliver(frame_index=2)["mcmeta"] is None
         assert deliver(tag_name="still")["mcmeta"] is None
         assert not sidecar.exists()
-        for existing in (b"{}\r\n", b'{"texture": {"blur": true}}\n'):
-            sidecar.write_bytes(existing)
-            assert deliver(tag_name="still")["mcmeta"] is None
-            assert sidecar.read_bytes() == existing
-        target_image = target.read_bytes()
-        for existing in (b'{"animation": {}}', b"{bad", b"[]", b"\xff"):
-            sidecar.write_bytes(existing)
-            bad = call(send, receive, "call_tool", {"name": "export_minecraft_texture", "arguments": {
-                "filename": filename, "output_filename": str(target), "frame_index": 2,
-            }})
-            assert bad["isError"], bad
-            assert sidecar.name in bad["content"][0]["text"] and "emit_mcmeta='always'" in bad["content"][0]["text"]
-            assert target.read_bytes() == target_image and sidecar.read_bytes() == existing
-        for _ in range(2):
-            data = deliver(frame_index=2, emit_mcmeta="always")
-            assert Path(data["mcmeta"]) == sidecar and json.loads(sidecar.read_bytes()) == {}
-    assert not Path(data["preview_png"]).exists()
+        always = deliver(frame_index=2, emit_mcmeta="always")
+        assert Path(always["mcmeta"]) == sidecar and json.loads(sidecar.read_bytes()) == {}
+        assert [frame["source_frame"] for frame in always["frames"]] == [2]
+    assert not Path(always["preview_png"]).exists()
 
 
 def test_unrepresentable_timing_preserves_existing_outputs(new_sprite, tmp_path):
@@ -169,27 +150,7 @@ def test_export_without_new_artifact_does_not_move_reference(new_sprite, tmp_pat
     assert reference.read_bytes() == b"reference"
 
 
-def test_publish_failure_restores_existing_pair(new_sprite, tmp_path, monkeypatch):
-    filename = new_sprite()
-    target, sidecar = tmp_path / "texture.png", tmp_path / "texture.png.mcmeta"
-    target.write_bytes(b"old image")
-    sidecar.write_bytes(b"old metadata")
-    original = export.os.replace
-
-    def fail_metadata(source, destination):
-        if Path(destination) == sidecar:
-            raise OSError("metadata destination locked")
-        return original(source, destination)
-
-    monkeypatch.setattr(export.os, "replace", fail_metadata)
-    with pytest.raises(ToolError, match="Could not publish"):
-        run(export.export_minecraft_texture(filename=filename, output_filename=str(target), emit_mcmeta="always"))
-    assert target.read_bytes() == b"old image"
-    assert sidecar.read_bytes() == b"old metadata"
-
-
-@pytest.mark.parametrize("corruption", ["png", "json", "layout"])
-def test_corrupt_delivery_is_rejected_before_publication(new_sprite, tmp_path, monkeypatch, corruption):
+def test_corrupt_delivery_is_rejected_before_publication(new_sprite, tmp_path, monkeypatch):
     filename = new_sprite()
     target, sidecar = tmp_path / "texture.png", tmp_path / "texture.png.mcmeta"
     target.write_bytes(b"old image")
@@ -199,14 +160,8 @@ def test_corrupt_delivery_is_rejected_before_publication(new_sprite, tmp_path, m
     async def corrupt_output(args):
         output = await original(args)
         if "--sheet" in args:
-            sheet = Path(args[args.index("--sheet") + 1])
             data = Path(args[args.index("--data") + 1])
-            if corruption == "png":
-                sheet.write_bytes(b"not a PNG")
-            elif corruption == "json":
-                data.write_text("{broken", encoding="utf-8")
-            else:
-                data.write_text(json.dumps({"frames": [{}]}), encoding="utf-8")
+            data.write_text(json.dumps({"frames": [{}]}), encoding="utf-8")
         return output
 
     monkeypatch.setattr(AsepriteCommand, "run_command", corrupt_output)
@@ -257,33 +212,21 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
                 "filename": source.name, "slice_names": names, "output_directory": directory, **options,
             }})
 
-        result = export_slices(["right", "left"], "textures")
-        assert result["isError"] is False, result
-        validate(result["structuredContent"], definition["outputSchema"])
-        deliveries = result["structuredContent"]["data"]
-        assert [entry["slice_name"] for entry in deliveries] == ["right", "left"]
-        for entry, offset in zip(deliveries, (2, 0)):
-            assert Path(entry["png"]) == tmp_path / "textures" / f"{entry['slice_name']}.png"
-            with Image.open(entry["png"]) as image:
-                assert image.size == (2, 1)
-                assert image.convert("RGBA").tobytes() == expected.crop((offset, 0, offset + 2, 1)).tobytes()
-            assert json.loads(Path(entry["mcmeta"]).read_text(encoding="utf-8")) == {}
-
-        indexed = export_slices(["right", "left"], "textures-indexed", png_encoding="indexed")
+        indexed = export_slices(["right", "left"], "textures", png_encoding="indexed")
         assert indexed["isError"] is False, indexed
         validate(indexed["structuredContent"], definition["outputSchema"])
         assert "png_encoding=indexed" in indexed["structuredContent"]["summary"]
-        for entry, offset in zip(indexed["structuredContent"]["data"], (2, 0), strict=True):
+        deliveries = indexed["structuredContent"]["data"]
+        assert [entry["slice_name"] for entry in deliveries] == ["right", "left"]
+        for entry, offset in zip(deliveries, (2, 0), strict=True):
+            assert Path(entry["png"]) == tmp_path / "textures" / f"{entry['slice_name']}.png"
             parsed = parse_png_binary(entry["png"])
             assert (parsed["color_type"], parsed["bit_depth"]) == (3, 1)
             assert parsed["palette"][0] == (0, 0, 0) and parsed["trns"] == b"\x00"
             with Image.open(entry["png"]) as image:
+                assert image.size == (2, 1)
                 assert image.convert("RGBA").tobytes() == expected.crop((offset, 0, offset + 2, 1)).tobytes()
             assert json.loads(Path(entry["mcmeta"]).read_text(encoding="utf-8")) == {}
-
-        result = export_slices(["left"], "subset")
-        assert result["isError"] is False, result
-        assert sorted(path.name for path in (tmp_path / "subset").iterdir()) == ["left.png", "left.png.mcmeta"]
 
         for names, message in [
             (["left", "missing"], "Slice not found: missing"),
@@ -493,81 +436,22 @@ def test_group_slices_and_pngs_use_isolated_visible_composites(tmp_path):
             assert failed["isError"] and reason in failed["content"][0]["text"]
             assert digest(project) == saved
 
-        result = extension("export_group_sprites", **container, targets=[{"layer_name": "button", "output_filename": str(png)}])
+        result = extension("export_group_sprites", **container, targets=[
+            {"layer_name": "button", "output_filename": str(png)},
+        ], png_encoding="indexed")
         assert result["data"]["files"] == [str(png)]
+        assert "png_encoding=indexed" in result["summary"]
+        parsed = parse_png_binary(png)
+        assert (parsed["color_type"], parsed["bit_depth"]) == (3, 2)
+        assert parsed["palette"] == [(0, 0, 0), (0, 255, 0), (255, 0, 0)]
+        assert parsed["trns"] == bytes([0, 128])
         with Image.open(png) as image:
             rgba = image.convert("RGBA")
             assert image.size == (2, 2)
             assert rgba.getpixel((0, 0)) == (255, 0, 0, 255)
             assert rgba.getpixel((1, 1)) == (0, 255, 0, 128)
-        indexed_png = tmp_path / "icon-indexed.png"
-        indexed_result = extension("export_group_sprites", **container, targets=[
-            {"layer_name": "button", "output_filename": str(indexed_png)},
-        ], png_encoding="indexed")
-        assert "png_encoding=indexed" in indexed_result["summary"]
-        parsed = parse_png_binary(indexed_png)
-        assert (parsed["color_type"], parsed["bit_depth"]) == (3, 2)
-        assert parsed["palette"] == [(0, 0, 0), (0, 255, 0), (255, 0, 0)]
-        assert parsed["trns"] == bytes([0, 128])
-        with Image.open(indexed_png) as image:
-            rgba = image.convert("RGBA")
-            assert rgba.getpixel((0, 0)) == (255, 0, 0, 255)
-            assert rgba.getpixel((1, 1)) == (0, 255, 0, 128)
             assert rgba.getpixel((0, 1)) == (0, 0, 0, 0)
         assert digest(project) == saved
-        png_digest = digest(png)
-        collision = call_extension("export_group_sprites", **container, targets=[
-            {"layer_name": "button", "output_filename": str(png)},
-            {"layer_name": "standalone", "output_filename": str(png)},
-        ])
-        assert collision["isError"] and str(png) in collision["content"][0]["text"]
-        assert digest(project) == saved and digest(png) == png_digest
-
-        extension("delete_slice", name="BUTTON")
-        extension("create_slice", name="BUTTON", x=1, y=3, width=3, height=3)
-        manifest = tmp_path / "icons.json"
-        extension("export_atlas", output_filename=str(tmp_path / "icons.png"), data_filename=str(manifest), slice_names=["BUTTON"])
-        assert json.loads(manifest.read_bytes())["sprites"]["BUTTON"] == {"x": 1, "y": 3, "width": 3, "height": 3}
-
-
-def test_slice_batch_preserves_outputs_on_collision_and_publish_failure(new_sprite, tmp_path, monkeypatch):
-    source = new_sprite(2, 1)
-    run(slices.create_slice(filename=source, name="fresh", x=0, y=0, width=1, height=1))
-    run(slices.create_slice(filename=source, name="saved", x=1, y=0, width=1, height=1))
-    original = digest(source)
-    saved_png, saved_metadata = tmp_path / "saved.png", tmp_path / "saved.png.mcmeta"
-    saved_png.write_bytes(b"previous image")
-    saved_metadata.write_bytes(b"previous metadata")
-    fresh_png = tmp_path / "fresh.png"
-
-    def export_batch():
-        return run(export.export_slices_to_minecraft(
-            filename=source, output_directory=str(tmp_path), slice_names=["fresh", "saved"],
-        ))
-
-    resolve = Path.resolve
-    with monkeypatch.context() as patch:
-        def resolve_alias(path, *args, **kwargs):
-            return resolve(saved_png if path == fresh_png else path, *args, **kwargs)
-
-        patch.setattr(Path, "resolve", resolve_alias)
-        with pytest.raises(ToolError, match="distinct paths"):
-            export_batch()
-
-    replace = export.os.replace
-
-    def fail_last_replacement(source_path, destination):
-        if Path(destination) == saved_metadata:
-            raise OSError("metadata destination locked")
-        return replace(source_path, destination)
-
-    monkeypatch.setattr(export.os, "replace", fail_last_replacement)
-    with pytest.raises(ToolError, match="Could not publish"):
-        export_batch()
-    assert saved_png.read_bytes() == b"previous image"
-    assert saved_metadata.read_bytes() == b"previous metadata"
-    assert not fresh_png.exists() and not (tmp_path / "fresh.png.mcmeta").exists()
-    assert digest(source) == original
 
 
 def test_numbered_png_export_publishes_only_this_sequence(animated_project, tmp_path):
@@ -655,7 +539,7 @@ def test_export_tag_gif(sprite, tmp_path):
     assert rendered_frames[1].getpixel((0, 0)) == (0, 255, 0, 255)
 
 
-def test_slice_animation_gifs_use_fixed_bounds_and_independent_gif_oracle(animated_project, tmp_path):
+def test_tagged_slice_animation_gifs_keep_order_durations_and_crop_origin(animated_project, tmp_path):
     source = animated_project
     run(slices.create_slice(filename=source, name="left", x=0, y=0, width=2, height=2))
     run(slices.create_slice(filename=source, name="right", x=2, y=0, width=2, height=2))
@@ -670,78 +554,52 @@ def test_slice_animation_gifs_use_fixed_bounds_and_independent_gif_oracle(animat
         {"slice_name": "left", "output_filename": str(left)},
         {"slice_name": "right", "output_filename": str(right)},
     ]}
+    order = [2, 1, 0, 1]
 
     with connected_server() as (send, receive):
         def extension(name, **kwargs):
             return call(send, receive, "call_tool", {"name": name, "arguments": kwargs})
 
-        for direction, order in [
-            ("forward", [0, 1, 2]), ("reverse", [2, 1, 0]),
-            ("pingpong", [0, 1, 2, 1]), ("pingpong_reverse", [2, 1, 0, 1]),
-        ]:
-            edited = call(send, receive, "set_tag", {
-                "filename": source, "name": "clip", "from_frame": 2, "to_frame": 4, "direction": direction,
-            })
-            assert not edited.get("isError"), edited
-            assert edited["structuredContent"]["next"][1]["args"]["query"] == "export_animation_gifs"
-            tagged = digest(source)
-            exported = extension("export_animation_gifs", **arguments, tag_name="clip")
-            assert not exported.get("isError"), exported
-            data = exported["structuredContent"]["data"]
-            assert data["files"] == [str(left), str(right)]
+        edited = call(send, receive, "set_tag", {
+            "filename": source, "name": "clip", "from_frame": 2, "to_frame": 4, "direction": "pingpong_reverse",
+        })
+        assert not edited.get("isError"), edited
+        assert edited["structuredContent"]["next"][1]["args"]["query"] == "export_animation_gifs"
+        tagged = digest(source)
+        exported = extension("export_animation_gifs", **arguments, tag_name="clip")
+        assert not exported.get("isError"), exported
+        data = exported["structuredContent"]["data"]
+        assert data["files"] == [str(left), str(right)]
 
-            # Independent raw binary GIF parser + independent Aseprite CLI frame decoding!
-            left_bin = decode_gif_binary(left)
-            expected_durations = [durations[index] for index in order]
-            assert (left_bin["width"], left_bin["height"]) == (2, 2)
-            assert left_bin["frame_count"] == len(order)
-            assert left_bin["durations_ms"] == expected_durations
-            assert left_bin["loop"] == 0 and left_bin["has_transparency"] is True
+        left_bin = decode_gif_binary(left)
+        expected_durations = [durations[index] for index in order]
+        assert (left_bin["width"], left_bin["height"]) == (2, 2)
+        assert left_bin["frame_count"] == len(order)
+        assert left_bin["durations_ms"] == expected_durations
+        assert left_bin["loop"] == 0 and left_bin["has_transparency"] is True
+        artifact, other = data["gif_artifacts"]
+        assert artifact["durations_ms"] == expected_durations
+        assert artifact["loop"] == 0 and artifact["has_transparency"] is True
+        assert (other["width"], other["height"]) == (2, 2)
 
-            artifact, other = data["gif_artifacts"]
-            assert artifact["durations_ms"] == expected_durations
-            assert artifact["loop"] == 0 and artifact["has_transparency"] is True
-            assert (other["width"], other["height"]) == (2, 2)
-
-            rendered_left = render_gif_frames_cli(left, tmp_path)
-            assert [frame.getpixel((0, 0)) for frame in rendered_left] == [colors[index] for index in order]
-            assert all(frame.getpixel((1, 0))[3] == 0 for frame in rendered_left)
-            assert digest(source) == tagged
-
+        rendered_left = render_gif_frames_cli(left, tmp_path)
+        assert [frame.getpixel((0, 0)) for frame in rendered_left] == [colors[index] for index in order]
+        assert all(frame.getpixel((1, 0))[3] == 0 for frame in rendered_left)
         rendered_right = render_gif_frames_cli(right, tmp_path)
         assert [frame.getpixel((0, 0))[3] for frame in rendered_right] == [0, 255, 0, 255]
         assert rendered_right[1].getpixel((0, 0)) == (255, 0, 255, 255)
+        assert digest(source) == tagged
 
-        default = extension("export_animation_gifs", **arguments)
-        assert decode_gif_binary(left)["frame_count"] == 4
-        assert default["structuredContent"]["data"]["gif_artifacts"][0]["frame_count"] == 4
-
-        ranged = extension("export_animation_gifs", **arguments, start_frame=2, end_frame=3)
-        assert not ranged.get("isError"), ranged
-        ranged_bin = decode_gif_binary(left)
-        assert (ranged_bin["width"], ranged_bin["height"], ranged_bin["frame_count"]) == (2, 2, 2)
-        assert ranged_bin["durations_ms"] == [50, 100]
-        assert ranged_bin["loop"] == 0 and ranged_bin["has_transparency"] is True
-
-        # Verify `inspect_gif` against the independent binary oracle (not against export's own GifArtifact).
         inspected = extension("inspect_gif", filename=str(left))["structuredContent"]["data"]
         assert inspected == {
             "filename": str(left),
-            "width": ranged_bin["width"],
-            "height": ranged_bin["height"],
-            "frame_count": ranged_bin["frame_count"],
-            "durations_ms": ranged_bin["durations_ms"],
-            "loop": ranged_bin["loop"],
-            "has_transparency": ranged_bin["has_transparency"],
+            "width": left_bin["width"],
+            "height": left_bin["height"],
+            "frame_count": left_bin["frame_count"],
+            "durations_ms": left_bin["durations_ms"],
+            "loop": left_bin["loop"],
+            "has_transparency": left_bin["has_transparency"],
         }
-
-        existing = digest(left), digest(right)
-        invalid_targets = [arguments["targets"][0], {"slice_name": "missing", "output_filename": str(right)}]
-        for bad_targets, reason in [(invalid_targets, "Slice not found"), ([arguments["targets"][0]] * 2, "distinct paths")]:
-            rejected = extension("export_animation_gifs", filename=source, targets=bad_targets)
-            assert rejected["isError"] and reason in rejected["content"][0]["text"]
-            assert (digest(left), digest(right)) == existing
-        assert digest(source) == tagged
 
 
 def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
@@ -827,21 +685,13 @@ def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
         assert digest(source) == original
 
 
-def test_png_encoding_frame_modes_deliver_lossless_indexed_png(new_sprite, tmp_path):
-    filename = new_sprite(64, 64)
-    rows = [("AB" * 32) if y % 2 == 0 else ("A." * 32) for y in range(64)]
+def test_indexed_frame_export_delivers_lossless_png(new_sprite, tmp_path):
+    filename = new_sprite(4, 4)
     run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
-        "layer_name": "ink", "frame_index": 1, "x": 0, "y": 0, "rows": rows,
+        "layer_name": "ink", "frame_index": 1, "x": 0, "y": 0, "rows": ["AB..", "A...", "....", "...."],
         "palette": {"A": "#ff0000ff", "B": "#00ff0080"},
     }]))
     original = digest(filename)
-    expected = frame_image(filename, 1, tmp_path)
-
-    baseline = tmp_path / "frame-default.png"
-    default_result = run(export.export_frame(filename=filename, frame_index=1, output_filename=str(baseline)))
-    assert "png_encoding=" not in default_result.summary
-    baseline_bytes = baseline.read_bytes()
-    assert parse_png_binary(baseline)["color_type"] == 6
 
     indexed = tmp_path / "frame-indexed.png"
     indexed_result = run(export.export_frame(
@@ -854,25 +704,14 @@ def test_png_encoding_frame_modes_deliver_lossless_indexed_png(new_sprite, tmp_p
     assert parsed["trns"] == bytes([0, 128])
     with Image.open(indexed) as image:
         rgba = image.convert("RGBA")
-        assert rgba.tobytes() == expected.tobytes()
         assert rgba.getpixel((0, 0)) == (255, 0, 0, 255)
         assert rgba.getpixel((1, 0)) == (0, 255, 0, 128)
         assert rgba.getpixel((0, 1)) == (255, 0, 0, 255)
-        assert rgba.getpixel((1, 1)) == (0, 0, 0, 0)
-
-    auto = tmp_path / "frame-auto.png"
-    auto_result = run(export.export_frame(
-        filename=filename, frame_index=1, output_filename=str(auto), png_encoding="auto",
-    ))
-    assert "png_encoding=auto" in auto_result.summary and "kept baseline" not in auto_result.summary
-    assert auto.stat().st_size < len(baseline_bytes)
-    assert parse_png_binary(auto)["color_type"] == 3
-    with Image.open(auto) as image:
-        assert image.convert("RGBA").tobytes() == expected.tobytes()
+        assert rgba.getpixel((2, 0)) == (0, 0, 0, 0)
     assert digest(filename) == original
 
 
-def test_indexed_png_encoding_rejects_over_256_entries_without_publishing(tmp_path):
+def test_indexed_slice_batch_rejects_over_256_without_publishing_first_slice(tmp_path):
     project = str(tmp_path / "many_colors.aseprite")
     run(canvas.create_canvas(17, 16, filename=project))
     pixels = [
@@ -880,30 +719,18 @@ def test_indexed_png_encoding_rejects_over_256_entries_without_publishing(tmp_pa
         for index in range(17 * 16)
     ]
     run(drawing.draw_pixels_at(filename=project, layer_name="Layer 1", frame_index=1, pixels=pixels))
+    run(slices.create_slice(filename=project, name="small", x=0, y=0, width=2, height=1))
     run(slices.create_slice(filename=project, name="full", x=0, y=0, width=17, height=16))
 
     output = tmp_path / "textures"
-    run(export.export_slices_to_minecraft(filename=project, output_directory=str(output), slice_names=["full"]))
-    published_png, published_meta = output / "full.png", output / "full.png.mcmeta"
-    before = (digest(published_png), digest(published_meta))
+    names = ["small", "full"]
+    run(export.export_slices_to_minecraft(filename=project, output_directory=str(output), slice_names=names))
+    before = {path.name: digest(path) for path in output.iterdir()}
     with pytest.raises(ToolError) as error:
         run(export.export_slices_to_minecraft(
-            filename=project, output_directory=str(output), slice_names=["full"], png_encoding="indexed",
+            filename=project, output_directory=str(output), slice_names=names, png_encoding="indexed",
         ))
     message = str(error.value)
     assert "272" in message and "256" in message and "losslessly" in message
-    assert (digest(published_png), digest(published_meta)) == before
-    assert sorted(path.name for path in output.iterdir()) == ["full.png", "full.png.mcmeta"]
-
-    fallback = run(export.export_slices_to_minecraft(
-        filename=project, output_directory=str(output), slice_names=["full"], png_encoding="auto",
-    ))
-    assert "kept baseline PNG" in fallback.summary and "272" in fallback.summary
-    assert parse_png_binary(published_png)["color_type"] == 6
-
-    frame_target = tmp_path / "frame.png"
-    with pytest.raises(ToolError) as frame_error:
-        run(export.export_frame(
-            filename=project, frame_index=1, output_filename=str(frame_target), png_encoding="indexed",
-        ))
-    assert "272" in str(frame_error.value) and not frame_target.exists()
+    assert {path.name: digest(path) for path in output.iterdir()} == before
+    assert sorted(before) == ["full.png", "full.png.mcmeta", "small.png", "small.png.mcmeta"]

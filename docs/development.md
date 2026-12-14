@@ -35,12 +35,12 @@ uv run --locked -m aseprite_mcp
 lua-language-server --check=aseprite_mcp/lua_runtime --checklevel=Warning
 ```
 
-测试按职责分为四组：
+测试按真实边界分为四组。一个故障只放在能证明它的最低成本真实边界验证，不为测试增加生产开关或平行实现。
 
-- `tests/unit`：纯 Python 域逻辑、外部栅格读取与暂存 PNG 编码，不启动 Aseprite。
-- `tests/contract`：真实 MCP stdio 的工具发现、Schema、参数校验与会话隔离，不依赖 Aseprite。
-- `tests/native`：真实 Aseprite 批处理编辑、导入、审阅与交付；找不到可用 Aseprite 时直接报配置失败。
-- `tests/lifecycle`：真实操作系统子进程树回收、取消与 stdio 传输生命周期。
+- `tests/unit`：不启动 Aseprite 或 MCP 子进程。覆盖纯规则与真实文件边界：播放顺序、Minecraft 元数据与 sidecar 判定、文件发布与回滚、启动说明读取、外部栅格读取与暂存 PNG 编码。文件事务使用真实临时文件，只在操作系统操作点注入确定性失败，不替换发布逻辑。
+- `tests/contract`：真实 MCP stdio 上的协议握手、工具发现、Schema、参数入口校验与会话隔离，不依赖 Aseprite。只读发现共用无状态 server；带活动文件、快照或退出清理的会话保持独立启动。
+- `tests/native`：只验证真实 Aseprite 才能产生的结果，例如实际像素、图层与帧、隐藏 cel、tilemap、导出文件与独立解码结果，以及验证后才发布的真实接线；找不到可用 Aseprite 时直接报配置失败。纯规则和逐项参数矩阵不在这一层重复。
+- `tests/lifecycle`：真实操作系统子进程树回收、取消、超时、输出超限与客户端断开后的清理。
 
 默认测试只运行 `unit` 与 `contract`，可在没有 Aseprite 的环境中验证；GitHub Actions 工作流执行同一默认快组。测试工程写入 pytest 临时目录。
 

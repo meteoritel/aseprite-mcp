@@ -34,10 +34,17 @@ def python_process(monkeypatch):
     monkeypatch.setenv("ASEPRITE_PATH", sys.executable)
 
 
-def test_output_budget_ends_the_process(python_process, monkeypatch):
+def test_output_budget_ends_the_process(python_process, monkeypatch, tmp_path):
     monkeypatch.setattr(commands, "MAX_OUTPUT_BYTES", 1024)
+    pid_file = tmp_path / "pid"
+    code = (
+        "import os,time; from pathlib import Path; "
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid())); "
+        "print('x'*2048, flush=True); time.sleep(30)"
+    )
     with pytest.raises(ToolError, match="output exceeded"):
-        run(commands.AsepriteCommand.run_command(["-c", "import time; print('x'*2048, flush=True); time.sleep(30)"]))
+        run(commands.AsepriteCommand.run_command(["-c", code]))
+    assert_process_gone(int(pid_file.read_text()))
 
 
 def test_startup_failure_is_a_tool_error(monkeypatch, tmp_path):

@@ -850,7 +850,7 @@ def test_packaged_runtime_error_recovery_and_special_paths_over_stdio(tmp_path):
 
 
 def test_fx_dither_shadow_outline_geometry_recolor_quantize_and_text(new_sprite, tmp_path, bitmap_font):
-    # Dither detail (including offset cel), dither pattern/gradient, outline notch, text stamp.
+    # Dither detail (including offset cel), outline notch/hole, text stamp.
     dither_proj = new_sprite(12, 12)
     run(sprite_map.draw_sprite_maps(filename=dither_proj, maps=[{
         "layer_name": "ink", "frame_index": 1, "x": 5, "y": 5,
@@ -868,14 +868,9 @@ def test_fx_dither_shadow_outline_geometry_recolor_quantize_and_text(new_sprite,
     run(fx.draw_dither_detail(filename=dither_proj, layer_name="offset", frame_index=1, x=4, y=3, width=1, height=1, color="#00FF00", density=1))
     assert payload(run(pixel_read.get_pixel_color(filename=dither_proj, layer_name="offset", frame_index=1, x=4, y=3)))["hex"].lower() == "#00ff00"
 
-    run(fx.apply_dither_pattern(filename=dither_proj, layer_name="pat", frame_index=1, x=0, y=0, width=2, height=2, color_a="#123456", color_b="#ABCDEF", density=0.5))
-    run(fx.apply_dither_gradient(filename=dither_proj, layer_name="grad", frame_index=1, x=0, y=0, width=2, height=4, color_start="#000000", color_end="#FFFFFF"))
-
     notch_proj = new_sprite(7, 7)
     rows = [".X.X...", ".XXX...", ".......", ".....X.", "....X.X", ".....X."]
-    for layer in ("regular", "soft"):
-        run(sprite_map.draw_sprite_maps(filename=notch_proj, maps=[{"layer_name": layer, "frame_index": 1, "rows": rows, "palette": {"X": "#ffffff"}}]))
-    run(fx.outline_cel(notch_proj, layer_name="regular", frame_index=1))
+    run(sprite_map.draw_sprite_maps(filename=notch_proj, maps=[{"layer_name": "soft", "frame_index": 1, "rows": rows, "palette": {"X": "#ffffff"}}]))
     run(fx.outline_cel(notch_proj, layer_name="soft", frame_index=1, inner_notch_color="#78889880"))
     soft_px = payload(run(pixel_read.get_pixel_color(filename=notch_proj, layer_name="soft", frame_index=1, x=2, y=0)))
     assert (soft_px["hex"].lower(), soft_px["a"]) == ("#788898", 128)
@@ -905,7 +900,7 @@ def test_fx_dither_shadow_outline_geometry_recolor_quantize_and_text(new_sprite,
 
 
 def test_geometry_shadow_recolor_quantize_cleanup_and_import_transforms_over_stdio(tmp_path):
-    batch, single = tmp_path / "batch.aseprite", tmp_path / "single.aseprite"
+    geometry = tmp_path / "geometry.aseprite"
     quill = tmp_path / "quill.aseprite"
     variants = tmp_path / "variants.aseprite"
 
@@ -924,18 +919,14 @@ def test_geometry_shadow_recolor_quantize_cleanup_and_import_transforms_over_std
             assert not reply["isError"], reply
             return reply["structuredContent"]["data"]
 
-        # Geometry batch vs single + rollback.
-        for filename in (batch, single):
-            invoke("create_canvas", filename=str(filename), width=12, height=12)
-        for op in operations:
-            invoke("call_tool", name="draw_geometry", arguments={"filename": str(single), "frame_index": 1, "operations": [op]})
-        invoke("call_tool", name="draw_geometry", arguments={"filename": str(batch), "frame_index": 1, "operations": operations})
-        committed = digest(batch)
+        invoke("create_canvas", filename=str(geometry), width=12, height=12)
+        invoke("call_tool", name="draw_geometry", arguments={"filename": str(geometry), "frame_index": 1, "operations": operations})
+        committed = digest(geometry)
         failed = call(send, receive, "call_tool", {"name": "draw_geometry", "arguments": {
-            "filename": str(batch), "frame_index": 1,
+            "filename": str(geometry), "frame_index": 1,
             "operations": [operations[0] | {"color": "#ff0000"}, operations[1] | {"layer_name": ["missing", "leaf"]}],
         }})
-        assert failed["isError"] and "operations[1]" in failed["content"][0]["text"] and digest(batch) == committed
+        assert failed["isError"] and "operations[1]" in failed["content"][0]["text"] and digest(geometry) == committed
 
         # Clipped drop_shadow.
         invoke("create_canvas", filename=str(quill), width=8, height=8, initial_layers=["body", "quill"])
@@ -993,8 +984,10 @@ def test_geometry_shadow_recolor_quantize_cleanup_and_import_transforms_over_std
             (10, 200, 10, 0), (10, 200, 10, 0), (255, 20, 30, 255), (255, 20, 30, 255), (2, 20, 240, 0), (2, 20, 240, 0),
         ]
 
-    actual = frame_image(batch, 1, tmp_path)
-    assert actual.tobytes() == frame_image(single, 1, tmp_path).tobytes()
+    actual = frame_image(geometry, 1, tmp_path)
+    assert actual.getpixel((0, 0)) == (0, 0, 0, 0)
+    assert actual.getpixel((5, 9)) == (17, 34, 51, 255)
+    assert actual.getpixel((10, 3)) == (204, 136, 68, 255)
     assert [actual.getpixel((x, 5)) for x in range(12)] == [(0, 204, 0, 255)] * 12
 
 

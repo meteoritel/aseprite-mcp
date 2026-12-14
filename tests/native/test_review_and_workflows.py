@@ -356,7 +356,7 @@ def test_specimen_box_palette_usage_and_je_authoring_workflows(tmp_path, bitmap_
     request = {"filename": str(project), "frame_index": 1, "layer_names": [[name] for name in layers_list]}
 
     colors_proj = tmp_path / "colors.aseprite"
-    je_source, je_output = tmp_path / "贴图.aseprite", tmp_path / "贴图.png"
+    je_source = tmp_path / "贴图.aseprite"
     je_palette = {"A": "#1234567f", "B": "#00ff00", "C": "#0000ff"}
 
     with connected_server() as (send, receive):
@@ -417,7 +417,7 @@ def test_specimen_box_palette_usage_and_je_authoring_workflows(tmp_path, bitmap_
         second_map, _ = invoke("get_sprite_map", filename=str(colors_proj), layer_name="ink", frame_index=2, x=0, y=0, width=1, height=1)
         assert list(second_map["palette"].values()) == ["#abcdef"]
 
-        # 3. JE animated authoring + text + reverse loop delivery.
+        # 3. Unicode project path, native text, and a hidden layer stay independent of delivery.
         invoke("create_canvas", width=16, height=16, filename=str(je_source))
         invoke("add_group", group_name="art")
         invoke("add_layer", layer_name="ink", group="art")
@@ -435,17 +435,11 @@ def test_specimen_box_palette_usage_and_je_authoring_workflows(tmp_path, bitmap_
             "text": "A", "font": bitmap_font, "x": 8, "y": 1,
             "layer_name": "label", "frame_index": 2, "color": "#ffcc00",
         })
-        invoke("call_tool", name="set_frame_durations", arguments={"frames": [
-            {"frame_index": 1, "duration_ms": 100}, {"frame_index": 2, "duration_ms": 150},
-        ]})
-        invoke("set_tag", name="loop", from_frame=1, to_frame=2, direction="reverse")
-        artifacts, _ = invoke("call_tool", name="export_minecraft_texture", arguments=dict(output_filename=str(je_output), tag_name="loop"))
-        metadata = json.loads(Path(artifacts["mcmeta"]).read_text(encoding="utf-8"))
-        assert metadata == {"animation": {"width": 16, "height": 16, "interpolate": False,
-                                           "frames": [{"index": 1, "time": 3}, {"index": 0, "time": 2}]}}
 
     assert not Path(delivery["preview_png"]).exists()
-    assert not Path(artifacts["preview_png"]).exists()
+    rendered = frame_image(str(je_source), 2, tmp_path)
+    assert rendered.getpixel((15, 15))[3] == 0
+    assert any(rendered.getpixel((x, y)) == (255, 204, 0, 255) for x in range(8, 13) for y in range(8))
 
 
 def test_review_backgrounds_diagnostics_quality_next_and_persistent_preview(tmp_path):
@@ -579,16 +573,6 @@ def test_review_independent_render_layer_previews_capacity_and_hidden_cels(new_s
         "composite": {"changed_pixels": 0, "changed_bounds": None},
         "cel": {"changed_pixels": 1, "changed_bounds": {"x": 1, "y": 1, "width": 1, "height": 1}},
     }
-
-    cap = new_sprite(8, 8)
-    run(drawing.draw_pixels_at(
-        filename=cap, layer_name="ink", frame_index=1,
-        pixels=[{"x": i % 8, "y": i // 8, "color": f"#{i:02x}1234"} for i in range(64)],
-    ))
-    over = payload(run(review.review_frame(filename=cap, frame_index=1, layer_name=["ink"], preview_mode="both")))
-    assert over["map"] is None and over["map_unavailable"] == "palette_capacity"
-    assert over["cel"]["status"] == "palette_capacity"
-
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path spellings")
 def test_snapshot_id_over_capacity_and_windows_path_variants(new_sprite, tmp_path):

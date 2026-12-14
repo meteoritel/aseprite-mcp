@@ -11,24 +11,12 @@ from mcp.types import CallToolResult, TextContent, Tool as MCPTool
 
 from .core.concurrency import ResourceLockManager
 from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ToolOutput
+from .core.instructions import load_instructions
 from .core.state import bind_active_file
 
 from .core.workflow import build_next_steps
 from .tool_catalog import TOOL_CATALOG, ToolSpec
 from .tool_discovery import create_discovery_tools
-
-
-def _load_server_instructions() -> str:
-    """Load the required checkout instructions for MCP initialization."""
-    instructions_path = Path(__file__).resolve().parent / "instructions.md"
-    recovery = f"Restore a readable, nonempty UTF-8 instructions.md at '{instructions_path}'."
-    try:
-        content = instructions_path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeError) as exc:
-        raise RuntimeError(f"Cannot read MCP instructions. {recovery}") from exc
-    if not content:
-        raise RuntimeError(f"MCP instructions are blank. {recovery}")
-    return content
 
 
 @asynccontextmanager
@@ -96,7 +84,7 @@ class AsepriteServer(MCPServer):
 
 def create_server() -> MCPServer:
     """Assemble the public tools and the discovery interface."""
-    instructions = _load_server_instructions()
+    instructions = load_instructions(Path(__file__).resolve().parent / "instructions.md")
     lock_manager = ResourceLockManager()
     catalog = {spec.name: _load_tool(spec, lock_manager) for spec in TOOL_CATALOG.values()}
     discovery = create_discovery_tools(catalog)

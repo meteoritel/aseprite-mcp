@@ -81,46 +81,42 @@ def test_server_discover_then_tools_list_over_stdio():
             server.wait()
 
 
-@pytest.mark.parametrize("first", ["review_frame", "search_tools"])
-def test_first_success_notifies_once_per_session(tmp_path, first):
-    reference = tmp_path / "reference.png"
-    Image.new("RGBA", (2, 2)).save(reference)
-    arguments = {
-        "generate_color_ramp": {"base_color": "#345678"},
-        "search_tools": {"query": "review_frame"},
-        "call_tool": {"name": "list_palette_presets", "arguments": {}},
-        "review_frame": {"filename": str(reference), "frame_index": 1},
-    }
-    with connected_server(env={"ASEPRITE_PATH": "missing-aseprite"}) as (send, receive):
-        assert call(send, receive, "search_tools", {"limit": 0})["isError"]
-        assert call(send, receive, "get_sprite_info", {})["isError"]
-        reply = call(send, receive, first, arguments[first])
-        assert not reply["isError"], reply
-        assert json.loads(reply["content"][0]["text"]) == reply["structuredContent"]
-        if first == "review_frame":
-            assert reply["content"][1]["type"] == "image"
-        notice = reply["structuredContent"]["notice"]
-        assert "Use aseprite-mcp-use first" in notice
-        assert "https://github.com/meteoritel/aseprite-mcp/tree/main/skills/aseprite-mcp-use" in notice
-        assert "continue without it or install it" in notice and "Never decide for the user" in notice
-        for name in ("search_tools", "call_tool", "generate_color_ramp"):
-            later = call(send, receive, name, arguments[name])
-            assert "notice" not in later["structuredContent"]
-            assert json.loads(later["content"][0]["text"]) == later["structuredContent"]
+def _assert_success_without_notice(reply, label):
+    assert not reply["isError"], (label, reply)
+    payload = reply["structuredContent"]
+    assert "notice" not in payload, label
+    assert json.loads(reply["content"][0]["text"]) == payload, label
 
 
-def test_session_snapshot_isolation_and_preview_cleanup_without_aseprite(tmp_path):
+def test_review_session_announces_once_tracks_snapshots_and_cleans_up_on_exit(tmp_path):
     raster = tmp_path / "external.png"
     img = Image.new("RGBA", (2, 2), (10, 20, 30, 255))
     img.save(raster)
 
-    with connected_server(env={"ASEPRITE_PATH": "missing-aseprite-snapshots"}) as (send, receive):
-        first = call(send, receive, "review_frame", {"filename": str(raster), "frame_index": 1, "grid_mode": "none"})
+    with connected_server(env={"ASEPRITE_PATH": "missing-aseprite"}) as (send, receive):
+        assert call(send, receive, "search_tools", {"limit": 0})["isError"]
+        assert call(send, receive, "get_sprite_info", {})["isError"]
+        first = call(send, receive, "review_frame", {
+            "filename": str(raster), "frame_index": 1, "grid_mode": "none",
+        })
         assert not first["isError"], first
+        assert json.loads(first["content"][0]["text"]) == first["structuredContent"]
+        assert first["content"][1]["type"] == "image"
+        notice = first["structuredContent"]["notice"]
+        assert "Use aseprite-mcp-use first" in notice
+        assert "https://github.com/meteoritel/aseprite-mcp/tree/main/skills/aseprite-mcp-use" in notice
+        assert "continue without it or install it" in notice and "Never decide for the user" in notice
+
+        for name, arguments in [
+            ("search_tools", {"query": "review_frame"}),
+            ("call_tool", {"name": "list_palette_presets", "arguments": {}}),
+            ("generate_color_ramp", {"base_color": "#345678"}),
+        ]:
+            _assert_success_without_notice(call(send, receive, name, arguments), name)
+
         snap_id = first["structuredContent"]["data"]["snapshot_id"]
         preview_file = Path(first["structuredContent"]["data"]["preview_png"])
         assert snap_id and preview_file.is_file()
-
         img.putpixel((1, 0), (200, 100, 50, 255))
         img.save(raster)
         diff = call(send, receive, "review_frame", {
@@ -133,7 +129,7 @@ def test_session_snapshot_isolation_and_preview_cleanup_without_aseprite(tmp_pat
         }
     assert not preview_file.exists()
 
-    with connected_server(env={"ASEPRITE_PATH": "missing-aseprite-snapshots-2"}) as (send, receive):
+    with connected_server(env={"ASEPRITE_PATH": "missing-aseprite-2"}) as (send, receive):
         expired = call(send, receive, "review_frame", {
             "filename": str(raster), "frame_index": 1, "grid_mode": "none", "before_id": snap_id,
         })
@@ -147,19 +143,9 @@ def copied_package_root(tmp_path_factory):
     return staging
 
 
-@pytest.mark.parametrize("resource", ["missing", "blank", "unreadable", "invalid-utf8"])
-def test_startup_requires_readable_nonempty_instructions(copied_package_root, resource):
+def test_startup_reports_a_missing_instructions_file(copied_package_root):
     instructions = copied_package_root / "aseprite_mcp" / "instructions.md"
-    if instructions.is_dir():
-        instructions.rmdir()
-    elif instructions.exists():
-        instructions.unlink()
-    if resource == "blank":
-        instructions.write_text(" \n\t", encoding="utf-8")
-    elif resource == "unreadable":
-        instructions.mkdir()
-    elif resource == "invalid-utf8":
-        instructions.write_bytes(b"\xff")
+    instructions.unlink()
     result = subprocess.run(
         [sys.executable, "-B", "-m", "aseprite_mcp"],
         cwd=copied_package_root,

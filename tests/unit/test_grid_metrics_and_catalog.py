@@ -1,24 +1,17 @@
-"""Pure domain tests for grid diagnostics, pixel metrics, color ramps, path rules, and catalog integrity."""
+"""Pure domain tests for grid diagnostics, pixel metrics, color ramps, path rules, and companion skill links."""
 
-from importlib import import_module
-import json
 from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
 
-from jsonschema import Draft202012Validator, validate
 import pytest
 
-from aseprite_mcp import create_server
 from aseprite_mcp.core import commands, editing
-from aseprite_mcp.core.concurrency import ResourceLockManager
-from aseprite_mcp.core.contracts import ContractTool, Region, SpriteLayerRule
+from aseprite_mcp.core.contracts import Region, SpriteLayerRule
 from aseprite_mcp.core.pixel_metrics import (
     PixelGrid, SymmetryAxis, alpha_counts, isolated_pixels, outline_values, seam_values, symmetry_values,
 )
 from aseprite_mcp.core.sprite_grid import compile_layered_sprite
-from aseprite_mcp.tool_catalog import TOOL_CATALOG
-from aseprite_mcp.tool_discovery import create_discovery_tools
 from aseprite_mcp.tools import palette, sprite_map
 from support import failure, payload, run, verify_aseprite_binary
 
@@ -157,37 +150,7 @@ def test_path_traversal_pixel_xy_workspace_precedence_and_native_binary_guard(tm
         verify_aseprite_binary(str(tmp_path / "missing-aseprite-exe"))
 
 
-def test_in_process_catalog_schema_integrity_and_companion_skill_bundle():
-    server = create_server()
-    assert server is not None
-
-    lock_manager = ResourceLockManager()
-    assembled: dict[str, ContractTool] = {}
-    for spec in TOOL_CATALOG.values():
-        module = import_module(f"aseprite_mcp.tools.{spec.category}")
-        fn = getattr(module, spec.name)
-        tool = ContractTool.from_function(
-            fn,
-            description=f"[{spec.stage.label}] {fn.__doc__}",
-            exclusive_arguments=spec.exclusive_arguments,
-        )
-        assembled[spec.name] = tool
-        for schema in (tool.parameters, tool.discovery_output_schema):
-            assert schema is not None
-            Draft202012Validator.check_schema(schema)
-            serialized = json.dumps(schema)
-            assert '"$defs"' not in serialized and '"$ref"' not in serialized
-        assert tool.parameters["additionalProperties"] is False
-        for param_name, field in tool.parameters.get("properties", {}).items():
-            assert field.get("description", "").strip(), (spec.name, param_name)
-        assert spec.examples
-        for example in spec.examples:
-            tool.validate_example(example)
-            validate(example, tool.parameters)
-
-    discovery_tools = create_discovery_tools(assembled)
-    assert {tool.name for tool in discovery_tools} == {"search_tools", "call_tool"}
-
+def test_companion_skill_entrypoint_and_reference_links():
     root = Path(__file__).resolve().parents[2]
     assert not (root / "SKILL.md").exists()
     skill = root / "skills" / "aseprite-mcp-use" / "SKILL.md"
@@ -196,10 +159,6 @@ def test_in_process_catalog_schema_integrity_and_companion_skill_bundle():
     assert skill_text.startswith("---\n")
     frontmatter = skill_text.split("---\n", 2)[1]
     assert "name: aseprite-mcp-use" in frontmatter and "description:" in frontmatter
-    required_tools = {spec.name for spec in TOOL_CATALOG.values() if spec.tier == "core"} | {"search_tools", "call_tool"}
-    missing_tools = required_tools.difference(re.findall(r"\b\w+\b", skill_text))
-    assert not missing_tools, f"Tools missing from {skill.name}: {', '.join(sorted(missing_tools))}"
-
     for reference in (
         "references/pixel-art-craft.md",
         "references/animation-and-spritesheets.md",

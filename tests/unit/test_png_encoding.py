@@ -173,6 +173,34 @@ def test_auto_replaces_baseline_only_when_indexed_is_strictly_smaller(tmp_path):
     assert parse_png_binary(larger)["color_type"] == 3
 
 
+def test_auto_keeps_the_baseline_when_indexed_has_the_same_size(tmp_path):
+    baseline = tmp_path / "baseline.png"
+    image = Image.new("RGBA", (2, 2))
+    image.putpixel((0, 0), (17, 34, 51, 255))
+    image.putpixel((1, 0), (1, 2, 3, 128))
+    image.putpixel((0, 1), (4, 5, 6, 0))
+    image.putpixel((1, 1), (7, 8, 9, 255))
+    image.save(baseline)
+
+    probe = tmp_path / "indexed-probe.png"
+    probe.write_bytes(baseline.read_bytes())
+    indexed = apply_png_encoding(probe, "indexed")
+    assert indexed.applied is True
+    original = baseline.read_bytes()
+    padding = indexed.final_bytes - len(original) - 12
+    assert padding >= 0
+    extra = build_png_chunk(b"prVt", b"\0" * padding)
+    assert len(original) + len(extra) == indexed.final_bytes
+    baseline.write_bytes(original[:33] + extra + original[33:])
+    tied = baseline.read_bytes()
+
+    kept = apply_png_encoding(baseline, "auto")
+
+    assert kept.applied is False and kept.kept_reason == "not-smaller"
+    assert kept.candidate_bytes == kept.baseline_bytes == len(tied)
+    assert baseline.read_bytes() == tied
+
+
 def test_indexed_rejects_more_than_256_entries_and_auto_falls_back(tmp_path):
     path = tmp_path / "source.png"
     image = Image.new("RGBA", (257, 1))

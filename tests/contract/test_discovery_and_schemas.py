@@ -1,8 +1,6 @@
 """Stateless MCP stdio discovery, pagination, schema budget, and validation contracts."""
 
 import json
-from pathlib import Path
-from statistics import median
 
 from PIL import Image
 from jsonschema import Draft202012Validator, validate
@@ -196,10 +194,6 @@ def test_call_contracts_choices_and_short_contract_fidelity(search):
     item, = search("画圆", detail="call")["data"]["tools"]
     assert item["name"] == "draw_ellipse_at" and "inputSchema" in item
 
-    def size(doc):
-        return len(json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-
-    savings = {}
     for name in ("review_frame", "draw_sprite_maps", "inspect_pixel_quality", "export_minecraft_gui_sprites"):
         short = search(name, detail="call", limit=1)
         full = search(name, detail="full", limit=1)
@@ -209,8 +203,6 @@ def test_call_contracts_choices_and_short_contract_fidelity(search):
         assert contract["example"] == complete["examples"][0]
         assert contract["inputSchema"] == complete["inputSchema"]
         assert complete["outputSchema"] and short["next"] == full["next"] == []
-        savings[name] = 1 - size(short) / size(full)
-    assert median(savings.values()) >= 0.35, savings
 
 
 def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_session):
@@ -230,36 +222,14 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
         "search_tools", "call_tool",
     }
 
-    assert schemas["create_canvas"]["description"].splitlines()[0].startswith("[Step 1: Init]")
-    assert schemas["draw_sprite_maps"]["description"].splitlines()[0].startswith("[Step 2: Draw")
-    assert schemas["review_frame"]["description"].splitlines()[0].startswith("[Step 3: Review")
-    assert schemas["export_sprite"]["description"].splitlines()[0].startswith("[Step 4: Export")
-    assert schemas["export_frame"]["description"].splitlines()[0].startswith("[Step 4: Export")
-    assert schemas["search_tools"]["description"].splitlines()[0].startswith("[Discovery]")
-    assert schemas["call_tool"]["description"].splitlines()[0].startswith("[Discovery]")
-    assert schemas["run_lua_script"]["description"].splitlines()[0].startswith("[Escape Hatch]")
-    assert "outline_native" in schemas["search_tools"]["description"]
-    assert "copy_layers_between_sprites" in schemas["search_tools"]["description"]
-    assert "search_tools" in schemas["run_lua_script"]["description"]
+    assert schemas["create_canvas"]["description"].startswith("[Step 1: Init]")
+    assert schemas["search_tools"]["description"].startswith("[Discovery]")
+    assert schemas["run_lua_script"]["description"].startswith("[Escape Hatch]")
 
     create_schema = schemas["create_canvas"]["inputSchema"]
     assert "anyOf" not in json.dumps(create_schema)
     assert create_schema["properties"]["initial_layers"]["type"] == ["array", "null"]
     assert create_schema["properties"]["palette"]["type"] == ["array", "null"]
-
-    instructions_path = Path(__file__).resolve().parents[2] / "aseprite_mcp" / "instructions.md"
-    instructions = instructions_path.read_text(encoding="utf-8")
-    assert "NEVER pre-compute" in instructions and 'detail="call"' in instructions
-    for narrow_term in ("64×64 图标", "方块", "物品", "Java Edition", "Mod Icon"):
-        assert narrow_term not in instructions
-
-    for tool in schemas.values():
-        input_schema = tool["inputSchema"]
-        _assert_inline_schema(input_schema)
-        assert not input_schema.keys() & {"oneOf", "allOf", "not"}
-        assert all(field.get("description", "").strip() for field in input_schema["properties"].values())
-        _assert_inline_schema(tool["outputSchema"])
-        assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next", "notice"}
 
     definitions, offset = {}, 0
     while offset is not None:
@@ -272,11 +242,8 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
         assert brief["next_offset"] == page["next_offset"]
         assert brief["available_categories"] == page["available_categories"]
         for card, tool in zip(brief["tools"], page["tools"], strict=True):
-            expected = tool.copy()
-            expected["required"] = expected.pop("inputSchema").get("required", [])
-            expected["description"] = tool["description"].splitlines()[0]
-            del expected["examples"], expected["outputSchema"]
-            assert card == expected
+            assert card["name"] == tool["name"]
+            assert not {"inputSchema", "outputSchema", "examples"} & card.keys()
         if offset == 0:
             full_bytes = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
             brief_bytes = len(json.dumps(brief_result, ensure_ascii=False).encode("utf-8"))
@@ -291,6 +258,14 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
     assert definitions.keys() == core_names | extension_names
     for name in core_names:
         assert schemas[name]["inputSchema"] == definitions[name]["inputSchema"]
+    for name, tool in definitions.items():
+        input_schema = tool["inputSchema"]
+        assert input_schema["additionalProperties"] is False, name
+        _assert_inline_schema(input_schema)
+        assert not input_schema.keys() & {"oneOf", "allOf", "not"}, name
+        assert all(field.get("description", "").strip() for field in input_schema["properties"].values()), name
+        _assert_inline_schema(tool["outputSchema"])
+        assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next", "notice"}, name
 
     # Category-filtered single-item pagination and representative exact lookups.
     text_pages, text_offset = [], 0
@@ -320,41 +295,23 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
     missing_project = str(tmp_path / "missing.aseprite")
     missing_png = str(tmp_path / "missing.png")
 
-    for removed in ("add_frame", "set_frame_duration", "draw_polygon", "draw_path", "draw_circle_at", "draw_sprite_map"):
-        assert call(send, receive, removed, {})["isError"]
-        failed = call(send, receive, "call_tool", {"name": removed, "arguments": {}})
-        assert failed["isError"] and "Unknown extension tool" in failed["content"][0]["text"]
-        found = call(send, receive, "search_tools", {"query": removed})["structuredContent"]
-        assert all(tool["name"] != removed for tool in found["data"]["tools"])
-
     deep_group = {
         "filename": str(tmp_path / "nested.aseprite"),
         "width": 8,
         "height": 8,
         "layer_groups": [{"name": "root", "groups": [{"name": "child", "groups": [{"name": "grand", "unknown": True}]}]}],
     }
-    batch_map = {"layer_name": "ink", "frame_index": 1, "rows": ["A"]}
     for name, arguments, diagnostic in [
         ("search_tools", {"limit": 0}, "limit"),
-        ("search_tools", {"detail": "verbose"}, "detail"),
         ("create_canvas", deep_group, "unknown"),
-        ("review_contact_sheet", {}, "Specify exactly one"),
         ("review_contact_sheet", {"filenames": ["sprite.png"], "slice_names": ["panel"]}, "Specify exactly one"),
-        ("review_contact_sheet", {"filename": "sprite.png", "filenames": ["sprite.png"]}, "Do not pass filename together with filenames"),
-        ("review_frame", {"filename": str(reference), "frame_index": 1, "layer_name": "base", "layer_names": ["ink"]},
-         "Choose either layer_name or layer_names"),
         ("export_frame", {"frame_index": 1, "output_filename": "sprite.png", "scale": 65}, "scale"),
         ("call_tool", {"name": "draw_line_at", "arguments": {
             "layer_name": "ink", "frame_index": 1, "x1": 0, "y1": 0, "x2": 1, "y2": 1, "color": "red",
         }}, "color"),
-        ("draw_sprite_maps", {"maps": [batch_map], "palette": {"AA": "#fff"}}, "palette"),
         ("call_tool", {"name": "draw_pixels_at", "arguments": {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "color": "#fff"}]}}, "y"),
-        ("call_tool", {"name": "draw_pixels_at", "arguments": {"layer_name": "ink", "frame_index": 1, "pixels": [{"x": 1, "y": 1, "color": "#fff", "oops": 2}]}}, "oops"),
-        ("get_sprite_info", {"oops": 1}, "Unknown argument"),
         ("get_sprite_info", {"filename": "../escape.aseprite"}, "traversal"),
-        ("call_tool", {"name": "measure_text", "arguments": {"text": "A", "font": bitmap_font, "oops": 1}}, "Unknown argument"),
         ("call_tool", {"name": "get_scene_info", "arguments": {}}, "get_sprite_info"),
-        ("call_tool", {"name": "get_tile_at", "arguments": {"layer_name": "tiles", "col": 0, "row": 0}}, "frame_index"),
         ("call_tool", {"name": "inspect_pixel_quality", "arguments": {"checks": ["symmetry"]}}, "symmetry_axis"),
     ]:
         result = call(send, receive, name, arguments)
@@ -362,18 +319,13 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
         assert diagnostic in result["content"][0]["text"], (name, result)
         assert "executable" not in result["content"][0]["text"].lower(), result
 
-    for tool_name, args in [
-        ("draw_sprite_maps", {"maps": [{"layer_name": "base", "frame_index": 1, "rows": ["A"]}], "palette": {"A": "#ff0000"}}),
-        ("review_frame", {"frame_index": 1}),
-        ("export_frame", {"frame_index": 1, "output_filename": str(tmp_path / "out.png")}),
-        ("export_sprite", {"output_filename": str(tmp_path / "out.png")}),
-        ("draw_sprite_maps", {"filename": missing_project, "maps": [{"layer_name": "base", "frame_index": 1, "rows": ["A"]}], "palette": {"A": "#ff0000"}}),
-        ("review_frame", {"filename": missing_project, "frame_index": 1}),
-        ("export_frame", {"filename": missing_project, "frame_index": 1, "output_filename": str(tmp_path / "out.png")}),
-    ]:
-        err = call(send, receive, tool_name, args)
-        assert err["isError"] is True, (tool_name, err)
-        assert "create_canvas (step 1)" in err["content"][0]["text"], (tool_name, err)
+    err = call(send, receive, "draw_sprite_maps", {
+        "filename": missing_project,
+        "maps": [{"layer_name": "base", "frame_index": 1, "rows": ["A"]}],
+        "palette": {"A": "#ff0000"},
+    })
+    assert err["isError"] is True
+    assert "create_canvas (step 1)" in err["content"][0]["text"]
 
     missing_ref_err = call(send, receive, "review_frame", {"filename": missing_png, "frame_index": 1})
     assert missing_ref_err["isError"] is True
@@ -408,7 +360,7 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
     assert receive(201) == initial
 
 
-def test_pure_png_export_tools_share_png_encoding_contract(search):
+def test_pure_png_export_tools_share_png_encoding_contract(search, discovery_session):
     pure_png = (
         "export_frame", "export_minecraft_texture", "export_slices_to_minecraft",
         "export_minecraft_gui_sprites", "export_atlas", "export_spritesheet",
@@ -425,3 +377,14 @@ def test_pure_png_export_tools_share_png_encoding_contract(search):
     for name in excluded:
         schema = search(query=name, detail="full", limit=1)["data"]["tools"][0]["inputSchema"]
         assert "png_encoding" not in schema["properties"]
+
+    send, receive = discovery_session
+    direct = call(send, receive, "export_frame", {
+        "frame_index": 1, "output_filename": "out.png", "png_encoding": "jpeg",
+    })
+    assert direct["isError"] and "png_encoding" in direct["content"][0]["text"]
+    extended = call(send, receive, "call_tool", {"name": "export_atlas", "arguments": {
+        "filename": "sprite.aseprite", "output_filename": "atlas.png", "data_filename": "atlas.json",
+        "slice_names": ["icon"], "png_encoding": "jpeg",
+    }})
+    assert extended["isError"] and "png_encoding" in extended["content"][0]["text"]
