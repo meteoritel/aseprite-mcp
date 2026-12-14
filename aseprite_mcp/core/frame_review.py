@@ -24,7 +24,8 @@ from .editing import EditExecution
 from .operations import read_operation_result
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS, LayerSample, ReviewSample, read_frame_sample, review_sample_arguments, sample_frame
 from .preview_render import (
-    DiagnosticView, ParsedBackground, PreviewScale, PreviewView, ThumbnailSize, parse_backgrounds, plan_frame_preview,
+    DiagnosticView, ParsedBackground, PreviewBudgetError, PreviewScale, PreviewView, ThumbnailSize,
+    parse_backgrounds, plan_frame_preview,
 )
 from .region_read import region_pixels
 from .results import PixelChanges, SpriteMap
@@ -133,8 +134,22 @@ class ReviewWarning(ContractModel):
     layer_name: LayerPath | None = None
 
 
+class PreviewBudgetStatus(ContractModel):
+    requested_scale: int | Literal["auto"]
+    retry_preview_scale: int | None
+    image_count: int
+    largest_width: int
+    largest_height: int
+    total_pixels: int
+    max_edge: int
+    max_pixels: int
+    edge_exceeded: bool
+    pixels_exceeded: bool
+
+
 class ReviewFailure(ContractModel):
     error: str
+    preview_budget: PreviewBudgetStatus | None = None
 
 
 type WriteStatus = Literal["committed", "changed_on_disk", "unchanged", "unavailable"]
@@ -144,6 +159,11 @@ class EditReviewResult(ContractModel):
     write_status: WriteStatus
     review: FrameReview | ReviewFailure
     warnings: list[ReviewWarning]
+
+
+def _review_failure(exc: Exception) -> ReviewFailure:
+    budget = PreviewBudgetStatus(**exc.metrics) if isinstance(exc, PreviewBudgetError) else None
+    return ReviewFailure(error=str(exc), preview_budget=budget)
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,7 +410,7 @@ async def review_after_write(
     try:
         rendered = await render_frame_review(request, diagnose=True)
     except (ToolError, OSError) as exc:
-        return EditReviewResult(write_status=write_status, review=ReviewFailure(error=str(exc)), warnings=[]), []
+        return EditReviewResult(write_status=write_status, review=_review_failure(exc), warnings=[]), []
     return EditReviewResult(write_status=write_status, review=rendered.frame, warnings=rendered.warnings), rendered.images
 
 
@@ -414,7 +434,7 @@ async def edit_and_sample(
             raw = read_frame_sample(sample, directory, options.region, len(request.refs))
             rendered = _render_sample(request, *raw, diagnose=True)
         except (ToolError, OSError) as exc:
-            return execution, EditReviewResult(write_status=status, review=ReviewFailure(error=str(exc)), warnings=[]), []
+            return execution, EditReviewResult(write_status=status, review=_review_failure(exc), warnings=[]), []
     return execution, EditReviewResult(write_status=status, review=rendered.frame, warnings=rendered.warnings), rendered.images
 
 

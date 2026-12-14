@@ -4,6 +4,13 @@ local layers = require("lua_runtime.layers")
 local project = require("lua_runtime.project")
 local slices = require("lua_runtime.slices")
 local delivery = {}
+local rgba = app.pixelColor
+
+local function visible_equal(first, second)
+    local first_alpha, second_alpha = rgba.rgbaA(first), rgba.rgbaA(second)
+    if first_alpha == 0 or second_alpha == 0 then return first_alpha == second_alpha end
+    return first == second
+end
 
 function delivery.copy_sprite(_, output)
     return project.save(assert(app.activeSprite, "No active sprite"), output, {})
@@ -19,16 +26,121 @@ end
 
 function delivery.import_image_as_layer(args, output)
     local sprite = assert(app.activeSprite, "No active sprite")
+    if sprite.colorMode ~= ColorMode.RGB then
+        error("Import requires an RGB project; call set_color_mode(mode='rgb') (step 2) first.")
+    end
     local frame = cels.require_frame(sprite, args.frame_index)
-    local source = assert(Image {fromFile = args.image_path}, "Could not load image")
-    local layer
+    local target_layer = layers.find(sprite, args.layer_name)
+    local new_layer_name
+    if target_layer then
+        if target_layer.isGroup or target_layer.isTilemap then
+            error("Import requires a leaf image layer: " .. layers.ref_text(args.layer_name))
+        end
+    else
+        new_layer_name = layers.creatable_name(args.layer_name)
+        if not new_layer_name then
+            error("Layer " .. layers.ref_text(args.layer_name)
+                .. " not found; call add_group / add_layer (step 2) first before targeting nested paths")
+        end
+    end
+    local target_path = target_layer and layers.path(target_layer) or {new_layer_name}
+    local source = assert(Image {fromFile = args.image_path}, "Could not load prepared RGBA import image")
+    local cel = target_layer and target_layer:cel(frame) or nil
+
+    local left, top = math.max(0, args.x), math.max(0, args.y)
+    local right = math.min(sprite.width, args.x + source.width)
+    local bottom = math.min(sprite.height, args.y + source.height)
+    local overlap
+    if right > left and bottom > top then
+        overlap = {x = left, y = top, width = right - left, height = bottom - top}
+    end
+
+    local work = Image(sprite.width, sprite.height, ColorMode.RGB)
+    if cel then work:drawImage(cel.image, cel.position) end
+    local before = {}
+    if overlap then
+        for y = top, bottom - 1 do
+            local row = {}
+            for x = left, right - 1 do row[#row + 1] = work:getPixel(x, y) end
+            before[#before + 1] = row
+        end
+    end
+    work:drawImage(source, Point(args.x, args.y))
+
+    local source_visible, target_before, target_after, changed = 0, 0, 0, 0
+    if overlap then
+        for y = top, bottom - 1 do
+            local row = before[y - top + 1]
+            for x = left, right - 1 do
+                local source_pixel = source:getPixel(x - args.x, y - args.y)
+                local old_pixel = row[x - left + 1]
+                local new_pixel = work:getPixel(x, y)
+                local source_alpha = rgba.rgbaA(source_pixel)
+                if source_alpha > 0 then source_visible = source_visible + 1 end
+                if rgba.rgbaA(old_pixel) > 0 then target_before = target_before + 1 end
+                if rgba.rgbaA(new_pixel) > 0 then target_after = target_after + 1 end
+                if not visible_equal(old_pixel, new_pixel) then changed = changed + 1 end
+                if source_alpha > 0 and rgba.rgbaA(new_pixel) == 0 then
+                    error("Import validation failed: visible source pixels did not land in layer '"
+                        .. layers.ref_text(target_path) .. "' frame " .. args.frame_index
+                        .. " at (" .. left .. "," .. top .. "," .. (right - left) .. "," .. (bottom - top)
+                        .. "); the project was not saved. Re-read this region with get_sprite_map before retrying.")
+                end
+                if source_alpha == 255 and not visible_equal(source_pixel, new_pixel) then
+                    error("Import validation failed: opaque source colors changed in layer '"
+                        .. layers.ref_text(target_path) .. "' frame " .. args.frame_index
+                        .. " at (" .. left .. "," .. top .. "," .. (right - left) .. "," .. (bottom - top)
+                        .. "); the project was not saved. Re-read this region with get_sprite_map before retrying.")
+                end
+            end
+        end
+    end
+
+    local outcome
+    if args.prepared_visible == 0 then
+        if args.source_visible > 0 and #args.transforms > 0 then
+            outcome = "cleared_by_preprocessing"
+        else
+            outcome = "no_visible_source"
+        end
+    elseif not overlap or source_visible == 0 then
+        outcome = "outside_canvas"
+    elseif changed > 0 then
+        outcome = "imported"
+    else
+        outcome = "unchanged"
+    end
+    local clipped = args.x < 0 or args.y < 0 or args.x + source.width > sprite.width
+        or args.y + source.height > sprite.height
+    local data = {
+        write_status = changed > 0 and "committed" or "unchanged",
+        outcome = outcome,
+        source = {format = args.source_format, mode = args.source_mode, bit_depth = args.source_bit_depth,
+            width = args.source_width, height = args.source_height, visible_pixels = args.source_visible},
+        prepared = {width = source.width, height = source.height, transforms = args.transforms,
+            visible_pixels = args.prepared_visible},
+        target = {mode = "rgb", layer_path = target_path, frame_index = args.frame_index, x = args.x, y = args.y},
+        overlap = overlap and {region = overlap, source_visible = source_visible,
+            target_visible_before = target_before, target_visible_after = target_after} or nil,
+        clipped = clipped,
+    }
+    if changed == 0 then
+        return {changed = false, layer_paths = {}, data = data}
+    end
     app.transaction(function()
-        layer = layers.require_leaf(sprite, args.layer_name, true)
-        local cel = cels.require_cel(sprite, layer, frame, true)
-        local image = cels.normalize(sprite, cel)
-        image:drawImage(source, Point(args.x, args.y))
+        local layer = target_layer
+        if not layer then
+            layer = sprite:newLayer()
+            layer.name = new_layer_name
+        end
+        if cel then
+            cel.image = work
+            cel.position = Point(0, 0)
+        else
+            sprite:newCel(layer, frame, work, Point(0, 0))
+        end
     end)
-    return project.save(sprite, output, {layers.path(layer)})
+    return project.save(sprite, output, {target_path}, data)
 end
 
 function delivery.export_group_sprites(args)

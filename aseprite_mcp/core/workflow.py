@@ -93,6 +93,13 @@ def _inline_review_next(
     from .frame_review import ReviewFailure
 
     if isinstance(review, ReviewFailure):
+        if review.preview_budget is not None and review.preview_budget.retry_preview_scale is not None:
+            target = requested.model_dump(exclude_none=True, exclude={"save_preview_to"})
+            target["preview_scale"] = review.preview_budget.retry_preview_scale
+            return [_next_step(
+                "review_frame", when="retry only the failed preview at the recommended scale",
+                args={"filename": filename, **target},
+            )]
         target = requested.model_dump(exclude_none=True, exclude={"save_preview_to", "before_id"})
         return [_next_step(
             "review_frame", when="correct the failed inline review target and retry separately",

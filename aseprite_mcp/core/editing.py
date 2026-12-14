@@ -219,9 +219,10 @@ async def execute_edit_with_data[T](
     *,
     filename: str | None = None,
     output_filename: str | None = None,
+    review: Mapping[str, object] | None = None,
 ) -> tuple[EditExecution, T]:
     execution, edit = await _execute_edit_operation(
-        operation, arguments, _NativeEditWithData[result_type], filename, output_filename,
+        operation, arguments, _NativeEditWithData[result_type], filename, output_filename, review,
     )
     return execution, edit.data
 

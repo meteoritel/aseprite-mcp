@@ -19,19 +19,20 @@ from pydantic import Field
 
 from ..core.colors import parse_hex_color
 from ..core.commands import AsepriteCommand
-from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor, LayerPath, LayerRef, Point, PositiveInt, Region, ToolOutput, validate_export_scale
-from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operation, native_project_path, validate_native_project
+from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor, LayerPath, LayerRef, NextStep, Point, PositiveInt, Region, ToolOutput, validate_export_scale
+from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operation, execute_edit_with_data, native_project_path, validate_native_project
 from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info
 from ..core.operations import run_operation
-from ..core.pixel_metrics import PixelGrid, isolated_replacements
 from ..core.preview_render import AUTO_PREVIEW_MAX_PIXELS
+from ..core.raster_import import prepare_import_image
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget
 from ..core.results import (
     AnimationGifDelivery, AnimationGifExportReceipt, EditReceipt, ExportReceipt, GifArtifact, GifExportReceipt,
-    SliceTextureDelivery, TextureDelivery,
+    ImportReceipt, ImportResult, SliceTextureDelivery, TextureDelivery,
 )
 from ..core.state import get_review_directory, prepare_filename
+from ..tool_catalog import TOOL_CATALOG
 from ..core.workflow import build_next_steps
 
 REVIEW_SCALE = 8
@@ -776,12 +777,12 @@ async def import_image_as_layer(*, filename: str = "", image_path: str, layer_na
                                 target_width: PositiveInt | None = None, target_height: PositiveInt | None = None,
                                 chroma_key: HexColor | None = None, chroma_tolerance: Byte | None = None,
                                 alpha_threshold: Annotated[int, Field(ge=1, le=255)] | None = None,
-                                preserve_alpha: bool = True, remove_isolated: bool = False) -> ToolOutput[EditReceipt]:
+                                preserve_alpha: bool = True, remove_isolated: bool = False) -> ToolOutput[ImportReceipt]:
     """Import an image into an explicit layer/frame of a native project.
 
     Args:
         filename: Target project (defaults to the active file)
-        image_path: Existing source image
+        image_path: Single-frame 8-bit PNG, BMP or WebP source image
         layer_name: Explicit layer name or group path
         frame_index: Target frame, 1-based
         x: Image left edge, sprite-global
@@ -809,51 +810,39 @@ async def import_image_as_layer(*, filename: str = "", image_path: str, layer_na
 
     filename = prepare_filename(filename)
     image_path = prepare_filename(image_path, anchor=False)
-    arguments = {"image_path": image_path, "layer_name": layer_name, "frame_index": frame_index, "x": x, "y": y}
     resize_to = (target_width, target_height) if target_width is not None and target_height is not None else None
-    if resize_to is not None or key is not None or alpha_threshold is not None or remove_isolated:
-        with tempfile.TemporaryDirectory(prefix="aseprite-import-") as staging:
-            prepared_path = Path(staging) / "image.png"
-            _prepare_layer_image(image_path, prepared_path, resize_to=resize_to, key=key,
-                                 tolerance=chroma_tolerance or 0, threshold=alpha_threshold,
-                                 preserve_alpha=preserve_alpha, remove_isolated=remove_isolated)
-            execution = await execute_edit_operation("import_image_as_layer", {**arguments, "image_path": str(prepared_path)}, filename)
-    else:
-        execution = await execute_edit_operation("import_image_as_layer", arguments, filename)
-    return edit_output(f"Image {image_path} imported on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
-
-
-def _prepare_layer_image(
-    source: str, destination: Path, *, resize_to: tuple[int, int] | None, key: tuple[int, int, int] | None,
-    tolerance: int, threshold: int | None, preserve_alpha: bool, remove_isolated: bool,
-) -> None:
-    try:
-        with Image.open(source, formats=["PNG", "BMP", "WEBP"]) as raster:
-            check_region_budget(Region(width=raster.width, height=raster.height), MAX_REGION_PIXELS)
-            if resize_to is not None:
-                check_region_budget(Region(width=resize_to[0], height=resize_to[1]), MAX_REGION_PIXELS)
-            image = raster.convert("RGBA")
-    except (OSError, Image.DecompressionBombError) as exc:
-        raise ToolError(f"Could not read import image '{source}': {exc}") from exc
-
-    if key is not None or threshold is not None:
-        rgba = bytearray(image.tobytes())
-        for offset in range(0, len(rgba), 4):
-            alpha = rgba[offset + 3]
-            matches_key = key is not None and all(abs(rgba[offset + i] - channel) <= tolerance for i, channel in enumerate(key))
-            if matches_key or (threshold is not None and alpha < threshold):
-                rgba[offset + 3] = 0
-            elif not preserve_alpha:
-                rgba[offset + 3] = 255
-        image = Image.frombytes("RGBA", image.size, bytes(rgba))
-    if resize_to is not None:
-        image = image.resize(resize_to, Image.Resampling.NEAREST)
-    if remove_isolated:
-        region = Region(width=image.width, height=image.height)
-        grid = PixelGrid(region, image.tobytes())
-        for x, y, replacement in isolated_replacements(grid, region, protect_diagonals=True):
-            image.putpixel((x, y), replacement)
-    try:
-        image.save(destination)
-    except OSError as exc:
-        raise ToolError(f"Could not stage the processed import image: {exc}") from exc
+    prepared = prepare_import_image(image_path, resize_to=resize_to, key=key,
+                                    tolerance=chroma_tolerance or 0, threshold=alpha_threshold,
+                                    preserve_alpha=preserve_alpha, remove_isolated=remove_isolated)
+    with tempfile.TemporaryDirectory(prefix="aseprite-import-") as staging:
+        prepared_path = Path(staging) / "image.png"
+        try:
+            prepared.image.save(prepared_path)
+        except OSError as exc:
+            raise ToolError(f"Could not stage the processed import image: {exc}") from exc
+        arguments = {
+            "image_path": str(prepared_path), "layer_name": layer_name, "frame_index": frame_index,
+            "x": x, "y": y,
+            "source_format": prepared.source.format, "source_mode": prepared.source.mode,
+            "source_bit_depth": prepared.source.bit_depth, "source_width": prepared.source.width,
+            "source_height": prepared.source.height, "source_visible": prepared.source.visible_pixels,
+            "prepared_visible": prepared.prepared_visible_pixels, "transforms": list(prepared.transforms),
+        }
+        execution, result = await execute_edit_with_data(
+            "import_image_as_layer", arguments, ImportResult, filename=filename,
+        )
+    receipt = ImportReceipt(
+        filename=filename, layer_paths=execution.layer_paths, frame=frame_index, **result.model_dump(),
+    )
+    steps = []
+    if result.overlap is not None:
+        region = result.overlap.region
+        steps.append(NextStep(
+            tool="get_sprite_map", step=TOOL_CATALOG["get_sprite_map"].stage.step,
+            when="verify the imported pixels in the overlap without rendering the whole image",
+            args={"filename": filename, "layer_name": result.target.layer_path, "frame_index": frame_index,
+                  "x": region.x, "y": region.y, "width": region.width, "height": region.height},
+        ))
+    return ToolOutput(
+        summary=f"Import outcome for {image_path}: {result.outcome}", data=receipt, next=steps,
+    )

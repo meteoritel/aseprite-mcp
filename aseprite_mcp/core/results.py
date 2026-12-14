@@ -4,7 +4,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from pydantic import Field
 
-from .contracts import ContractModel
+from .contracts import ContractModel, LayerPath, Region
 
 
 class EditReceipt(ContractModel):
@@ -19,6 +19,51 @@ class PixelEditReceipt(EditReceipt):
 
 class CreateCanvasReceipt(EditReceipt):
     palette_size: int | None = Field(default=None, description="Stored palette slots when an initial palette was requested.")
+
+
+class ImportSourceInfo(ContractModel):
+    format: str
+    mode: str
+    bit_depth: int
+    width: int
+    height: int
+    visible_pixels: int
+
+
+class ImportPreparedInfo(ContractModel):
+    width: int
+    height: int
+    transforms: list[str]
+    visible_pixels: int
+
+
+class ImportTargetInfo(ContractModel):
+    mode: str
+    layer_path: LayerPath
+    frame_index: int
+    x: int
+    y: int
+
+
+class ImportOverlap(ContractModel):
+    region: Region
+    source_visible: int
+    target_visible_before: int
+    target_visible_after: int
+
+
+class ImportResult(ContractModel):
+    write_status: Literal["committed", "unchanged"]
+    outcome: Literal["imported", "unchanged", "no_visible_source", "cleared_by_preprocessing", "outside_canvas"]
+    source: ImportSourceInfo
+    prepared: ImportPreparedInfo
+    target: ImportTargetInfo
+    overlap: ImportOverlap | None = None
+    clipped: bool
+
+
+class ImportReceipt(EditReceipt, ImportResult):
+    pass
 
 
 class ExportReceipt(ContractModel):
@@ -103,6 +148,29 @@ class ChangedBounds(TypedDict):
     y: int
     width: int
     height: int
+
+
+class SpriteMapPatchResult(ContractModel):
+    index: int
+    layer_path: LayerPath
+    frame_index: int
+    status: Literal["changed", "identical", "transparent_skipped", "outside_canvas"]
+    transparent_skipped: int
+    outside_canvas: int
+    identical_pixels: int
+    changed_pixels: int
+    changed_bounds: ChangedBounds | None = None
+    structural_changes: list[Literal["created_layer", "created_cel", "normalized_cel"]]
+
+
+class SpriteMapResult(ContractModel):
+    write_status: Literal["committed", "unchanged"]
+    patches: list[SpriteMapPatchResult]
+    palette_changed: bool
+
+
+class SpriteMapReceipt(EditReceipt, SpriteMapResult):
+    pass
 
 
 class PixelChanges(TypedDict):

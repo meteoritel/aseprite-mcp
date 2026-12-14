@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from PIL import Image, ImageDraw
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field, StrictInt
@@ -333,6 +333,12 @@ class FramePreviewLayout:
         return canvas
 
 
+class PreviewBudgetError(ToolError):
+    def __init__(self, message: str, metrics: dict[str, Any]):
+        super().__init__(message)
+        self.metrics = metrics
+
+
 def plan_frame_preview(
     size: tuple[int, int],
     *,
@@ -345,18 +351,17 @@ def plan_frame_preview(
     extra_views: tuple[PreviewView, ...],
 ) -> dict[PreviewView, FramePreviewLayout]:
     """Fit the complete preview request before allocating any rendered images."""
-    width, height = size
-    longest = max(size)
-    sizes: dict[tuple[int, int], None] = {}
-    for item in thumbnails or ():
-        edge = longest if item == "native" else min(item, longest)
-        fitted_width = max(1, (width * edge + longest // 2) // longest)
-        fitted_height = max(1, (height * edge + longest // 2) // longest)
-        sizes[(fitted_width, fitted_height)] = None
-    ruler_w, ruler_h = _ruler_margins(height, origin[1]) if show_grid else (0, 0)
-    scales = range(DEFAULT_PREVIEW_SCALE, 0, -1) if scale == "auto" else (scale,)
-    bg_columns = tuple(backgrounds)
-    for candidate in scales:
+    def layouts_for(candidate: int) -> dict[PreviewView, FramePreviewLayout]:
+        width, height = size
+        longest = max(size)
+        sizes: dict[tuple[int, int], None] = {}
+        for item in thumbnails or ():
+            edge = longest if item == "native" else min(item, longest)
+            fitted_width = max(1, (width * edge + longest // 2) // longest)
+            fitted_height = max(1, (height * edge + longest // 2) // longest)
+            sizes[(fitted_width, fitted_height)] = None
+        ruler_w, ruler_h = _ruler_margins(height, origin[1]) if show_grid else (0, 0)
+        bg_columns = tuple(backgrounds)
         art = (width * candidate, height * candidate)
         main = art
         if show_grid:
@@ -368,15 +373,61 @@ def plan_frame_preview(
                 layouts[view] = FramePreviewLayout(view, size, origin, bg_columns[:1], False, candidate, (tiled_size,))
             else:
                 layouts[view] = FramePreviewLayout(view, size, origin, bg_columns, False, candidate, (art,))
-        if scale != "auto" and not extra_views:
-            return layouts
+        return layouts
+
+    def measure(candidate: int) -> tuple[dict[PreviewView, FramePreviewLayout], dict[str, Any]]:
+        layouts = layouts_for(candidate)
         dimensions = [layout.size for layout in layouts.values()]
         total_pixels = image_count * sum(w * h for w, h in dimensions)
-        if all(max(dim) <= AUTO_PREVIEW_MAX_EDGE for dim in dimensions) and total_pixels <= AUTO_PREVIEW_MAX_PIXELS:
+        largest_width = max(w for w, _ in dimensions)
+        largest_height = max(h for _, h in dimensions)
+        metrics = {
+            "requested_scale": candidate,
+            "image_count": image_count,
+            "largest_width": largest_width,
+            "largest_height": largest_height,
+            "total_pixels": total_pixels,
+            "max_edge": AUTO_PREVIEW_MAX_EDGE,
+            "max_pixels": AUTO_PREVIEW_MAX_PIXELS,
+            "edge_exceeded": max(largest_width, largest_height) > AUTO_PREVIEW_MAX_EDGE,
+            "pixels_exceeded": total_pixels > AUTO_PREVIEW_MAX_PIXELS,
+        }
+        return layouts, metrics
+
+    def fits(metrics: dict[str, Any], enforce_edge: bool) -> bool:
+        return (not enforce_edge or not metrics["edge_exceeded"]) and not metrics["pixels_exceeded"]
+
+    enforce_edge = scale == "auto" or bool(extra_views)
+    candidates = range(DEFAULT_PREVIEW_SCALE, 0, -1) if scale == "auto" else (scale,)
+    for candidate in candidates:
+        layouts, metrics = measure(candidate)
+        if fits(metrics, enforce_edge):
             return layouts
-    scale_hint = "at 1x" if scale == "auto" else f"at {scale}x"
-    raise ToolError(f"Frame preview exceeds the image budget {scale_hint}. Choose a smaller region, fewer backgrounds, "
-                    "layers, thumbnails, or views, or use a lower preview_scale.")
+    if scale == "auto":
+        measured_scale, layouts, metrics = 1, *measure(1)
+        retry_scale = None
+    else:
+        measured_scale, layouts, metrics = scale, *measure(scale)
+        retry_scale = next((candidate for candidate in range(scale - 1, 0, -1)
+                            if fits(measure(candidate)[1], enforce_edge)), None)
+    metrics = {**metrics, "requested_scale": "auto" if scale == "auto" else measured_scale,
+               "retry_preview_scale": retry_scale}
+    if retry_scale is not None:
+        message = (f"Frame preview exceeds the image budget at {measured_scale}x. "
+                   f"Retry with preview_scale={retry_scale}; keep all other arguments unchanged. "
+                   f"Largest image {metrics['largest_width']}x{metrics['largest_height']}, "
+                   f"total {metrics['total_pixels']} pixels.")
+    elif scale == "auto":
+        message = ("Frame preview exceeds the image budget even at 1x. Keep 1x and split backgrounds or layers, "
+                   "or reduce the region. "
+                   f"Largest image {metrics['largest_width']}x{metrics['largest_height']}, "
+                   f"total {metrics['total_pixels']} pixels.")
+    else:
+        message = (f"Frame preview exceeds the image budget at {measured_scale}x and 1x still does not fit. "
+                   "Keep 1x and split backgrounds or layers, or reduce the region. "
+                   f"Largest image {metrics['largest_width']}x{metrics['largest_height']}, "
+                   f"total {metrics['total_pixels']} pixels.")
+    raise PreviewBudgetError(message, metrics)
 
 
 def render_contact_sheet(

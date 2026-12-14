@@ -4,6 +4,13 @@ local layers = require("lua_runtime.layers")
 local palette = require("lua_runtime.palette")
 local project = require("lua_runtime.project")
 local maps = {}
+local rgba = app.pixelColor
+
+local function visible_equal(first, second)
+    local first_alpha, second_alpha = rgba.rgbaA(first), rgba.rgbaA(second)
+    if first_alpha == 0 or second_alpha == 0 then return first_alpha == second_alpha end
+    return first == second
+end
 
 local function bind_targets(sprite, edits)
     local planned_layers, planned_cels, bindings = {}, {}, {}
@@ -28,7 +35,7 @@ local function bind_targets(sprite, edits)
                 error("No cel on requested layer/frame; draw on it first (step 2) or omit create_if_missing=false")
             end
             if #edit.pixels > 0 then planned_cels[cel_key] = true end
-            bindings[index] = {binding = binding, frame = frame}
+            bindings[index] = {binding = binding, frame = frame, path = path}
         end)
         if not ok then error("maps[" .. (index - 1) .. "] " .. layers.ref_text(edit.layer) .. ": " .. message) end
     end
@@ -41,42 +48,127 @@ local function apply_maps(sprite, edits, colors)
     end
     local bindings = bind_targets(sprite, edits)
     local paths = {}
-    local changed = false
+    local patches = {}
+    local origins, readers = {}, {}
+    local structural_changes = false
+    local palette_changed = false
+    local net_changed = false
     app.transaction(function()
         for index, edit in ipairs(edits) do
             local ok, message = pcall(function()
-                if #edit.pixels == 0 then return end
                 local target = bindings[index]
                 local binding = target.binding
-                local layer = binding.layer or layers.require_leaf(sprite, binding.ref, true)
-                binding.layer = layer
-                project.record_target(paths, layers.path(layer))
-
-                local cel = cels.require_cel(sprite, layer, target.frame, edit.create)
-                local image = cels.normalize(sprite, cel)
+                local layer = binding.layer
+                local result = {
+                    index = index - 1, layer_path = layer and layers.path(layer) or target.path,
+                    frame_index = edit.frame, transparent_skipped = edit.transparent_skipped or 0,
+                    outside_canvas = 0, identical_pixels = 0, changed_pixels = 0, structural_changes = {},
+                }
+                local in_bounds = {}
                 for _, pixel in ipairs(edit.pixels) do
-                    local x, y, r, g, b, a = table.unpack(pixel)
+                    local x, y = pixel[1], pixel[2]
                     if x >= 0 and y >= 0 and x < sprite.width and y < sprite.height then
-                        image:putPixel(x, y, app.pixelColor.rgba(r, g, b, a))
+                        in_bounds[#in_bounds + 1] = pixel
+                    else
+                        result.outside_canvas = result.outside_canvas + 1
                     end
                 end
-                changed = true
+                if #edit.pixels == 0 then
+                    result.status = "transparent_skipped"
+                elseif #in_bounds == 0 then
+                    result.status = "outside_canvas"
+                else
+                    local cel = layer and layer:cel(target.frame) or nil
+                    local working = Image(sprite.width, sprite.height, ColorMode.RGB)
+                    if cel then working:drawImage(cel.image, cel.position) end
+                    local key = json.encode(layer and layers.path(layer) or target.path) .. ":" .. edit.frame
+                    origins[key] = origins[key] or {}
+                    local bounds
+                    for _, pixel in ipairs(in_bounds) do
+                        local x, y, r, g, b, a = table.unpack(pixel)
+                        local position = x .. "," .. y
+                        if not origins[key][position] then
+                            origins[key][position] = {x = x, y = y, pixel = working:getPixel(x, y)}
+                        end
+                        local before = working:getPixel(x, y)
+                        working:putPixel(x, y, rgba.rgba(r, g, b, a))
+                        local after = working:getPixel(x, y)
+                        if visible_equal(before, after) then
+                            result.identical_pixels = result.identical_pixels + 1
+                        else
+                            result.changed_pixels = result.changed_pixels + 1
+                            bounds = bounds or {min_x = x, min_y = y, max_x = x, max_y = y}
+                            bounds.min_x = math.min(bounds.min_x, x)
+                            bounds.min_y = math.min(bounds.min_y, y)
+                            bounds.max_x = math.max(bounds.max_x, x)
+                            bounds.max_y = math.max(bounds.max_y, y)
+                        end
+                    end
+                    if result.changed_pixels > 0 then
+                        if not layer then
+                            layer = layers.require_leaf(sprite, binding.ref, true)
+                            binding.layer = layer
+                            result.structural_changes[#result.structural_changes + 1] = "created_layer"
+                        end
+                        if cel then
+                            if cel.position.x ~= 0 or cel.position.y ~= 0
+                                or cel.image.width ~= sprite.width or cel.image.height ~= sprite.height then
+                                result.structural_changes[#result.structural_changes + 1] = "normalized_cel"
+                            end
+                            cel.image = working
+                            cel.position = Point(0, 0)
+                        else
+                            cel = sprite:newCel(layer, target.frame, working, Point(0, 0))
+                            result.structural_changes[#result.structural_changes + 1] = "created_cel"
+                        end
+                        if #result.structural_changes > 0 then structural_changes = true end
+                        result.layer_path = layers.path(layer)
+                        readers[key] = {layer = layer, frame = target.frame}
+                        project.record_target(paths, result.layer_path)
+                        result.changed_bounds = {x = bounds.min_x, y = bounds.min_y,
+                            width = bounds.max_x - bounds.min_x + 1, height = bounds.max_y - bounds.min_y + 1}
+                    else
+                        result.status = "identical"
+                    end
+                    if result.status == nil then result.status = "changed" end
+                end
+                patches[#patches + 1] = result
             end)
             if not ok then error("maps[" .. (index - 1) .. "]: " .. message) end
         end
         if #colors > 0 then
             palette.set(sprite, colors)
-            changed = true
+            palette_changed = true
+        end
+        for key, cells in pairs(origins) do
+            local reader = readers[key]
+            if reader then
+                local cel = reader.layer:cel(reader.frame)
+                local image, position = cel.image, cel.position
+                for _, entry in pairs(cells) do
+                    local local_x, local_y = entry.x - position.x, entry.y - position.y
+                    local current = 0
+                    if local_x >= 0 and local_y >= 0 and local_x < image.width and local_y < image.height then
+                        current = image:getPixel(local_x, local_y)
+                    end
+                    if not visible_equal(entry.pixel, current) then net_changed = true; break end
+                end
+            end
+            if net_changed then break end
         end
     end)
-    return changed, paths
+    local committed = palette_changed or structural_changes or net_changed
+    local result = {write_status = committed and "committed" or "unchanged", patches = patches,
+        palette_changed = palette_changed}
+    if not committed then paths = {} end
+    return committed, paths, result
 end
 
 function maps.draw_sprite_maps(args, output)
     local sprite = assert(app.activeSprite, "no active project; call create_canvas (step 1) first")
-    local changed, paths = apply_maps(sprite, args.edits, args.palette)
-    if not changed then return {changed = false, layer_paths = paths} end
-    return project.save(sprite, output, paths)
+    local changed, paths, result = apply_maps(sprite, args.edits, args.palette)
+    if not changed then return {changed = false, layer_paths = paths, data = result} end
+    return project.save(sprite, output, paths, result)
 end
 
 function maps.create_layered_sprite(args, output)

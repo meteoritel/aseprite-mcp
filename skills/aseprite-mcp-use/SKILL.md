@@ -36,12 +36,25 @@ Choose project layout, entry path, and drawing mode before initializing:
    2. **Gate 2 — Values & 1× defects**: Run `review_frame` with `diagnostic_views=["grayscale"]`, `thumbnail_sizes=["native"]`, `preview_scale="auto"` (and temporarily hide `highlight` via `set_layer_visibility` if needed to confirm base/shade volume). *Stop rule*: Fix flat values, pillow/pancake shading, or banding by reshaping clusters—not by adding noise or heavy black outlines.
    3. **Gate 3 — Backgrounds, quality readings & edit boundaries**: Check target and contrasting `backgrounds` (e.g., `["dark", "light", "checker"]`), pass `before_id` for local edits, and run `call_tool` -> `inspect_pixel_quality` (default checks: `alpha`, `isolated`, `outline`) to catch semi-transparent fringe, edge contrast drops, or stray pixels. Keep intentional single-pixel accents (eye glints, rivets, stars).
    4. **Gate 4 — Asset-specific checks**: Run only what applies—sets/variants via `review_contact_sheet(scale=1)`, repeating tiles via `review_frame(tile_preview=true, preview_scale="auto")` + `inspect_pixel_quality(checks=["seams"])`, or animations via [Animation & Spritesheets](references/animation-and-spritesheets.md). See [Pixel Art Craft](references/pixel-art-craft.md) for diagnosis and repair rules.
+
+   If a review reports an image-budget failure with a suggested `preview_scale`, retry only `review_frame` with that value and keep every other argument. Keep a valid `before_id`; never replay the edit that produced the image. When 1× still does not fit, split backgrounds or layers or reduce the region.
 4. **Step 4 — Export**: Hide or remove scratch/reference layers (`set_layer_visibility` / `delete_layer`), then deliver via `export_frame`, `export_sprite`, `export_tag`, or `call_tool` -> `export_animation_gifs` / `export_spritesheet` / `export_layers` / `export_minecraft_texture` / `export_slices_to_minecraft`.
    - *Done when* you have confirmed the published paths in the receipt and checked the exported image dimensions.
 
 For an existing PNG atlas, inspect the source, then discover `create_atlas_project` to initialize a single-frame project from source rectangles and exact destination layer paths. Compare the migrated regions at 1×. Verify region coverage, visible RGBA including partial transparency, transparent margins, and named slice rectangles at their destination coordinates. Apply the silhouette and value gates to regions you redraw. Use `export_atlas` to deliver an original-size PNG and its named slice UV manifest.
 
 For a single-frame atlas with per-icon groups, discover `create_group_slices` to seed named slices from selected container children. Adjust the slices to preserve intentional margins before exporting the atlas. Use `export_group_sprites` when each PNG must isolate a child group's visible composite from overlapping artwork.
+
+### Editing one row of an existing PNG atlas
+
+Use this loop for a layered UI PNG where one state row changes and every other row must stay byte-for-byte equivalent. Work in a fresh temporary project until the exported result is verified.
+
+1. Measure the canvas, row height, and replacement rectangles from the source. Read only those rectangles with `get_sprite_map(..., region=...)` or inspect them visually; do not convert a many-colour full atlas to one character grid just to verify it.
+2. Initialize a new project with `create_atlas_project` using a full-canvas base layer and a separate layer for the editable mark; attach slices to the real row rectangles. A typical layout can keep the paper base, add a `Lock` layer, and preserve one slice per 19-pixel state row. Use a distinct source project name so the source PNG stays untouched; pass `overwrite=true` only after inspecting an existing destination.
+3. Capture a baseline with `review_frame(grid_mode="none", preview_scale="auto")` and keep its `snapshot_id`. Read a clean paper patch and the original lock with local `get_sprite_map` calls so their RGBA can be reused without guessing from palette characters.
+4. Pass the same shared palette object to `draw_sprite_maps`. Cover the old mark on the base layer with the clean paper patch, then draw the replacement on the `Lock` layer. Target only the permitted rectangles and leave unrelated layers and frames alone.
+5. Review with the saved `before_id` without grids, and read only the reviewed region for a final local check. `changes.composite.changed_bounds` is useful for finding whether a patch escaped its intended rectangle; full-image acceptance still compares exported RGBA, not a quantized character map. The preview `region` can be passed unchanged to `get_sprite_map`.
+6. Export with `export_frame(scale=1)`. Keep the `Lock` layer editable and confirm the exported image matches the source outside the permitted rectangles.
 
 ## Layer Stack, Palettes, Patching & External Images
 
@@ -65,10 +78,18 @@ For a single-frame atlas with per-icon groups, discover `create_group_slices` to
 3. Pass a modified copy as `draw_sprite_maps(filename=..., maps=[cel.edit])`. Each map needs its own palette or a shared top-level `palette`. Combine edits to several layers or frames in the same `maps` array.
 4. For inline review, reuse the suggested `review` object with the actual `frame_index`, `before_id`, `region` and `layer_name` or `layer_names`. One call reviews one frame. Use `review_contact_sheet(frame_indices=...)` for the sequence.
 
+### Sharing one palette between geometry and grids
+
+Keep one colour map and pass its values to both channels. Geometry takes concrete colour strings, while character grids take the map itself:
+
+- Define `palette = {"P": "#EBD8AF", "I": "#3B2A1F", "L": "#C9A45C"}`.
+- Call `call_tool("draw_geometry", {"filename": ..., "frame_index": 1, "operations": [{"kind": "polygon", "layer_name": "Paper", "points": [...], "fill": true, "color": palette["P"]}, {"kind": "path", "layer_name": "Paper", "points": [...], "color": palette["I"]}]})` for large shapes and contours.
+- Call `draw_sprite_maps(filename=..., palette=palette, maps=[{"layer_name": "Details", "frame_index": 1, "x": ..., "y": ..., "rows": [".IL.", "ILL."]}])` for small marks. Reset or reuse the same palette on later patches so colour assignments stay stable.
+
 ### External Reference Images & Draft Import
 
 - **Read-only reference inspection**: Pass `.png`, `.bmp`, or `.webp` paths to `review_frame`, `get_sprite_map`, `get_color_stats`, `extract_palette`, `review_contact_sheet`, or `call_tool` -> `inspect_pixel_quality` without changing `active_file`.
-- **Import reference or draft onto a layer**: Use `import_image_as_layer` to place an external image into a target layer/frame with optional preprocessing (`target_width` + `target_height` for nearest-neighbor resize, `chroma_key` + `chroma_tolerance` for background removal, `alpha_threshold` + `preserve_alpha` for crisp edges, `remove_isolated=true`). Trace or refine onto native layers, then hide (`set_layer_visibility`) or remove (`delete_layer`) the reference layer before export.
+- **Import reference or draft onto a layer**: Use `import_image_as_layer` to place a single-frame 8-bit PNG, BMP, or WebP into an RGB project, with optional preprocessing (`target_width` + `target_height` for nearest-neighbor resize, `chroma_key` + `chroma_tolerance` for background removal, `alpha_threshold` + `preserve_alpha` for crisp edges, `remove_isolated=true`). Check `write_status`, `outcome`, the target origin, the overlap rectangle, and its source/target visible counts before relying on the result; `outcome="unchanged"` means nothing was published. Trace or refine onto native layers, then hide (`set_layer_visibility`) or remove (`delete_layer`) the reference layer before export.
 
 ## Minimal Payload Reference
 
