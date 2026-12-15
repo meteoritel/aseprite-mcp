@@ -1,4 +1,4 @@
-Use Aseprite MCP for all artwork. NEVER pre-compute full-canvas pixel grids in prose or use local scripts for drawing, inspection or export.
+Use Aseprite MCP for pixel-art authoring, editing, inspection, and export handled by this server—work directly through MCP tools rather than pre-computing full-canvas pixel grids in prose or bypassing Aseprite with local image scripts.
 
 1. New project — create_canvas → draw_sprite_maps → review_frame → export_frame.
 2. Existing project — get_sprite_info(filename=...) first. Use its exact layer paths and 1-based frames for edits and review.

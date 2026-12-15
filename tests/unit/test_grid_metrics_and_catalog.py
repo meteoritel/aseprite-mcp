@@ -11,7 +11,7 @@ from aseprite_mcp.core.contracts import Region, SpriteLayerRule
 from aseprite_mcp.core.pixel_metrics import (
     PixelGrid, SymmetryAxis, alpha_counts, isolated_pixels, outline_values, seam_values, symmetry_values,
 )
-from aseprite_mcp.core.sprite_grid import compile_layered_sprite
+from aseprite_mcp.core.sprite_grid import compile_layered_sprite, encode_sprite_map
 from aseprite_mcp.tools import palette, sprite_map
 from support import failure, payload, run, verify_aseprite_binary
 
@@ -169,6 +169,65 @@ def test_path_traversal_pixel_xy_workspace_precedence_and_native_binary_guard(tm
         verify_aseprite_binary(str(tmp_path / "missing-aseprite-exe"))
 
 
+def test_cross_rectangle_readbacks_preserve_distinct_colors_via_local_or_extended_palette():
+    red_map = encode_sprite_map({(0, 0): (255, 0, 0, 255)}, frame_index=1, x=0, y=0, width=1, height=1)
+    blue_map = encode_sprite_map({(0, 0): (0, 0, 255, 255)}, frame_index=1, x=2, y=0, width=1, height=1)
+    assert red_map["rows"] == blue_map["rows"] == ["0"]
+    assert red_map["palette"]["0"] != blue_map["palette"]["0"]
+
+    _, local_op = sprite_map._compile_sprite_maps(
+        [
+            {"layer_name": "base", "frame_index": 1, "x": 0, "y": 0, "rows": red_map["rows"], "palette": red_map["palette"]},
+            {"layer_name": "base", "frame_index": 1, "x": 2, "y": 0, "rows": blue_map["rows"], "palette": blue_map["palette"]},
+        ],
+        palette=None,
+        sync_palette=False,
+    )
+    assert local_op["edits"][0]["pixels"] == [[0, 0, 255, 0, 0, 255]]
+    assert local_op["edits"][1]["pixels"] == [[2, 0, 0, 0, 255, 255]]
+
+    extended = encode_sprite_map(
+        {(0, 0): (0, 0, 255, 255)}, frame_index=1, x=2, y=0, width=1, height=1, palette=red_map["palette"],
+    )
+    assert extended["rows"] != red_map["rows"]
+    _, shared_op = sprite_map._compile_sprite_maps(
+        [
+            {"layer_name": "base", "frame_index": 1, "x": 0, "y": 0, "rows": red_map["rows"]},
+            {"layer_name": "base", "frame_index": 1, "x": 2, "y": 0, "rows": extended["rows"]},
+        ],
+        palette=extended["palette"],
+        sync_palette=False,
+    )
+    assert shared_op["edits"][0]["pixels"] == [[0, 0, 255, 0, 0, 255]]
+    assert shared_op["edits"][1]["pixels"] == [[2, 0, 0, 0, 255, 255]]
+
+
+def _heading_anchors(markdown: str) -> set[str]:
+    anchors: set[str] = set()
+    seen: dict[str, int] = {}
+    for heading in re.findall(r"(?m)^#{1,6}\s+(.+?)\s*$", markdown):
+        slug = re.sub(r"[^\w\s-]", "", heading.strip().lower()).replace(" ", "-")
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        anchors.add(slug if count == 0 else f"{slug}-{count}")
+    return anchors
+
+
+def _assert_relative_markdown_links(document: Path, *, scope_prefix: str | None = None) -> None:
+    text = document.read_text(encoding="utf-8")
+    for destination in re.findall(r"\]\(([^\s)]+)\)", text):
+        link = urlsplit(destination)
+        if link.scheme or link.netloc:
+            continue
+        if scope_prefix is not None and not link.path.startswith(scope_prefix):
+            continue
+        target = (document.parent / unquote(link.path)).resolve() if link.path else document.resolve()
+        assert target.is_file(), f"Broken link in {document.name}: {destination}"
+        if link.fragment:
+            anchors = _heading_anchors(target.read_text(encoding="utf-8"))
+            assert unquote(link.fragment) in anchors, f"Broken anchor in {document.name}: {destination}"
+
+
 def test_companion_skill_entrypoint_and_reference_links():
     root = Path(__file__).resolve().parents[2]
     assert not (root / "SKILL.md").exists()
@@ -177,18 +236,24 @@ def test_companion_skill_entrypoint_and_reference_links():
     skill_text = skill.read_text(encoding="utf-8")
     assert skill_text.startswith("---\n")
     frontmatter = skill_text.split("---\n", 2)[1]
-    assert "name: aseprite-mcp-use" in frontmatter and "description:" in frontmatter
-    for reference in (
+    name_match = re.search(r"(?m)^name:\s*(.+)$", frontmatter)
+    desc_match = re.search(r"(?m)^description:\s*(.+)$", frontmatter)
+    assert name_match and name_match.group(1).strip() == skill.parent.name
+    assert desc_match and 0 < len(desc_match.group(1).strip()) <= 1024
+
+    references_dir = skill.parent / "references"
+    expected_references = {
+        "references/drawing-recipes.md",
         "references/pixel-art-craft.md",
+        "references/atlas-and-ui-migration.md",
         "references/animation-and-spritesheets.md",
         "references/minecraft-textures.md",
-    ):
+    }
+    actual_references = {f"references/{path.name}" for path in references_dir.glob("*.md")}
+    assert actual_references == expected_references
+
+    for reference in expected_references:
         assert f"]({reference})" in skill_text
-        reference_path = skill.parent / reference
-        assert reference_path.is_file()
-        reference_text = reference_path.read_text(encoding="utf-8")
-        for destination in re.findall(r"\]\(([^\s)]+)\)", reference_text):
-            link = urlsplit(destination)
-            if link.scheme or link.netloc or not link.path:
-                continue
-            assert (reference_path.parent / unquote(link.path)).is_file(), f"Broken link in {reference}: {destination}"
+        _assert_relative_markdown_links(skill.parent / reference)
+    _assert_relative_markdown_links(skill)
+    _assert_relative_markdown_links(root / "README.md", scope_prefix="skills/aseprite-mcp-use/")

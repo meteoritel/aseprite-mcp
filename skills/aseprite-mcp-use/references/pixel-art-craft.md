@@ -1,8 +1,18 @@
 # Pixel Art Craft
 
-Use this guide for static pixel-art craft decisions, 1× visual diagnosis, `inspect_pixel_quality` interpretation, repeating tiles, and asset variants across canvas sizes. For multi-frame timelines and spritesheets, see [Animation & Spritesheets](animation-and-spritesheets.md).
+Use this guide for static pixel-art craft decisions, semantic layer organization, 1× visual diagnosis, `inspect_pixel_quality` interpretation, repeating tiles, contact sheets, and asset variants across canvas sizes. For multi-frame timelines and spritesheets, see [Animation & Spritesheets](animation-and-spritesheets.md); for PNG atlas migration and fidelity-critical row patches, see [Atlas & UI Migration](atlas-and-ui-migration.md).
+
+## Layer Stack & Shading Ramps
+
+- **Semantic layer stack (bottom to top)**: `base` -> `shade` -> `highlight` -> `accents` / `outline`.
+- **Occlusion boundary**: Place `outline` **below** `accents` when decorative accessories protrude past the main silhouette; place `outline` **above** `highlight` when accessories sit strictly inside the contour.
+- **Per-piece group isolation**: Pass `layer_groups` to `create_canvas` (or expand later with `add_group` and `add_layer`) so `outline_cel`, `drop_shadow`, and color adjustments stay isolated to exact paths such as `["helmet", "base"]`. Use `rename_layer` to keep semantic roles clear.
+- **Shading ramps & stored palettes**: `generate_color_ramp` defaults to `tone_mode="cool_shadow"` and `preserve_endpoint_contrast=True`, shifting shadows toward cool hues and preventing pale endpoints from collapsing into repeated `#FFFFFF` or `#000000`. Switch to `tone_mode="warm_shadow"` or `"linear"` when warm shadows or fixed linear hue offsets are desired. Store a planned palette with `create_canvas(palette=...)`, `set_palette`, or `draw_sprite_maps(sync_palette=true)`; `quantize_to_palette` snaps pixels to that stored palette.
+- **UI panels & bevels**: For pixel UI panels and slots, discover `draw_bevel_panel` (`preset`: `"custom"`, `"mc_slot"`, `"mc_panel"`, `"mc_button"`), or define a template slice with `create_slice` + `set_slice_center` and render arbitrary dimensions via `draw_nine_slice_panel`.
 
 ## Scale Strategy by Canvas Size
+
+Treat size tiers as practical craft guidelines rather than hard cutoffs; intermediate sizes (such as `24×24`) blend adjacent techniques based on silhouette complexity and viewing scale.
 
 | Scale | Contour & outline | Value clusters & palette | Dithering & surface detail |
 | --- | --- | --- | --- |
@@ -14,17 +24,31 @@ Use this guide for static pixel-art craft decisions, 1× visual diagnosis, `insp
 
 Block the silhouette in a middle color on `base`. Reserve the negative spaces and notches that separate parts at the intended viewing size.
 
-- **Single-call check**: Run `review_frame` with `preview_mode="layer"`, `layer_name="base"`, `diagnostic_views=["silhouette"]`, `thumbnail_sizes=["native"]`, `show_grid=true`, `preview_scale="auto"`.
+Requires an existing `.aseprite` project with frame 1 and image layer `"base"` (replace the example path with your project):
+
+**Example (`review_frame`)**:
+
+```json
+{"filename": "D:/art/hero.aseprite", "frame_index": 1, "layer_name": "base", "preview_mode": "layer", "diagnostic_views": ["silhouette"], "thumbnail_sizes": ["native"], "show_grid": true, "preview_scale": "auto", "grid_mode": "none"}
+```
+
 - **Contour steps**: Follow edges across the grid—straight diagonals keep uniform step lengths; smooth curves change step length monotonically between intentional corners. Fix bumps or creases by moving coordinates with `draw_sprite_maps` or revising base geometry before shading.
-- **Intentional symmetry**: Only mirror projections that are genuinely symmetric; shade and surface markings still follow the scene light. Check symmetric extents with `call_tool` -> `inspect_pixel_quality`:
-  - Pass `checks=["symmetry"]` and `symmetry_axis={"orientation": "vertical", "coordinate": 7.5}` (use `.5` for even-width centers, e.g., `7.5` on a `16`-wide sprite, or integer coordinates for odd-width centers; coordinates are 0-based in source space).
-  - Inspect sampled pairs of deviating edge coordinates and verify interior cutouts visually.
+- **Intentional symmetry**: Only mirror projections that are genuinely symmetric; shade and surface markings still follow the scene light. Check symmetric extents with `call_tool` -> `inspect_pixel_quality` using `checks=["symmetry"]` and `symmetry_axis={"orientation": "vertical", "coordinate": 7.5}` (use `.5` for even-width centers, e.g., `7.5` on a `16`-wide sprite, or integer coordinates for odd-width centers; coordinates are 0-based in source space). Inspect sampled pairs of deviating edge coordinates and verify interior cutouts visually.
 
 ## Gate 2: Large Values & 1× Defects
 
-Establish large lit, middle, and shadow planes before adding texture. Temporarily hide `highlight` with `set_layer_visibility(layer_name="highlight", visible=false)` to confirm the form still reads without specular accents, then restore visibility.
+Establish large lit, middle, and shadow planes before adding surface texture. Keep review passes read-only by inspecting the current composite or viewing individual raw cels with `preview_mode="layer"` (note that a single raw cel view is not a multi-layer composite minus hidden layers).
 
-- **Single-call check**: Run `review_frame` with `diagnostic_views=["grayscale"]`, `thumbnail_sizes=["native"]`, `preview_scale="auto"`, `grid_mode="none"`.
+- **Read-only QA**: Never call `set_layer_visibility` on an inspected project; if multi-layer subset isolation is strictly required without mutating the source, `copy_sprite` to a temporary project first.
+- **Active authoring**: If you temporarily toggle `set_layer_visibility` on your own working `.aseprite` project to confirm base/shade volume without `highlight`, record and restore the original visibility immediately after checking.
+
+Requires an existing `.aseprite` project with frame 1:
+
+**Example (`review_frame`)**:
+
+```json
+{"filename": "D:/art/hero.aseprite", "frame_index": 1, "diagnostic_views": ["grayscale"], "thumbnail_sizes": ["native"], "preview_scale": "auto", "grid_mode": "none"}
+```
 
 | Symptom at 1× | Local grid fix |
 | --- | --- |
@@ -36,45 +60,58 @@ Establish large lit, middle, and shadow planes before adding texture. Temporaril
 
 ## Gate 3: Backgrounds, Quality Metrics & Edit Boundaries
 
-- **Contrast backgrounds**: Run `review_frame` with the actual scene color (`#RRGGBB` or preset), a contrasting dark/light background, and `"checker"` whenever transparency matters. If a contour segment disappears against a background, adjust only the border value contrast along that segment.
+- **Contrast backgrounds**: Add `backgrounds` to `review_frame` with the actual scene color (`#RRGGBB` or preset), a contrasting dark/light background, and `"checker"` whenever transparency matters. If a contour segment disappears against a background, adjust only the border value contrast along that segment.
 - **Interpreting `inspect_pixel_quality`** (default `checks=["alpha", "isolated", "outline"]`):
+
+Requires an existing `.aseprite` project or external raster image at frame 1:
+
+**Example (`call_tool` -> `inspect_pixel_quality`)**:
+
+```json
+{"name": "inspect_pixel_quality", "arguments": {"filename": "D:/art/hero.aseprite", "frame_index": 1, "checks": ["alpha", "isolated", "outline"]}}
+```
+
   - `alpha`: Check `semi_transparent` (`0 < alpha < 255`) whenever hard-edged cutout transparency is required; semi-transparent pixels are expected only for intentional glass, glow, fog, or soft shadows.
-  - `outline` measures the sampled window at source resolution. An edge pixel has nonzero alpha and touches the window border or exterior transparent space through a side. Flood fill uses four neighbors and excludes enclosed holes. Cropping with `region` can expose new edges. Include the full silhouette to assess its exterior.
-    - Compare `mean_value` (mean of `max(R,G,B) / 255`) across `up`, `down`, `left` and `right` against the intended light. A corner contributes to each exposed side and only once to the overall `count`. Empty groups have a null mean.
-    - `unique_colors` counts distinct edge RGBs across all nonzero alpha levels, or zero for an empty outline. `top_colors` gives each `color` (`#RRGGBB`), pixel `count` and first source-coordinate `sample` in row-major order. Entries rank by frequency, with ties in first-seen order. `sample_limit=0` leaves the list empty and keeps the totals. Use these locations to review accents and intentional monochrome edges at 1×. Color count alone is descriptive.
+  - `outline` measures the sampled window at source resolution. An edge pixel has nonzero alpha and touches the window border or exterior transparent space through a side. Flood fill uses four neighbors and excludes enclosed holes. Cropping with `region` can expose new edges; include the full silhouette to assess its exterior.
+    - Compare `mean_value` (mean of `max(R,G,B) / 255`) across `up`, `down`, `left`, and `right` against the intended light. A corner contributes to each exposed side and only once to the overall `count`. Empty groups have a null mean.
+    - `unique_colors` counts distinct edge RGBs across all nonzero alpha levels, or zero for an empty outline. `top_colors` gives each `color` (`#RRGGBB`), pixel `count`, and first source-coordinate `sample` in row-major order. Entries rank by frequency, with ties in first-seen order. `sample_limit=0` leaves the list empty and keeps the totals. Use these locations to review accents and intentional monochrome edges at 1×. Color count alone is descriptive.
   - `isolated`: Review reported coordinates before cleaning. Keep intentional isolated pixels (eye glints, metal rivets, stars, 1px speculars). Only call `call_tool` -> `clean_isolated_pixels` with an explicit `layer_name` (and tight `region` on larger canvases) with `protect_diagonals=true` to remove genuine stray noise.
 - **Localized edit boundaries**: Keep `filename`, `frame_index`, `region`, and cel selection consistent when reviewing with `before_id`. Confirm reported `changes` stay inside the requested edit area and original thickness is preserved.
 
 ### Contact sheets
 
-Compare original projects directly with `review_contact_sheet`. Fixed `scale` (default 8) preserves relative source dimensions. Use `scale="auto"` to fit the sheet with the largest common integer from 1 to 16. For equally sized display areas, omit `scale` and set `panel_size` in output pixels. Each image scales by a whole number up to 16×. Choose a panel at least as large as the longest source edge.
+Compare original projects, GIFs, or external rasters directly with `review_contact_sheet` (always provide exactly one of `filenames`, `frame_indices`, or `slice_names`; choose either `scale` or `panel_size`, never both). Fixed `scale` (default 8) preserves relative source dimensions; `scale="auto"` fits the sheet with the largest common integer from 1 to 16. For equally sized display areas, omit `scale` and set `panel_size` in output pixels (at least as large as the longest source edge; each item scales by a whole number up to 16×).
+
+Requires existing source files; replace `<local_cjk_font_from_list_text_fonts>` with a font name or `.ttf`/`.otf`/`.ttc` path installed on this host, and omit `save_preview_to` unless a persistent PNG was requested:
+
+**Example (`review_contact_sheet`)**:
 
 ```json
 {
   "filenames": ["D:/art/small.aseprite", "D:/art/medium.aseprite", "D:/art/large.aseprite"],
   "labels": ["鲸鱼 16", "末影 32", "星光 64"],
-  "label_font": "C:/Windows/Fonts/msyh.ttc",
+  "label_font": "<local_cjk_font_from_list_text_fonts>",
   "panel_size": 256,
   "backgrounds": ["dark", "light"],
   "save_preview_to": "D:/art/comparison.png"
 }
 ```
 
-Use a locally installed font covering the labels. Find names with `call_tool(name="list_text_fonts", arguments={})`. Font collections use the first face. Without a font the built-in titles use uppercase bitmap glyphs. If automatic titles need missing glyphs, match the numbered `display_label` to the original `label` in each entry.
+Discover installed font names and paths with `call_tool` -> `list_text_fonts` (for example `msyh.ttc` on Windows or `NotoSansCJK-Regular.ttc` on Linux; font collections use the first face). Without `label_font`, built-in titles use uppercase bitmap glyphs: explicit `labels` with missing glyphs return an error pointing to `label_font`, whereas automatic filename titles fall back to numbered `display_label` keys that match `entries[].label`.
 
-`columns` caps the pieces per group. Each group repeats the same pieces in background order. Read `preview_width` and `preview_height` for the PNG size. Each entry gives its source dimensions, `effective_scale` and `content_boxes` in background order. Mixed scales return `preview_scale=null`. If even 1× exceeds the budget, split the sources or backgrounds.
+`columns` caps items per group; each group repeats the same items in `backgrounds` order. Read `preview_width` and `preview_height` for the PNG dimensions. Each entry reports source dimensions, `effective_scale`, and `content_boxes` in background order. Mixed scales return `preview_scale=null`. If even 1× exceeds the budget, split the sources or backgrounds.
 
 ## Gate 4: Repeating Tiles & Asset Variants
 
 - **Repeating surfaces (tiles & seamless backgrounds)**:
-  - Set `region` to one complete repeat unit and run `review_frame` with `tile_preview=true`, `preview_scale="auto"`, `grid_mode="none"`.
+  - Set `region` to one complete repeat unit and add `tile_preview=true`, `preview_scale="auto"`, `grid_mode="none"` to a `review_frame` call with explicit `frame_index`.
   - Trace major veins/lines across opposite edges and scan for periodic bright or dark spots.
   - Run `call_tool` -> `inspect_pixel_quality` with `checks=["seams"]` on the tile `region` to measure left/right and top/bottom edge jumps.
 - **Sets & variants**:
-  - Compare pieces at native scale with `review_contact_sheet(scale=1)` (using `filenames`, `frame_indices`, or `slice_names`) to verify silhouette footprint, outline weight, and shared anchors.
+  - Compare pieces at native scale by passing `scale=1` together with your source selector (`filenames`, `frame_indices`, or `slice_names`) in `review_contact_sheet` to verify silhouette footprint, outline weight, and shared anchors.
 
 | Variant type | What to preserve & tool to use | How to verify |
 | --- | --- | --- |
 | **Same shape, new color** | Keep silhouette, alpha, and cluster layout. Use `call_tool` -> `recolor_by_luminance` with a `target_palette` from `generate_color_ramp` on the target leaf image layer. Use `remap_colors_in_cel_range` for explicit color pairs. | Compare side-by-side at 1× and confirm major value planes stay separated if the target ramp has fewer steps. |
-| **Local state change** | Edit a tight rectangle with `draw_sprite_maps` using one map with `x`, `y`, `rows` and `palette`. | Review the full canvas before and after the patch using `before_id`. Check that `changed_bounds` stays within the edit rectangle. |
+| **Local state change** | Edit a tight rectangle with `draw_sprite_maps` using one map with `x`, `y`, `rows`, and `palette`. | Review the full canvas before and after the patch using `before_id`. Check that `changed_bounds` stays within the edit rectangle. |
 | **Shape / stage change** | Keep the shared anchor and material palette; redraw the new silhouette and exposed faces on the relevant cels. | Compare silhouettes first (`diagnostic_views=["silhouette"]`), then check new overlaps and anchors at 1×. |

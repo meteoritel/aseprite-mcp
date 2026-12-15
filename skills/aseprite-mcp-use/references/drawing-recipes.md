@@ -1,6 +1,6 @@
 # Drawing recipes
 
-Each JSON block is a complete `call_tool` request for an active project. These extensions edit the project. Set `arguments.filename` when using multiple projects. Choose an existing 1-based frame and adapt positions, layers and colors. Use `search_tools(query="<name>", detail="call", limit=1)` for the full input schema.
+Each JSON block below is a complete `call_tool` request targeting the active project (all edit the project). Add `arguments.filename` when working with multiple projects, choose an existing 1-based `frame_index`, and adapt positions, layers, and colors to your sprite. Fetch the full input schema for extra options via `search_tools(query="<name>", detail="call", limit=1)`.
 
 ## Polygons and paths
 
@@ -45,3 +45,10 @@ Choose an existing image cel. The default places the outline outside the shape w
 ```json
 {"name":"outline_native","arguments":{"layer_name":"body","frame_index":1,"color":"#1E1428","place":"outside","matrix":"circle"}}
 ```
+
+## Sharing one palette between geometry and grids
+
+Keep one planned color map and feed its concrete hex strings into geometry operations while passing the character-to-hex map directly to `draw_sprite_maps`:
+
+- Block broad fills and contours with `draw_geometry` (`polygon` with `fill=true` and `path` strokes) using the concrete hex strings from your planned palette.
+- Refine small pixel marks on detail layers with `draw_sprite_maps`, passing the same character-to-hex `palette` dictionary (and `sync_palette=true` when updating the sprite's stored palette) so color assignments stay consistent across follow-up patches.

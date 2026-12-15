@@ -213,6 +213,7 @@ def test_drawing_recipes_match_published_extension_contracts(search):
     reference = Path(__file__).resolve().parents[2] / "skills/aseprite-mcp-use/references/drawing-recipes.md"
     examples = re.findall(r"```json\n(.*?)\n```", reference.read_text(encoding="utf-8"), re.DOTALL)
     contracts = {}
+    geometry_kinds = set()
     for example in examples:
         recipe = json.loads(example)
         name, arguments = recipe["name"], recipe["arguments"]
@@ -223,7 +224,52 @@ def test_drawing_recipes_match_published_extension_contracts(search):
             contracts[name] = contract["inputSchema"]
         assert arguments in TOOL_CATALOG[name].examples
         validate(arguments, contracts[name])
+        for choice in TOOL_CATALOG[name].exclusive_arguments:
+            choice.select(arguments)
+        if name == "draw_geometry":
+            geometry_kinds.update(op["kind"] for op in arguments["operations"])
     assert contracts.keys() == {"draw_geometry", "draw_ellipse_at", "draw_pixels_at", "apply_dither_gradient", "outline_native"}
+    assert geometry_kinds == {"polygon", "path"}
+
+
+def test_skill_documented_json_examples_match_published_contracts(search, discovery_session):
+    send, receive = discovery_session
+    send("tools/list", {}, 150)
+    direct_schemas = {tool["name"]: tool["inputSchema"] for tool in receive(150)["tools"]}
+    extension_schemas: dict[str, dict] = {}
+    header_pattern = re.compile(r"^\*\*Example \((?:(`call_tool`) -> )?`([a-z0-9_]+)`\)\*\*:$")
+
+    skill_root = Path(__file__).resolve().parents[2] / "skills/aseprite-mcp-use"
+    docs = [skill_root / "SKILL.md", *(path for path in sorted((skill_root / "references").glob("*.md")) if path.name != "drawing-recipes.md")]
+    validated_direct = 0
+    validated_extension = 0
+    for doc in docs:
+        text = doc.read_text(encoding="utf-8")
+        for match in re.finditer(r"```json\n(.*?)\n```", text, re.DOTALL):
+            preceding = [line.strip() for line in text[:match.start()].splitlines() if line.strip()]
+            assert preceding, f"Missing example label before JSON block in {doc.name}"
+            header = header_pattern.match(preceding[-1])
+            assert header, f"Untagged JSON block in {doc.name}: preceded by {preceding[-1]!r}"
+            is_extension, tool_name = bool(header.group(1)), header.group(2)
+            payload = json.loads(match.group(1))
+            spec = TOOL_CATALOG[tool_name]
+            if is_extension:
+                assert spec.invocation == "call_tool", (doc.name, tool_name)
+                assert set(payload) == {"name", "arguments"} and payload["name"] == tool_name
+                if tool_name not in extension_schemas:
+                    contract, = search(tool_name, detail="call", limit=1)["data"]["tools"]
+                    extension_schemas[tool_name] = contract["inputSchema"]
+                arguments = payload["arguments"]
+                validate(arguments, extension_schemas[tool_name])
+                validated_extension += 1
+            else:
+                assert spec.invocation == "direct", (doc.name, tool_name)
+                arguments = payload
+                validate(arguments, direct_schemas[tool_name])
+                validated_direct += 1
+            for choice in spec.exclusive_arguments:
+                choice.select(arguments)
+    assert validated_direct > 0 and validated_extension > 0
 
 
 def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_session):
