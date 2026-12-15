@@ -10,10 +10,12 @@ from .core.contracts import (
     CONTACT_SHEET_FILE_PATHS,
     CONTACT_SHEET_SIZE,
     CONTACT_SHEET_SOURCE,
+    GIF_FRAME_SELECTION,
     OFFSET_LAYER_SELECTION,
     REVIEW_BASELINE,
     REVIEW_BATCH_BASELINE,
     REVIEW_LAYER_SELECTION,
+    TEXTURE_FRAME_SELECTION,
     ExclusiveArguments,
     LayerPath,
 )
@@ -217,6 +219,7 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Deliver one texture or animated strip with Minecraft timing.",
         resources=locks.lock_export,
+        exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         role="terminal",
         terms=("纹理导出", "导出纹理", "动画贴图", "资源包", "mcmeta", "minecraft texture", "animated texture"),
         examples=(
@@ -767,6 +770,7 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Write separate GIFs for groups or slices.",
         resources=locks.lock_animation_gif_export,
+        exclusive_arguments=GIF_FRAME_SELECTION,
         role="terminal",
         terms=(
             "按切片导出 GIF", "按图层组导出 GIF", "切片动画", "分组动画导出", "放大 GIF 预览",

@@ -1,9 +1,10 @@
 import colorsys
 from bisect import bisect_left
 from struct import iter_unpack
-from typing import List, Literal
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from ..core.colors import parse_hex_color, parse_hex_rgb, relative_luminance
 from ..core.contracts import ColorMapping, FrameIndex, HexColor, LastFrame, LayerRef, Region, StoredPaletteColors, ToolOutput
@@ -50,6 +51,9 @@ PALETTE_PRESETS = {
     ],
 }
 
+PalettePreset = Literal[*PALETTE_PRESETS]
+
+
 async def get_palette(filename: str = "") -> ToolOutput[list[str]]:
     """Read the sprite's stored palette in slot order as hex colors.
 
@@ -85,7 +89,11 @@ async def set_palette(filename: str = "", *, colors: StoredPaletteColors) -> Too
     execution = await execute_edit_operation("set_palette", {"colors": rgba_list}, filename)
     return edit_output(f"Palette set with {len(colors)} colors in {filename}", filename, execution, None)
 
-async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, mappings: list[ColorMapping], create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
+async def remap_colors_in_cel_range(
+    filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex,
+    mappings: Annotated[list[ColorMapping], Field(min_length=1)], create_missing_cels: bool = False,
+    source_frame_index: FrameIndex | None = None,
+) -> ToolOutput[EditReceipt]:
     """Remap colors in a layer across a frame range using explicit mappings.
 
     Args:
@@ -99,8 +107,6 @@ async def remap_colors_in_cel_range(filename: str = "", *, layer_name: LayerRef,
         source_frame_index (int | None, optional): The source frame index to use for remapping. Defaults to None.
     """
     filename = prepare_filename(filename)
-    if not mappings:
-        raise ToolError("Mappings list cannot be empty")
 
     parsed = []
     for m in mappings:
@@ -132,7 +138,7 @@ async def list_palette_presets() -> ToolOutput[dict[str, list[str]]]:
     return ToolOutput(summary='List palette presets completed', data=PALETTE_PRESETS)
 
 
-async def apply_palette_preset(filename: str = "", *, preset: str) -> ToolOutput[EditReceipt]:
+async def apply_palette_preset(filename: str = "", *, preset: PalettePreset) -> ToolOutput[EditReceipt]:
     """Set the sprite palette to a built-in retro preset.
 
     This only sets the palette; existing pixels keep their colors.
@@ -146,9 +152,7 @@ async def apply_palette_preset(filename: str = "", *, preset: str) -> ToolOutput
     """
     filename = prepare_filename(filename)
 
-    colors = PALETTE_PRESETS.get(preset.lower())
-    if colors is None:
-        raise ToolError(f"Unknown preset '{preset}'. Available: {', '.join(sorted(PALETTE_PRESETS))}")
+    colors = PALETTE_PRESETS[preset]
     await set_palette(filename, colors=colors)
     return edit_output(f"Palette preset '{preset}' ({len(colors)} colors) applied to {filename}", filename, None, None)
 
@@ -198,9 +202,9 @@ def _distribute_ramp_lightness(
 
 async def generate_color_ramp(
     base_color: HexColor,
-    steps: int = 5,
+    steps: Annotated[int, Field(ge=2, le=16)] = 5,
     hue_shift_degrees: float = 20,
-    lightness_range: float = 0.5,
+    lightness_range: Annotated[float, Field(ge=0, le=1)] = 0.5,
     tone_mode: Literal["cool_shadow", "warm_shadow", "linear"] = "cool_shadow",
     preserve_endpoint_contrast: bool = True,
 ) -> ToolOutput[list[str]]:
@@ -225,12 +229,6 @@ async def generate_color_ramp(
     rgb = parse_hex_rgb(base_color)
     if rgb is None:
         raise ToolError(f"Invalid color value: {base_color}")
-    if not (2 <= steps <= 16):
-        raise ToolError("steps must be between 2 and 16")
-    if not (0 <= lightness_range <= 1):
-        raise ToolError("lightness_range must be between 0 and 1")
-    if tone_mode not in ("cool_shadow", "warm_shadow", "linear"):
-        raise ToolError("tone_mode must be 'cool_shadow', 'warm_shadow', or 'linear'")
 
     r, g, b = (c / 255 for c in rgb)
     h, l, s = colorsys.rgb_to_hls(r, g, b)
@@ -393,7 +391,9 @@ async def quantize_to_palette(
     return edit_output(f"Quantized {count} pixels to the palette in {filename}", filename, execution, frame=start_frame)
 
 
-async def set_color_mode(filename: str = "", *, mode: str) -> ToolOutput[EditReceipt]:
+async def set_color_mode(
+    filename: str = "", *, mode: Literal["rgb", "grayscale", "indexed"],
+) -> ToolOutput[EditReceipt]:
     """Convert the sprite's color mode.
 
     Args:
@@ -402,8 +402,6 @@ async def set_color_mode(filename: str = "", *, mode: str) -> ToolOutput[EditRec
         mode: "rgb", "grayscale", or "indexed"
     """
     filename = prepare_filename(filename)
-    if mode.lower() not in ("rgb", "grayscale", "indexed"):
-        raise ToolError("mode must be 'rgb', 'grayscale', or 'indexed'")
 
-    execution = await execute_edit_operation("set_color_mode", {"mode": mode.lower()}, filename)
+    execution = await execute_edit_operation("set_color_mode", {"mode": mode}, filename)
     return edit_output(f"Color mode set to {mode} in {filename}", filename, execution, None)

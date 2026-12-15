@@ -5,15 +5,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 import inspect
+import json
 from ntpath import isreserved
 from pathlib import Path
 import re
 from typing import Annotated, Any, Generic, Literal, TypedDict, TypeVar
 
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError, UnexpectedResourceError, UnexpectedToolError
 from mcp.server.mcpserver.tools import Tool
+from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ImageContent, TextContent
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, with_config
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, TypeAdapter, field_validator, with_config
 
 T = TypeVar("T")
 
@@ -47,6 +49,7 @@ class ContractModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+NonEmptyStr = Annotated[str, Field(min_length=1)]
 Character = Annotated[str, Field(min_length=1, max_length=1)]
 HexColor = Annotated[str, Field(pattern=r"^\s*#*(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\s*$")]
 Palette = dict[Character, HexColor]
@@ -55,12 +58,15 @@ PositiveInt = Annotated[int, Field(ge=1)]
 NonnegativeInt = Annotated[int, Field(ge=0)]
 Byte = Annotated[int, Field(ge=0, le=255)]
 FrameIndex = Annotated[int, Field(ge=1, description="External frame number, starting at 1.")]
-LastFrame = FrameIndex | Literal[0]
+# Literal compares by equality, so even strict JSON validation would match False and 0.0 to 0.
+STRICT_INTEGER_LITERAL = BeforeValidator(TypeAdapter(StrictInt).validate_python)
+LastFrame = FrameIndex | Annotated[Literal[0], STRICT_INTEGER_LITERAL]
 EXPORT_SCALE_MIN = 1
 EXPORT_SCALE_MAX = 64
 ExportScale = Annotated[int, Field(ge=EXPORT_SCALE_MIN, le=EXPORT_SCALE_MAX)]
-LayerPath = Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)]
+LayerPath = Annotated[list[NonEmptyStr], Field(min_length=1)]
 LayerRef = Annotated[str | LayerPath, Field(description="A name or group path, or exact path segments from get_sprite_info. Use an array to distinguish a nested layer from a name containing '/'.")]
+LayerSelection = Annotated[list[LayerRef], Field(min_length=1)]
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -74,11 +80,14 @@ class Pixel(Point):
     color: HexColor
 
 
+Pixels = Annotated[list[Pixel], Field(min_length=1)]
+
+
 @with_config(ConfigDict(extra="forbid"))
 class TilePlacement(TypedDict):
-    col: Annotated[StrictInt, Field(description="Tile grid column, starting at 0; not a pixel coordinate.")]
-    row: Annotated[StrictInt, Field(description="Tile grid row, starting at 0; not a pixel coordinate.")]
-    tile_index: Annotated[int, Field(ge=0)]
+    col: Annotated[StrictInt, Field(ge=0, description="Tile grid column, starting at 0; not a pixel coordinate.")]
+    row: Annotated[StrictInt, Field(ge=0, description="Tile grid row, starting at 0; not a pixel coordinate.")]
+    tile_index: Annotated[StrictInt, Field(ge=0)]
 
 
 ColorMapping = with_config(ConfigDict(extra="forbid"))(
@@ -192,6 +201,13 @@ CONTACT_SHEET_SIZE = ExclusiveArguments(("scale", "panel_size"), "Choose either 
 REVIEW_LAYER_SELECTION = ExclusiveArguments(("layer_name", "layer_names"), "Choose either layer_name or layer_names")
 REVIEW_BASELINE = ExclusiveArguments(("before", "before_id"), "Choose either before or before_id")
 REVIEW_BATCH_BASELINE = ExclusiveArguments(("before", "layer_names"), "Use before_id with layer_names")
+TEXTURE_FRAME_SELECTION = ExclusiveArguments(
+    ("frame_index", "tag_name"), "Select either frame_index or tag_name", empty_string_is_absent="tag_name",
+)
+GIF_FRAME_SELECTION = (
+    ExclusiveArguments(("tag_name", "start_frame"), "Choose either tag_name or start_frame", empty_string_is_absent="tag_name"),
+    ExclusiveArguments(("tag_name", "end_frame"), "Choose either tag_name or end_frame", empty_string_is_absent="tag_name"),
+)
 
 
 _SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas"}
@@ -284,7 +300,9 @@ def _documented_arguments(docstring: str) -> tuple[str, dict[str, str]]:
 
 
 class ContractTool(Tool):
-    """Keep SDK execution while rejecting fields the published schema does not accept."""
+    """Validate catalog examples and tool calls against the same JSON contract."""
+
+    exclusive_arguments: tuple[ExclusiveArguments, ...] = Field(default=(), exclude=True)
 
     @cached_property
     def discovery_output_schema(self) -> dict | None:
@@ -294,6 +312,7 @@ class ContractTool(Tool):
     @classmethod
     def from_function(cls, fn, *, exclusive_arguments: tuple[ExclusiveArguments, ...] = (), **kwargs):
         tool = super().from_function(fn, **kwargs)
+        tool.exclusive_arguments = exclusive_arguments
         tool.parameters = _publish_schema(tool.parameters)
         tool.parameters["additionalProperties"] = False
         docstring = inspect.cleandoc(tool.description)
@@ -308,15 +327,45 @@ class ContractTool(Tool):
                 field["description"] = f"{field['description']} {choice.error.rstrip('.')}."
         return tool
 
-    def validate_example(self, arguments):
-        unknown = arguments.keys() - self.parameters.get("properties", {}).keys()
+    def _validate_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        properties = self.parameters["properties"]
+        unknown = sorted(arguments.keys() - properties.keys())
         if unknown:
-            raise ValueError(f"{self.name} example has unknown fields: {sorted(unknown)}")
-        self.fn_metadata.validate_arguments(arguments)
+            raise ToolError(f"Unknown argument(s): {', '.join(unknown)}. Accepted fields: {', '.join(properties)}")
+
+        # SDK pre-parsing would reinterpret literal names such as "null" as JSON values.
+        wire = json.dumps(arguments, allow_nan=False)
+        parsed = self.fn_metadata.arg_model.model_validate_json(wire, strict=True)
+        validated = parsed.model_dump_one_level()
+        for rule in self.exclusive_arguments:
+            rule.select(validated)
+        return validated
+
+    def validate_example(self, arguments: dict[str, Any]) -> None:
+        try:
+            self._validate_arguments(arguments)
+        except (ValueError, ToolError) as exc:
+            raise ValueError(f"Invalid example for {self.name}: {exc}") from exc
 
     async def run(self, arguments, context, convert_result=False):
-        unknown = sorted(arguments.keys() - self.parameters.get("properties", {}).keys())
-        if unknown:
-            fields = ", ".join(self.parameters.get("properties", {}))
-            raise ToolError(f"Error executing tool {self.name}: Unknown argument(s): {', '.join(unknown)}. Accepted fields: {fields}")
-        return await super().run(arguments, context, convert_result=convert_result)
+        try:
+            validated = self._validate_arguments(arguments)
+        except MCPError:
+            raise
+        except (ValueError, ToolError) as exc:
+            raise ToolError(f"Error executing tool {self.name}: {exc}") from exc
+        except Exception as exc:
+            raise UnexpectedToolError(f"Error executing tool {self.name}") from exc
+
+        try:
+            injected = {self.context_kwarg: context} if self.context_kwarg is not None else {}
+            result = await self.fn_metadata.call_fn(self.fn, self.is_async, validated, injected)
+            return self.fn_metadata.convert_result(result) if convert_result else result
+        except MCPError:
+            raise
+        except (UnexpectedToolError, UnexpectedResourceError) as exc:
+            raise UnexpectedToolError(f"Error executing tool {self.name}: {exc}") from exc
+        except (ToolError, ResourceError) as exc:
+            raise ToolError(f"Error executing tool {self.name}: {exc}") from exc
+        except Exception as exc:
+            raise UnexpectedToolError(f"Error executing tool {self.name}") from exc

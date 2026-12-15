@@ -293,9 +293,15 @@ def write_indexed_png(
 
 
 @contextmanager
-def connected_server(*, env=None, code=None, cwd=REPO_ROOT):
+def connected_server(*, env=None, code=None, cwd=REPO_ROOT, protocol_version="2025-11-25"):
     environment = dict(os.environ, PYTHONPATH=REPO_ROOT, PYTHONDONTWRITEBYTECODE="1") | (env or {})
     command = [sys.executable, "-B", "-m", "aseprite_mcp"] if code is None else [sys.executable, "-B", "-c", code]
+    client_info = {"name": "workflow-test", "version": "1"}
+    client_meta = {
+        "io.modelcontextprotocol/protocolVersion": protocol_version,
+        "io.modelcontextprotocol/clientInfo": client_info,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
     with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as diagnostics:
         server = subprocess.Popen(
             command, cwd=cwd, env=environment,
@@ -318,13 +324,15 @@ def connected_server(*, env=None, code=None, cwd=REPO_ROOT):
         reader.start()
 
         def send(method, params, request_id=None):
+            if protocol_version == "2026-07-28":
+                params = params | {"_meta": client_meta}
             request = {"jsonrpc": "2.0", "method": method, "params": params}
             if request_id is not None:
                 request["id"] = request_id
             server.stdin.write(json.dumps(request) + "\n")
             server.stdin.flush()
 
-        def receive(request_id):
+        def receive(request_id, *, expect_error=False):
             deadline = time.monotonic() + RESPONSE_TIMEOUT_SECONDS
             while request_id not in pending:
                 try:
@@ -340,15 +348,25 @@ def connected_server(*, env=None, code=None, cwd=REPO_ROOT):
                 if "id" in response:
                     pending[response["id"]] = response
             response = pending.pop(request_id)
+            if expect_error:
+                assert "error" in response and "result" not in response, response
+                return response["error"]
             assert "error" not in response, response
             return response["result"]
 
         try:
-            send("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                                "clientInfo": {"name": "workflow-test", "version": "1"}}, 0)
-            initialized = receive(0)
-            assert initialized["instructions"] == (Path(REPO_ROOT) / "aseprite_mcp" / "instructions.md").read_text(encoding="utf-8").strip()
-            send("notifications/initialized", {})
+            if protocol_version == "2026-07-28":
+                send("server/discover", {}, 0)
+                discover = receive(0)
+                assert protocol_version in discover["supportedVersions"]
+                assert discover["resultType"] == "complete"
+                assert "tools" in discover["capabilities"]
+            else:
+                send("initialize", {"protocolVersion": protocol_version, "capabilities": {}, "clientInfo": client_info}, 0)
+                initialized = receive(0)
+                assert initialized["protocolVersion"] == protocol_version
+                assert initialized["instructions"] == (Path(REPO_ROOT) / "aseprite_mcp" / "instructions.md").read_text(encoding="utf-8").strip()
+                send("notifications/initialized", {})
             yield send, receive
             server.stdin.close()
             assert server.wait(timeout=RESPONSE_TIMEOUT_SECONDS) == 0
@@ -362,9 +380,9 @@ def connected_server(*, env=None, code=None, cwd=REPO_ROOT):
             server.stdout.close()
 
 
-def call(send, receive, name, arguments, request_id=1):
+def call(send, receive, name, arguments, request_id=1, *, expect_error=False):
     send("tools/call", {"name": name, "arguments": arguments}, request_id)
-    return receive(request_id)
+    return receive(request_id, expect_error=expect_error)
 
 
 def paint(filename, layer="ink", frame=1):

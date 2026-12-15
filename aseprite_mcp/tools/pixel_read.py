@@ -4,7 +4,7 @@ from typing import Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.contracts import FrameIndex, LayerRef, PositiveInt, Region, ToolOutput
+from ..core.contracts import FrameIndex, LayerPath, LayerRef, NonEmptyStr, PositiveInt, Region, ToolOutput
 from ..core.operations import run_operation
 from ..core.region_read import check_region_budget, read_region_rgba
 from ..core.results import PixelColor
@@ -48,7 +48,9 @@ async def _read_rectangle(
     return pixels
 
 
-async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[PixelColor]:
+async def get_pixel_color(
+    filename: str = "", *, x: int, y: int, layer_name: NonEmptyStr | LayerPath, frame_index: FrameIndex,
+) -> ToolOutput[PixelColor]:
     """Read the RGBA color of a single pixel from one layer's cel.
 
     This is a single-cel read: it ignores layer visibility and everything
@@ -64,8 +66,6 @@ async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: Layer
         frame_index: Frame index starting at 1
     """
     filename = prepare_filename(filename)
-    if not layer_name:
-        raise ToolError("Invalid layer_name: specify an explicit layer")
     rgba = await run_operation(
         "get_pixel_color", {"x": x, "y": y, "layer_name": layer_name, "frame_index": frame_index},
         RGBA, filename=filename,
@@ -73,7 +73,10 @@ async def get_pixel_color(filename: str='', *, x: int, y: int, layer_name: Layer
     return ToolOutput(summary="Get pixel color completed", data=_pixel(x, y, rgba))
 
 
-async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveInt, height: PositiveInt, layer_name: LayerRef, frame_index: FrameIndex) -> ToolOutput[list[PixelColor]]:
+async def get_pixels_rect(
+    filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt,
+    layer_name: NonEmptyStr | LayerPath, frame_index: FrameIndex,
+) -> ToolOutput[list[PixelColor]]:
     """Read all pixel colors in a rectangular region from one layer's cel.
 
     Single-cel read: layer visibility is ignored and nothing above or below
@@ -94,8 +97,6 @@ async def get_pixels_rect(filename: str='', *, x: int, y: int, width: PositiveIn
     """
     filename = prepare_filename(filename)
     region = _requested_region(x, y, width, height)
-    if not layer_name:
-        raise ToolError("Invalid layer_name: specify an explicit layer")
     pixels = await _read_rectangle("get_pixels_rect", filename, region, frame_index, layer_name)
     return ToolOutput(summary="Get pixels rect completed", data=pixels)
 

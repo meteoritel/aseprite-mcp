@@ -7,7 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult
 
 from ..core.commands import AsepriteCommand
-from ..core.contracts import ToolOutput, image_tool_result
+from ..core.contracts import NonEmptyStr, ToolOutput, image_tool_result
 from ..core.editing import execute_managed_script, native_project_path
 from ..core.frame_review import EditReview, EditReviewResult, ReviewWarning, WriteStatus, edit_and_sample, prepare_edit_review, review_after_write
 from ..core.results import ScriptOutput
@@ -26,7 +26,7 @@ def _project_digest(filename: str) -> bytes:
 
 
 async def run_lua_script(
-    script: str,
+    script: NonEmptyStr,
     filename: str = "",
     *,
     auto_save: bool = False,

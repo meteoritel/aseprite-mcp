@@ -3,7 +3,7 @@ from typing import Annotated
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import ContractModel, LayerPath, PositiveInt, ToolOutput
+from ..core.contracts import ContractModel, LayerPath, NonEmptyStr, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.operations import run_operation
 from ..core.results import EditReceipt, SliceInfo
@@ -37,7 +37,7 @@ async def create_group_slices(
     return ToolOutput(summary="Created slices from isolated group bounds", data=created)
 
 
-async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
+async def create_slice(filename: str = "", *, name: NonEmptyStr, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
     """Create a named slice (a rectangular region usable by game engines).
 
     Args:
@@ -52,8 +52,6 @@ async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: 
     filename = prepare_filename(filename)
     if width <= 0 or height <= 0:
         raise ToolError("Width and height must be > 0")
-    if not name:
-        raise ToolError("Slice name cannot be empty")
 
     execution = await execute_edit_operation(
         "create_slice", {"name": name, "x": x, "y": y, "width": width, "height": height}, filename,
@@ -61,7 +59,7 @@ async def create_slice(filename: str = "", *, name: str, x: int, y: int, width: 
     return edit_output(f"Slice '{name}' created at ({x},{y}) {width}x{height} in {filename}", filename, execution, None)
 
 
-async def set_slice_center(filename: str = "", *, name: str, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
+async def set_slice_center(filename: str = "", *, name: NonEmptyStr, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
     """Set a slice's 9-patch center rectangle (relative to the slice origin).
 
     The center defines the stretchable region for 9-patch scaling in
@@ -86,7 +84,7 @@ async def set_slice_center(filename: str = "", *, name: str, x: int, y: int, wid
     return edit_output(f"Slice '{name}' 9-patch center set to ({x},{y}) {width}x{height} in {filename}", filename, execution, None)
 
 
-async def set_slice_pivot(filename: str = "", *, name: str, x: int, y: int) -> ToolOutput[EditReceipt]:
+async def set_slice_pivot(filename: str = "", *, name: NonEmptyStr, x: int, y: int) -> ToolOutput[EditReceipt]:
     """Set a slice's pivot point (relative to the slice origin).
 
     Args:
@@ -120,7 +118,7 @@ async def list_slices(filename: str = "") -> ToolOutput[list[SliceInfo]]:
     return ToolOutput(summary="List slices completed", data=slices)
 
 
-async def delete_slice(filename: str = "", *, name: str) -> ToolOutput[EditReceipt]:
+async def delete_slice(filename: str = "", *, name: NonEmptyStr) -> ToolOutput[EditReceipt]:
     """Delete a slice by name.
 
     Args:

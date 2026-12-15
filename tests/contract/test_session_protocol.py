@@ -1,84 +1,44 @@
 """Isolated MCP stdio session contracts: handshake, one-time skill notice, snapshot isolation, and startup fail-fast."""
 
 import json
-import os
 from pathlib import Path
-import queue
 import shutil
 import subprocess
 import sys
-import threading
 
 from PIL import Image
 import pytest
 
-from support import REPO_ROOT, RESPONSE_TIMEOUT_SECONDS, call, connected_server
+from support import REPO_ROOT, call, connected_server
 
 pytestmark = pytest.mark.contract
 
-PROTOCOL_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion"
-CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
-CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities"
 
+@pytest.mark.parametrize("protocol_version", ["2025-11-25", "2026-07-28"])
+def test_stdio_protocol_and_tool_errors(protocol_version):
+    with connected_server(protocol_version=protocol_version, env={"ASEPRITE_PATH": "missing-aseprite"}) as (send, receive):
+        send("tools/list", {}, 1)
+        names = {tool["name"] for tool in receive(1)["tools"]}
+        assert {"create_canvas", "call_tool"} <= names
+        assert "measure_text" not in names
 
-def _read_response(server: subprocess.Popen[str]) -> dict:
-    lines: queue.Queue[str] = queue.Queue()
-    threading.Thread(target=lambda: lines.put(server.stdout.readline()), daemon=True).start()
-    line = lines.get(timeout=RESPONSE_TIMEOUT_SECONDS)
-    assert line, "stdio server closed before replying"
-    return json.loads(line)
+        for name, hint in (("missing_tool", "Unknown tool"), ("measure_text", "call_tool")):
+            error = call(send, receive, name, {}, expect_error=True)
+            assert error["code"] == -32602
+            assert name in error["message"] and hint in error["message"]
 
+        for tool, arguments, hint in [
+            ("call_tool", {"name": "missing_tool", "arguments": {}}, "Candidates:"),
+            ("call_tool", {"name": "create_canvas", "arguments": {}}, "call create_canvas directly"),
+            ("search_tools", {"limit": "1"}, "limit"),
+            ("search_tools", {"category": "unknown"}, "Unknown category"),
+        ]:
+            reply = call(send, receive, tool, arguments)
+            assert reply["isError"] and hint in reply["content"][0]["text"], reply
 
-def test_server_discover_then_tools_list_over_stdio():
-    client_meta = {
-        PROTOCOL_VERSION_META_KEY: "2026-07-28",
-        CLIENT_INFO_META_KEY: {"name": "protocol-test", "version": "1"},
-        CLIENT_CAPABILITIES_META_KEY: {},
-    }
-    env = dict(os.environ, PYTHONPATH=REPO_ROOT, ASEPRITE_PATH="missing-aseprite-discover")
-    server = subprocess.Popen(
-        [sys.executable, "-B", "-m", "aseprite_mcp"],
-        cwd=REPO_ROOT,
-        env=env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-    )
-    try:
-        server.stdin.write(json.dumps({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "server/discover",
-            "params": {"_meta": client_meta},
-        }) + "\n")
-        server.stdin.flush()
-        discover_response = _read_response(server)
-        assert discover_response["id"] == 1
-
-        server.stdin.write(json.dumps({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/list",
-            "params": {"_meta": client_meta},
-        }) + "\n")
-        server.stdin.flush()
-        tools_response = _read_response(server)
-        assert tools_response["id"] == 2
-
-        discover = discover_response["result"]
-        assert "2026-07-28" in discover["supportedVersions"]
-        assert discover["resultType"] == "complete"
-        assert "tools" in discover["capabilities"]
-        assert "create_canvas" in {tool["name"] for tool in tools_response["result"]["tools"]}
-
-        server.stdin.close()
-        assert server.wait(timeout=RESPONSE_TIMEOUT_SECONDS) == 0
-    finally:
-        if server.poll() is None:
-            server.kill()
-            server.wait()
+        first = call(send, receive, "generate_color_ramp", {"base_color": "#abc"})
+        assert not first["isError"] and "Use aseprite-mcp-use first" in first["structuredContent"]["notice"]
+        _assert_success_without_notice(call(send, receive, "search_tools", {"query": "create_canvas"}), "search_tools")
 
 
 def _assert_success_without_notice(reply, label):

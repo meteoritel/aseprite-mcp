@@ -18,7 +18,10 @@ from pydantic import Field
 
 from ..core.colors import parse_hex_color
 from ..core.commands import AsepriteCommand
-from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor, LayerPath, LayerRef, Point, PositiveInt, Region, ToolOutput, validate_export_scale
+from ..core.contracts import (
+    TEXTURE_FRAME_SELECTION, Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor,
+    LayerPath, LayerRef, NonEmptyStr, NonnegativeInt, Point, PositiveInt, Region, ToolOutput, validate_export_scale,
+)
 from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operation, execute_edit_with_data, native_project_path, validate_native_project
 from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.gif import is_gif, read_gif
@@ -91,8 +94,7 @@ def _encoding_suffix(results: list[tuple[str, PngEncodingResult]]) -> str:
 
 
 def _select_frames(info: dict, frame_index: int | None = None, tag_name: str = "") -> tuple[list[int], str]:
-    if frame_index is not None and tag_name:
-        raise ToolError("Select either frame_index or tag_name")
+    TEXTURE_FRAME_SELECTION.select({"frame_index": frame_index, "tag_name": tag_name})
     if frame_index is not None:
         if not 1 <= frame_index <= info["frames"]:
             raise ToolError(f"Frame index {frame_index} out of range (sprite has {info['frames']} frames, 1-based)")
@@ -117,7 +119,7 @@ def _export_receipt(files: list[FileReplacement]) -> ExportReceipt | GifExportRe
     return ExportReceipt(files=filenames)
 
 
-async def export_sprite(*, filename: str = "", output_filename: str, format: str = "png") -> ToolOutput[GifExportReceipt | ExportReceipt]:
+async def export_sprite(*, filename: str = "", output_filename: NonEmptyStr, format: str = "png") -> ToolOutput[GifExportReceipt | ExportReceipt]:
     """Export the sprite as GIF or still images.
 
     Args:
@@ -137,7 +139,7 @@ async def export_sprite(*, filename: str = "", output_filename: str, format: str
     return ToolOutput(summary="Sprite exported to " + ", ".join(receipt.files), data=receipt)
 
 
-async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bool = False) -> ToolOutput[ExportReceipt]:
+async def copy_sprite(*, filename: str = "", output_filename: NonEmptyStr, overwrite: bool = False) -> ToolOutput[ExportReceipt]:
     """Copy a native project, preserving layers, groups, frames, tags and slices.
 
     Args:
@@ -157,7 +159,7 @@ async def copy_sprite(*, filename: str = "", output_filename: str, overwrite: bo
     return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
 
 
-async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: str, scale: ExportScale = 1,
+async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: NonEmptyStr, scale: ExportScale = 1,
                        png_encoding: PngEncoding = "default") -> ToolOutput[ExportReceipt]:
     """Export one validated frame to an exact PNG path.
 
@@ -188,9 +190,9 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
     )
 
 
-async def export_spritesheet(*, filename: str = "", output_filename: str,
+async def export_spritesheet(*, filename: str = "", output_filename: NonEmptyStr,
                             sheet_type: Literal["horizontal", "vertical", "rows", "columns", "packed"] = "horizontal", data_filename: str = "",
-                            scale: ExportScale = 1, padding: int = 0, tag_name: str = "",
+                            scale: ExportScale = 1, padding: NonnegativeInt = 0, tag_name: str = "",
                             data_format: Literal["json-array", "json-hash"] = "json-array", list_tags: bool = False,
                             png_encoding: PngEncoding = "default") -> ToolOutput[ExportReceipt]:
     """Export a spritesheet and optional Aseprite JSON from this invocation's artifacts.
@@ -211,8 +213,6 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
     if sheet_type not in ("horizontal", "vertical", "rows", "columns", "packed"):
         raise ToolError("Unsupported sheet_type")
     validate_export_scale(scale)
-    if padding < 0:
-        raise ToolError("padding must be >= 0")
     if data_format not in ("json-array", "json-hash"):
         raise ToolError("data_format must be json-array or json-hash")
     info = await read_sprite_info(filename)
@@ -243,7 +243,7 @@ async def export_spritesheet(*, filename: str = "", output_filename: str,
     )
 
 
-async def export_layers(*, filename: str = "", output_directory: str, include_hidden: bool = False,
+async def export_layers(*, filename: str = "", output_directory: NonEmptyStr, include_hidden: bool = False,
                         png_encoding: PngEncoding = "default") -> ToolOutput[ExportReceipt]:
     """Export layers into an exact set of newly generated PNG files.
 
@@ -323,7 +323,9 @@ async def export_group_sprites(
     )
 
 
-async def export_tag(*, filename: str = "", tag_name: str, output_filename: str, scale: ExportScale = 1) -> ToolOutput[GifExportReceipt | ExportReceipt]:
+async def export_tag(
+    *, filename: str = "", tag_name: NonEmptyStr, output_filename: NonEmptyStr, scale: ExportScale = 1,
+) -> ToolOutput[GifExportReceipt | ExportReceipt]:
     """Export a tag as GIF or numbered PNGs.
 
     Args:
@@ -382,12 +384,12 @@ async def export_animation_gifs(
     Args:
         filename: Native source project, defaulting to the active file.
         targets: Exact group paths or named slices, each with its GIF destination and optional enlarged preview.
-        tag_name: Existing animation tag, including its playback direction. Mutually exclusive with the frame range.
+        tag_name: Existing animation tag, including its playback direction. Empty selects no tag.
         start_frame: First source frame, 1-based. Supply both range endpoints, or omit them for the entire timeline.
         end_frame: Last source frame, inclusive.
     """
-    if (start_frame is None) != (end_frame is None) or (tag_name and start_frame is not None):
-        raise ToolError("Select tag_name or provide both start_frame and end_frame")
+    if (start_frame is None) != (end_frame is None):
+        raise ToolError("Provide both start_frame and end_frame")
     filename = prepare_filename(filename, anchor=False)
     if Path(filename).suffix.lower() not in NATIVE_EXTENSIONS:
         raise ToolError("Animation export requires a native .aseprite or .ase project")
@@ -444,7 +446,7 @@ async def export_animation_gifs(
     return ToolOutput(summary="Exported animation GIFs", data=receipt)
 
 
-async def inspect_gif(*, filename: str) -> ToolOutput[GifArtifact]:
+async def inspect_gif(*, filename: NonEmptyStr) -> ToolOutput[GifArtifact]:
     """Read an exported GIF's encoded dimensions, frame durations, loop and transparency.
 
     Args:
@@ -456,7 +458,7 @@ async def inspect_gif(*, filename: str) -> ToolOutput[GifArtifact]:
     return ToolOutput(summary="GIF metadata", data=artifact)
 
 
-async def export_minecraft_texture(*, filename: str = "", output_filename: str,
+async def export_minecraft_texture(*, filename: str = "", output_filename: NonEmptyStr,
                                    frame_index: FrameIndex | None = None, tag_name: str = "",
                                    emit_mcmeta: Literal["auto", "always"] = "auto",
                                    png_encoding: PngEncoding = "default") -> ToolOutput[TextureDelivery]:
@@ -472,8 +474,8 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: str,
     Args:
         filename: Source native project (defaults to the active file)
         output_filename: Original-resolution game PNG path
-        frame_index: Optional single frame, 1-based; mutually exclusive with tag_name
-        tag_name: Optional animation tag; otherwise exports the complete timeline
+        frame_index: Optional single frame, 1-based.
+        tag_name: Optional animation tag. Omit both selectors to export the complete timeline.
         emit_mcmeta: Auto publishes metadata for animations and preserves existing non-animation metadata for a static PNG. Always also writes empty metadata for a single frame.
         png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries). Applied to the whole strip before publication.
 
@@ -578,9 +580,9 @@ async def _snapshot_slices(filename: str, names: list[str], png: Path) -> _Slice
 async def export_atlas(
     *,
     filename: str = "",
-    output_filename: str,
-    data_filename: str,
-    slice_names: Annotated[list[str], Field(min_length=1)],
+    output_filename: NonEmptyStr,
+    data_filename: NonEmptyStr,
+    slice_names: Annotated[list[NonEmptyStr], Field(min_length=1)],
     png_encoding: PngEncoding = "default",
 ) -> ToolOutput[ExportReceipt]:
     """Export one native GUI atlas as an original-size PNG and a named slice UV manifest.
@@ -623,8 +625,8 @@ async def export_atlas(
 async def export_slices_to_minecraft(
     *,
     filename: str = "",
-    output_directory: str,
-    slice_names: Annotated[list[str], Field(min_length=1)],
+    output_directory: NonEmptyStr,
+    slice_names: Annotated[list[NonEmptyStr], Field(min_length=1)],
     png_encoding: PngEncoding = "default",
 ) -> ToolOutput[list[SliceTextureDelivery]]:
     """Deliver static Minecraft Java Edition textures from named native slices.
@@ -668,7 +670,7 @@ def _gui_nine_slice(item: _SliceGeometry) -> dict:
 async def export_minecraft_gui_sprites(
     *,
     filename: str = "",
-    output_directory: str,
+    output_directory: NonEmptyStr,
     targets: Annotated[list[GuiSpriteTarget], Field(min_length=1)],
     png_encoding: PngEncoding = "default",
 ) -> ToolOutput[list[SliceTextureDelivery]]:
@@ -732,7 +734,7 @@ async def _export_slice_textures(
     return ToolOutput(summary="Exported Minecraft textures from slices" + _encoding_suffix(results), data=deliveries)
 
 
-async def import_image_as_layer(*, filename: str = "", image_path: str, layer_name: LayerRef,
+async def import_image_as_layer(*, filename: str = "", image_path: NonEmptyStr, layer_name: LayerRef,
                                 frame_index: FrameIndex, x: int = 0, y: int = 0,
                                 target_width: PositiveInt | None = None, target_height: PositiveInt | None = None,
                                 chroma_key: HexColor | None = None, chroma_tolerance: Byte | None = None,

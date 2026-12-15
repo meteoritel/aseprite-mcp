@@ -1,8 +1,8 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.contracts import FrameIndex, LayerRef, PositiveInt, ToolOutput
+from ..core.contracts import STRICT_INTEGER_LITERAL, FrameIndex, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
@@ -29,7 +29,10 @@ async def flip_layer(filename: str='', *, layer_name: LayerRef, frame_index: Fra
     return edit_output(f"Layer '{layer_name}' flipped {direction}ly in {filename}", filename, execution, frame_index)
 
 
-async def rotate_layer(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, angle: Literal[90, 180, 270]=90) -> ToolOutput[EditReceipt]:
+async def rotate_layer(
+    filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
+    angle: Annotated[Literal[90, 180, 270], STRICT_INTEGER_LITERAL] = 90,
+) -> ToolOutput[EditReceipt]:
     """Rotate a layer's image 90, 180, or 270 degrees clockwise.
 
     Args:
@@ -39,8 +42,6 @@ async def rotate_layer(filename: str='', *, layer_name: LayerRef, frame_index: F
         angle: Rotation angle: 90, 180, or 270 (clockwise)
     """
     filename = prepare_filename(filename)
-    if angle not in (90, 180, 270):
-        raise ToolError("angle must be 90, 180, or 270")
 
     execution = await execute_edit_operation(
         "rotate_layer",

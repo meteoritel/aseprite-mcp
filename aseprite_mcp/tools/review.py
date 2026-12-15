@@ -14,7 +14,6 @@ from mcp.types import CallToolResult
 from pydantic import Field, StrictInt
 
 from ..core.contracts import (
-    CONTACT_SHEET_FILE_PATHS, CONTACT_SHEET_SIZE, CONTACT_SHEET_SOURCE,
     ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, image_tool_result,
 )
 from ..core.frame_review import (
@@ -154,8 +153,6 @@ def _sheet_targets(
     filenames: list[str] | None, filename: str, frame_index: int,
     frame_indices: list[int] | None, slice_names: list[str] | None,
 ) -> list[_SheetTarget]:
-    CONTACT_SHEET_SOURCE.select({"filenames": filenames, "frame_indices": frame_indices, "slice_names": slice_names})
-    CONTACT_SHEET_FILE_PATHS.select({"filenames": filenames, "filename": filename})
     if filenames is not None:
         paths = [prepare_filename(path, anchor=False) for path in filenames]
         labels = _unique_labels([Path(path).stem for path in paths])
@@ -265,7 +262,6 @@ async def review_contact_sheet(
         columns: Maximum items per group across all backgrounds.
         save_preview_to: Persistent PNG path.
     """
-    CONTACT_SHEET_SIZE.select({"scale": scale, "panel_size": panel_size})
     targets = _sheet_targets(filenames, filename, frame_index, frame_indices, slice_names)
     if labels is not None and len(labels) != len(targets):
         raise ToolError(f"labels count ({len(labels)}) must match item count ({len(targets)})")

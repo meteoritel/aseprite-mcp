@@ -6,7 +6,10 @@ from typing import Annotated
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import ContractModel, LayerGroupSpec, LayerPath, LayerRef, Point, PositiveInt, Region, StoredPaletteColors, ToolOutput
+from ..core.contracts import (
+    ContractModel, LayerGroupSpec, LayerPath, LayerRef, NonEmptyStr, Point, PositiveInt, Region,
+    StoredPaletteColors, ToolOutput,
+)
 from ..core.editing import (
     compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path,
     parse_palette_colors,
@@ -36,8 +39,8 @@ class AtlasRegion(ContractModel):
 
 async def create_atlas_project(
     *,
-    filename: str,
-    image_path: str,
+    filename: NonEmptyStr,
+    image_path: NonEmptyStr,
     regions: Annotated[list[AtlasRegion], Field(min_length=1)],
     overwrite: bool = False,
 ) -> ToolOutput[EditReceipt]:
@@ -85,9 +88,9 @@ async def create_canvas(
     width: PositiveInt,
     height: PositiveInt,
     *,
-    filename: str,
+    filename: NonEmptyStr,
     overwrite: bool = False,
-    initial_layers: Annotated[list[str], Field(min_length=1)] | None = None,
+    initial_layers: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
     layer_groups: Annotated[list[LayerGroupSpec], Field(min_length=1)] | None = None,
     palette: StoredPaletteColors | None = None,
 ) -> ToolOutput[CreateCanvasReceipt]:
@@ -136,7 +139,7 @@ async def create_canvas(
         ),
     )
 
-async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = "") -> ToolOutput[EditReceipt]:
+async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: LayerRef = "") -> ToolOutput[EditReceipt]:
     """Add a new layer to the Aseprite file.
 
     Args:
@@ -152,7 +155,7 @@ async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = ""
     location = f" inside group '{group}'" if group else ""
     return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None, tool_name="add_layer")
 
-async def add_group(filename: str = "", *, group_name: str, parent_group: LayerRef = "") -> ToolOutput[EditReceipt]:
+async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group: LayerRef = "") -> ToolOutput[EditReceipt]:
     """Add a new, empty group layer.
 
     Combine with add_layer(group=...) / duplicate_layer(group=...) to build a

@@ -178,6 +178,8 @@ def test_call_contracts_choices_and_short_contract_fidelity(search):
         ),
         "review_frame": ([], [["layer_name", "layer_names"], ["before", "before_id"], ["before", "layer_names"]]),
         "offset_cel_positions": ([["layer_name", "layer_names"]], []),
+        "export_minecraft_texture": ([], [["frame_index", "tag_name"]]),
+        "export_animation_gifs": ([], [["tag_name", "start_frame"], ["tag_name", "end_frame"]]),
     }
     for name, (required, exclusive) in rules.items():
         for view in ("brief", "call"):
@@ -279,7 +281,7 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
     schemas = {tool["name"]: tool for tool in initial["tools"]}
 
     listed_bytes = len(json.dumps(initial, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-    assert listed_bytes <= 56_000
+    assert listed_bytes <= 56_150
     assert schemas.keys() == {
         "create_canvas", "draw_sprite_maps", "add_layer", "add_group",
         "delete_layer", "rename_layer", "import_image_as_layer", "add_frames", "set_frame_duration_all",
@@ -293,10 +295,25 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
     assert schemas["search_tools"]["description"].startswith("[Discovery]")
     assert schemas["run_lua_script"]["description"].startswith("[Escape Hatch]")
 
+    envelope = schemas["search_tools"]["outputSchema"]
+    _assert_inline_schema(envelope)
+    assert set(envelope["properties"]) == {"summary", "data", "next", "notice"}
+    assert envelope["properties"]["data"] == {}
+    assert all(tool["outputSchema"] == envelope for tool in schemas.values())
+    for name in ("search_tools", "call_tool"):
+        _assert_inline_schema(schemas[name]["inputSchema"])
+        assert not schemas[name]["inputSchema"].keys() & {"oneOf", "allOf", "not"}
+
     create_schema = schemas["create_canvas"]["inputSchema"]
     assert "anyOf" not in json.dumps(create_schema)
     assert create_schema["properties"]["initial_layers"]["type"] == ["array", "null"]
     assert create_schema["properties"]["palette"]["type"] == ["array", "null"]
+    group = create_schema["properties"]["layer_groups"]["items"]
+    for _ in range(2):
+        assert group["required"] == ["name"]
+        assert group["additionalProperties"] is False
+        group = group["properties"]["groups"]["items"]
+    assert group == {"type": "object"}
 
     definitions, offset = {}, 0
     while offset is not None:
@@ -351,6 +368,222 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
         assert exact_full["next"] == []
 
 
+def _assert_tool_error(reply, diagnostic):
+    assert reply["isError"] is True, reply
+    error = reply["content"][0]["text"]
+    assert diagnostic in error and "executable" not in error.lower(), error
+
+
+def test_core_input_boundaries(discovery_session, tmp_path):
+    send, receive = discovery_session
+    send("tools/list", {}, 101)
+    schemas = {tool["name"]: Draft202012Validator(tool["inputSchema"]) for tool in receive(101)["tools"]}
+
+    def reject(name, arguments, field):
+        errors = list(schemas[name].iter_errors(arguments))
+        assert any(error.path[0] == field for error in errors), (name, arguments, errors)
+        _assert_tool_error(call(send, receive, name, arguments), field)
+
+    ramp = {"base_color": "#abc"}
+    for steps, span in ((2, 0), (16, 1)):
+        arguments = ramp | {"steps": steps, "lightness_range": span}
+        schemas["generate_color_ramp"].validate(arguments)
+        reply = call(send, receive, "generate_color_ramp", arguments)
+        assert not reply["isError"] and len(reply["structuredContent"]["data"]) == steps
+    for steps in (1, 17):
+        reject("generate_color_ramp", ramp | {"steps": steps}, "steps")
+    for span in (-0.01, 1.01):
+        reject("generate_color_ramp", ramp | {"lightness_range": span}, "lightness_range")
+
+    reference = tmp_path / "palette.png"
+    Image.new("RGB", (2, 2), "#123456").save(reference)
+    for count in (1, 256):
+        arguments = {"filename": str(reference), "max_colors": count}
+        schemas["extract_palette"].validate(arguments)
+        reply = call(send, receive, "extract_palette", arguments)
+        assert not reply["isError"], reply
+        palette = reply["structuredContent"]["data"]
+        assert palette["colors"] == ["#123456"] and palette["transparent_index"] is None
+    for count in (0, 257):
+        reject("extract_palette", {"max_colors": count}, "max_colors")
+
+    tag = {"name": "walk", "from_frame": 1, "to_frame": 2, "filename": str(tmp_path / "missing.aseprite")}
+    for direction in ("forward", "reverse", "pingpong", "pingpong_reverse"):
+        arguments = tag | {"direction": direction}
+        schemas["set_tag"].validate(arguments)
+        _assert_tool_error(call(send, receive, "set_tag", arguments), "missing.aseprite")
+    reject("set_tag", tag | {"direction": "backward"}, "direction")
+
+    for name, field, other in [
+        ("set_tag", "name", tag),
+        ("create_canvas", "filename", {"width": 1, "height": 1}),
+        ("add_layer", "layer_name", {}),
+        ("add_group", "group_name", {}),
+        ("rename_layer", "new_name", {"layer_name": "ink"}),
+        ("run_lua_script", "script", {}),
+        ("import_image_as_layer", "image_path", {"frame_index": 1, "layer_name": "ink"}),
+        ("export_tag", "tag_name", {"output_filename": "out.gif"}),
+        ("export_tag", "output_filename", {"tag_name": "walk"}),
+        ("export_frame", "output_filename", {"frame_index": 1}),
+        ("export_sprite", "output_filename", {}),
+    ]:
+        reject(name, other | {field: ""}, field)
+    _assert_tool_error(call(send, receive, "run_lua_script", {"script": "   "}), "Script cannot be empty")
+
+
+def test_review_preserves_literal_strings(discovery_session, tmp_path):
+    reference = tmp_path / "reference.png"
+    Image.new("RGBA", (2, 3), "#123456").save(reference)
+    target = {"filename": str(reference), "frame_index": 1}
+    for name in ("null", "[]", '["UI","Button"]', "UI"):
+        reply = call(*discovery_session, "review_frame", target | {"layer_name": name})
+        _assert_tool_error(reply, "External raster images have a single composite layer")
+
+    for selection in ({}, {"layer_name": None}):
+        reply = call(*discovery_session, "review_frame", target | selection)
+        assert not reply["isError"], reply
+        assert reply["structuredContent"]["data"]["region"] == {"x": 0, "y": 0, "width": 2, "height": 3}
+
+    baseline = call(*discovery_session, "review_frame", target | {"before_id": "null"})
+    _assert_tool_error(baseline, "Unknown or expired before_id")
+    font = call(*discovery_session, "review_contact_sheet", {"filenames": [str(reference)], "label_font": "{}"})
+    _assert_tool_error(font, "Invalid label_font")
+    chroma = call(*discovery_session, "import_image_as_layer", {
+        "image_path": str(reference), "frame_index": 1, "layer_name": "ink", "chroma_key": "null",
+    })
+    _assert_tool_error(chroma, "chroma_key")
+
+
+@pytest.mark.parametrize(("tool", "arguments", "diagnostic"), [
+    pytest.param("generate_color_ramp", {"base_color": "#abc", "steps": "5"}, "steps", id="string-int"),
+    pytest.param("review_frame", {"frame_index": True}, "frame_index", id="bool-int"),
+    ("generate_color_ramp", {"base_color": "#abc", "steps": 5.0}, "steps"),
+    ("generate_color_ramp", {"base_color": "#abc", "lightness_range": "0.5"}, "lightness_range"),
+    ("generate_color_ramp", {"base_color": "#abc", "lightness_range": True}, "lightness_range"),
+    ("generate_color_ramp", {"base_color": "#abc", "hue_shift_degrees": float("nan")}, "JSON compliant"),
+    ("generate_color_ramp", {"base_color": "#abc", "hue_shift_degrees": float("inf")}, "JSON compliant"),
+    ("generate_color_ramp", {"base_color": "#abc", "tone_mode": '"linear"'}, "tone_mode"),
+    ("review_frame", {"frame_index": 1, "show_grid": "true"}, "show_grid"),
+    ("review_frame", {"frame_index": 1, "show_grid": 1}, "show_grid"),
+    ("review_frame", {"frame_index": 1, "region": '{"width":1,"height":1}'}, "region"),
+    ("review_contact_sheet", {"frame_indices": "[1]"}, "frame_indices"),
+    ("search_tools", {"limit": "1"}, "limit"),
+    ("call_tool", {"name": "list_palette_presets", "arguments": "{}"}, "arguments"),
+    ("call_tool", {"name": "draw_pixels_at", "arguments": {
+        "layer_name": "ink", "frame_index": 1, "pixels": [{"x": 0.0, "y": 0, "color": "#fff"}],
+    }}, "pixels.0.x"),
+    ("call_tool", {"name": "copy_frame", "arguments": {"source_frame": True}}, "source_frame"),
+    ("call_tool", {"name": "copy_frame", "arguments": {"source_frame": 1, "overwrite": 1}}, "overwrite"),
+    ("call_tool", {"name": "quantize_to_palette", "arguments": {"end_frame": False}}, "end_frame"),
+    ("call_tool", {"name": "rotate_layer", "arguments": {
+        "layer_name": "ink", "frame_index": 1, "angle": 90.0,
+    }}, "angle"),
+    ("call_tool", {"name": "quantize_to_palette", "arguments": {"unknown": 1}}, "Unknown argument(s): unknown"),
+    ("get_sprite_info", {"unknown": 1}, "Unknown argument(s): unknown"),
+])
+def test_strict_wire_arguments(discovery_session, tool, arguments, diagnostic):
+    _assert_tool_error(call(*discovery_session, tool, arguments), diagnostic)
+
+
+def test_exclusive_arguments(discovery_session, tmp_path):
+    reference = tmp_path / "source.png"
+    Image.new("RGB", (2, 2)).save(reference)
+    files = {"filenames": [str(reference)]}
+    for sources in ({}, files | {"frame_indices": [1]}):
+        _assert_tool_error(call(*discovery_session, "review_contact_sheet", sources), "Specify exactly one")
+
+    conflict = call(*discovery_session, "review_contact_sheet", files | {"filename": str(reference)})
+    _assert_tool_error(conflict, "Do not pass filename together with filenames")
+    sheet = call(*discovery_session, "review_contact_sheet", files | {
+        "frame_indices": None, "slice_names": None, "filename": "",
+    })
+    assert not sheet["isError"], sheet
+    entry, = sheet["structuredContent"]["data"]["entries"]
+    assert Path(entry["source"]) == reference
+
+    review = call(*discovery_session, "review_frame", {"frame_index": 1, "layer_name": "a", "layer_names": ["b"]})
+    _assert_tool_error(review, "Choose either layer_name or layer_names")
+    for selection in ({}, {"layer_name": "a", "layer_names": ["b"]}):
+        offset = call(*discovery_session, "call_tool", {
+            "name": "offset_cel_positions",
+            "arguments": {"start_frame": 1, "end_frame": 2, "dx": 1, "dy": 0, **selection},
+        })
+        _assert_tool_error(offset, "Specify exactly one of layer_name or layer_names")
+
+
+def test_extension_input_boundaries(search, discovery_session, tmp_path):
+    missing = str(tmp_path / "missing.aseprite")
+    cel = {"layer_name": "ink", "frame_index": 1}
+    tween = {"layer_name": "ink", "start_frame": 1, "end_frame": 2}
+    rect = cel | {"x": 0, "y": 0, "width": 1, "height": 1}
+    pixel = {"x": 0, "y": 0, "color": "#abc"}
+    tile = {"col": 0, "row": 0, "tile_index": 0}
+    for name, valid, invalid in [
+        ("tween_cel_scale_eased", tween | {"start_scale": 0.5, "end_scale": 1, "easing": "ease_in", "anchor": "topleft"},
+         {"start_scale": 0, "end_scale": -1, "easing": "slow", "anchor": "bottom"}),
+        ("propagate_cels", {"source_frame": 1, "start_frame": 2, "end_frame": 3, "layer_names": ["ink"]},
+         {"layer_names": []}),
+        ("adjust_hsl", cel | {"hue_shift": -360, "saturation_shift": 100, "lightness_shift": -100},
+         {"hue_shift": -361, "saturation_shift": 101, "lightness_shift": -101}),
+        ("adjust_hsl_native", cel | {"hue": 180, "saturation": -100, "lightness": 100},
+         {"hue": 181, "saturation": -101, "lightness": 101}),
+        ("adjust_brightness_contrast", cel | {"brightness": -100, "contrast": 100}, {"brightness": -101, "contrast": 101}),
+        ("draw_dither_detail", rect | {"density": 0, "color": "#fff"}, {"density": -0.01}),
+        ("apply_dither_pattern", rect | {"density": 1, "color_a": "#abc", "color_b": "#def"}, {"density": 1.01}),
+        ("outline_native", cel | {"place": "inside", "matrix": "square"}, {"place": "both", "matrix": "diamond"}),
+        ("apply_convolution", cel | {"matrix": "blur-3x3"}, {"matrix": "blur-2x2"}),
+        ("apply_palette_preset", {"preset": "pico8"}, {"preset": "missing"}),
+        ("set_color_mode", {"mode": "rgb"}, {"mode": "RGB"}),
+        ("set_layer_blend_mode", {"layer_name": "ink", "mode": "multiply"}, {"mode": "unknown"}),
+        ("draw_text", cel | {"x": 0, "y": 0, "text": "A", "font": "font.ttf", "anchor": "baseline"},
+         {"anchor": "middle", "size": 0, "bold": -1, "outline_width": 0}),
+        ("rotate_layer", cel | {"angle": 270}, {"angle": 45}),
+        ("draw_line_at", cel | {"x1": 0, "y1": 0, "x2": 1, "y2": 1}, {"thickness": 0}),
+        ("draw_pixels_at", cel | {"pixels": [pixel]}, {"pixels": []}),
+        ("draw_on_tile", {"layer_name": "tiles", "tile_index": 1, "pixels": [pixel]}, {"pixels": []}),
+        ("set_tiles", cel | {"tiles": [tile]}, {"tiles": []}),
+        ("draw_nine_slice_panel", rect | {"slice_name": "panel"}, {"slice_name": ""}),
+        ("export_spritesheet", {"output_filename": "sheet.png", "padding": 0}, {"padding": -1}),
+    ]:
+        card, = search(name, detail="call")["data"]["tools"]
+        assert card["name"] == name and card["invocation"] == "call_tool"
+        schema = Draft202012Validator(card["inputSchema"])
+        arguments = valid | {"filename": missing}
+        schema.validate(arguments)
+        accepted = call(*discovery_session, "call_tool", {"name": name, "arguments": arguments})
+        _assert_tool_error(accepted, missing)
+        for field, value in invalid.items():
+            rejected = arguments | {field: value}
+            assert not schema.is_valid(rejected), (name, rejected)
+            reply = call(*discovery_session, "call_tool", {"name": name, "arguments": rejected})
+            _assert_tool_error(reply, field)
+
+
+def test_export_exclusions_before_project_lookup(search, discovery_session, tmp_path):
+    missing = str(tmp_path / "missing.aseprite")
+    texture = {"filename": missing, "output_filename": "strip.png"}
+    gif = {"filename": missing, "targets": [{"slice_name": "ink", "output_filename": "ink.gif"}]}
+    for name, base, selector, message in [
+        ("export_minecraft_texture", texture, "frame_index", "Select either frame_index or tag_name"),
+        ("export_animation_gifs", gif, "start_frame", "Choose either tag_name or start_frame"),
+        ("export_animation_gifs", gif, "end_frame", "Choose either tag_name or end_frame"),
+    ]:
+        card, = search(name, detail="call")["data"]["tools"]
+        for field in ("tag_name", selector):
+            assert message in card["inputSchema"]["properties"][field]["description"]
+        conflict = base | {"tag_name": "walk", selector: 1}
+        reply = call(*discovery_session, "call_tool", {"name": name, "arguments": conflict})
+        _assert_tool_error(reply, message)
+
+    for name, arguments, diagnostic in [
+        ("export_minecraft_texture", texture | {"frame_index": 1, "tag_name": ""}, missing),
+        ("export_animation_gifs", gif | {"tag_name": "", "start_frame": 1, "end_frame": 2}, missing),
+        ("export_animation_gifs", gif | {"start_frame": 1}, "Provide both start_frame and end_frame"),
+    ]:
+        reply = call(*discovery_session, "call_tool", {"name": name, "arguments": arguments})
+        _assert_tool_error(reply, diagnostic)
+
+
 def test_contract_validation_failures_extensions_and_no_project_recovery(discovery_session, tmp_path, bitmap_font):
     send, receive = discovery_session
     send("tools/list", {}, 200)
@@ -381,7 +614,6 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
     for name, arguments, diagnostic in [
         ("search_tools", {"limit": 0}, "limit"),
         ("create_canvas", deep_group, "unknown"),
-        ("review_contact_sheet", {"filenames": ["sprite.png"], "slice_names": ["panel"]}, "Specify exactly one"),
         ("export_frame", {"frame_index": 1, "output_filename": "sprite.png", "scale": 65}, "scale"),
         ("call_tool", {"name": "draw_line_at", "arguments": {
             "layer_name": "ink", "frame_index": 1, "x1": 0, "y1": 0, "x2": 1, "y2": 1, "color": "red",
@@ -392,9 +624,7 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
         ("call_tool", {"name": "inspect_pixel_quality", "arguments": {"checks": ["symmetry"]}}, "symmetry_axis"),
     ]:
         result = call(send, receive, name, arguments)
-        assert result["isError"] is True, (name, result)
-        assert diagnostic in result["content"][0]["text"], (name, result)
-        assert "executable" not in result["content"][0]["text"].lower(), result
+        _assert_tool_error(result, diagnostic)
 
     err = call(send, receive, "draw_sprite_maps", {
         "filename": missing_project,
@@ -410,7 +640,8 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
     assert "create_canvas (step 1)" in missing_ref_err["content"][0]["text"]
 
     # Utility and external raster tools execute over stdio without Aseprite.
-    assert call(send, receive, "measure_text", {"text": "A", "font": bitmap_font})["isError"] is True
+    error = call(send, receive, "measure_text", {"text": "A", "font": bitmap_font}, expect_error=True)
+    assert error["code"] == -32602 and "call_tool" in error["message"]
     measured = call(send, receive, "call_tool", {"name": "measure_text", "arguments": {"text": "A", "font": bitmap_font}})
     assert not measured["isError"]
     assert measured["structuredContent"]["data"]["width"] == 4

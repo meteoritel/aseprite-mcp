@@ -532,6 +532,40 @@ def test_ordered_batch_uses_one_process_and_commit_and_preserves_on_failure(new_
     assert not list(tmp_path.glob(".aseprite-edit-*"))
 
 
+def test_literal_layer_names_and_nested_path_read_distinct_pixels(tmp_path):
+    project = tmp_path / "literal-names.aseprite"
+    literal = '["UI","Button"]'
+    path = ["UI", "Button"]
+    run(canvas.create_canvas(
+        2, 2, filename=str(project), initial_layers=[literal, "null"],
+        layer_groups=[{"name": "UI", "layers": ["Button"]}],
+    ))
+    # Seed by exact paths so the lookup under test cannot also choose where to write.
+    run(sprite_map.draw_sprite_maps(
+        filename=str(project), palette={"R": "#ff0000", "G": "#00ff00", "B": "#0000ff"},
+        maps=[
+            {"layer_name": [literal], "frame_index": 1, "rows": ["R"]},
+            {"layer_name": ["null"], "frame_index": 1, "rows": ["G"]},
+            {"layer_name": path, "frame_index": 1, "rows": ["B"]},
+        ],
+    ))
+    original = digest(project)
+    with connected_server() as (send, receive):
+        for layer, expected in [
+            (literal, (255, 0, 0, 255)),
+            ("null", (0, 255, 0, 255)),
+            (path, (0, 0, 255, 255)),
+        ]:
+            reply = call(send, receive, "call_tool", {
+                "name": "get_pixel_color",
+                "arguments": {"filename": str(project), "layer_name": layer, "frame_index": 1, "x": 0, "y": 0},
+            })
+            assert not reply["isError"], (layer, reply)
+            pixel = reply["structuredContent"]["data"]
+            assert (pixel["r"], pixel["g"], pixel["b"], pixel["a"]) == expected, layer
+    assert digest(project) == original
+
+
 def test_batch_keeps_preflight_targets_when_a_new_name_shadows_a_nested_layer(new_sprite):
     filename = new_sprite()
     run(canvas.add_group(filename=filename, group_name="art"))
@@ -829,7 +863,8 @@ def test_packaged_runtime_error_recovery_and_special_paths_over_stdio(tmp_path):
                 "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}],
             }}, "Existing layers:"),
             ("call_tool", {"name": "draw_pixels_at", "arguments": {
-                "layer_name": "Layer 1", "frame_index": 2, "pixels": [],
+                "layer_name": "Layer 1", "frame_index": 2,
+                "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}],
             }}, "cels.lua:"),
             ("run_lua_script", {"script": "local x = nil; print(x.y)"}, "attempt to index a nil value"),
         ]:

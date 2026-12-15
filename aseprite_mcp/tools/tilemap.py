@@ -1,15 +1,18 @@
+from typing import Annotated
+
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from ..core.colors import parse_hex_color
 from ..core.commands import parse_pixel_xy
-from ..core.contracts import FrameIndex, LayerRef, Pixel, PositiveInt, TilePlacement, ToolOutput
+from ..core.contracts import FrameIndex, LayerRef, NonEmptyStr, Pixels, PositiveInt, TilePlacement, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
 from ..core.operations import run_operation
 from ..core.results import EditReceipt, TileAt, TilemapInfo
 from ..core.state import prepare_filename
 
 
-async def create_tilemap_layer(filename: str = "", *, layer_name: str, tile_width: PositiveInt, tile_height: PositiveInt) -> ToolOutput[EditReceipt]:
+async def create_tilemap_layer(filename: str = "", *, layer_name: NonEmptyStr, tile_width: PositiveInt, tile_height: PositiveInt) -> ToolOutput[EditReceipt]:
     """Create a tilemap layer with its own tileset.
 
     Sets the sprite grid to the tile size and adds a tilemap layer.
@@ -36,7 +39,7 @@ async def create_tilemap_layer(filename: str = "", *, layer_name: str, tile_widt
     )
 
 
-async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: PositiveInt, pixels: list[Pixel]) -> ToolOutput[EditReceipt]:
+async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: PositiveInt, pixels: Pixels) -> ToolOutput[EditReceipt]:
     """Draw pixels onto a tile in a tilemap layer's tileset.
 
     Coordinates are tile-local (0,0 = tile top-left). When tile_index
@@ -53,8 +56,6 @@ async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: 
     filename = prepare_filename(filename)
     if tile_index < 1:
         raise ToolError("tile_index must be >= 1 (tile 0 is the reserved empty tile)")
-    if not pixels:
-        raise ToolError("Pixels list cannot be empty")
 
     prepared_pixels = []
     for pixel in pixels:
@@ -78,7 +79,10 @@ async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: 
     )
 
 
-async def set_tiles(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, tiles: list[TilePlacement]) -> ToolOutput[EditReceipt]:
+async def set_tiles(
+    filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
+    tiles: Annotated[list[TilePlacement], Field(min_length=1)],
+) -> ToolOutput[EditReceipt]:
     """Place tiles on a tilemap layer by grid position.
 
     Args:
@@ -90,15 +94,9 @@ async def set_tiles(filename: str='', *, layer_name: LayerRef, frame_index: Fram
             (col/row are grid coordinates; tile_index 0 clears the cell)
     """
     filename = prepare_filename(filename)
-    if not tiles:
-        raise ToolError("Tiles list cannot be empty")
 
-    placements = [
-        {"col": int(tile["col"]), "row": int(tile["row"]), "tile_index": int(tile["tile_index"])}
-        for tile in tiles
-    ]
     execution = await execute_edit_operation(
-        "set_tiles", {"layer_name": layer_name, "frame_index": frame_index, "tiles": placements}, filename,
+        "set_tiles", {"layer_name": layer_name, "frame_index": frame_index, "tiles": tiles}, filename,
     )
     return (
         edit_output(f"Placed {len(tiles)} tiles on '{layer_name}' frame {frame_index} "

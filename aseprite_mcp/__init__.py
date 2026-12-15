@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 
 from mcp.server import MCPServer
-from mcp.types import CallToolResult, TextContent, Tool as MCPTool
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS, CallToolResult, TextContent, Tool as MCPTool
 
 from .core.concurrency import ResourceLockManager
 from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ToolOutput
@@ -40,8 +41,6 @@ def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractToo
         raise ValueError(f"Tool {spec.name} requires examples and search terms")
     for example in spec.examples:
         tool.validate_example(example)
-        for choice in spec.exclusive_arguments:
-            choice.select(example)
 
     @wraps(fn)
     async def scheduled(**arguments):
@@ -67,6 +66,12 @@ class AsepriteServer(MCPServer):
     _notice_sent = False
 
     async def call_tool(self, name, arguments, context=None):
+        if self._tool_manager.get_tool(name) is None:
+            spec = TOOL_CATALOG.get(name)
+            if spec is not None and spec.tier == "extension":
+                raise MCPError(INVALID_PARAMS, f"'{name}' is an extension tool. Use call_tool(name='{name}', arguments=...).")
+            raise MCPError(INVALID_PARAMS, f"Unknown tool '{name}'")
+
         result = await super().call_tool(name, arguments, context)
         if self._notice_sent or not isinstance(result, CallToolResult) or result.is_error:
             return result

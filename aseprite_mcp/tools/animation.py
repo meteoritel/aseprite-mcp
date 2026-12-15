@@ -1,14 +1,18 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import OFFSET_LAYER_SELECTION, Byte, ContractModel, FrameIndex, LayerRef, PositiveInt, ToolOutput
+from ..core.contracts import Byte, ContractModel, FrameIndex, LayerRef, LayerSelection, NonEmptyStr, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.inspection import read_sprite_info
 from ..core.results import EditReceipt, SpriteInfo
 from ..core.state import prepare_filename
 from ..core.workflow import build_next_steps
+
+Easing = Literal["linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"]
+ScaleFactor = Annotated[float, Field(gt=0)]
+
 
 async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: PositiveInt | None = None) -> ToolOutput[EditReceipt]:
     """Add one or more frames to a sprite and optionally set their duration.
@@ -175,7 +179,7 @@ async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start
 
 async def offset_cel_positions(
     filename: str = "", *, layer_name: LayerRef | None = None,
-    layer_names: Annotated[list[LayerRef], Field(min_length=1)] | None = None,
+    layer_names: LayerSelection | None = None,
     start_frame: FrameIndex, end_frame: FrameIndex, dx: int, dy: int,
 ) -> ToolOutput[EditReceipt]:
     """Offset cel positions by a delta across a frame range.
@@ -189,8 +193,7 @@ async def offset_cel_positions(
         dx: X delta in pixels
         dy: Y delta in pixels
     """
-    selection = OFFSET_LAYER_SELECTION.select({"layer_name": layer_name, "layer_names": layer_names})
-    selected_layers = [layer_name] if selection == "layer_name" else layer_names
+    selected_layers = [layer_name] if layer_name is not None else layer_names
     filename = prepare_filename(filename)
 
     execution = await execute_edit_operation(
@@ -287,7 +290,10 @@ async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameInd
     )
     return edit_output(f"Propagated frame {source_frame} to frames {start_frame}-{end_frame} in {filename}", filename, execution, frame=start_frame)
 
-async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_frame: FrameIndex, direction: str = "forward") -> ToolOutput[EditReceipt]:
+async def set_tag(
+    filename: str = "", *, name: NonEmptyStr, from_frame: FrameIndex, to_frame: FrameIndex,
+    direction: Literal["forward", "reverse", "pingpong", "pingpong_reverse"] = "forward",
+) -> ToolOutput[EditReceipt]:
     """Create or update an animation tag on the sprite.
 
     Args:
@@ -305,8 +311,6 @@ async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_f
         "pingpong": "PING_PONG",
         "pingpong_reverse": "PING_PONG_REVERSE",
     }
-    if direction not in ani_dirs:
-        raise ToolError(f"Unsupported direction '{direction}' (forward, reverse, pingpong, pingpong_reverse)")
 
     execution = await execute_edit_operation(
         "set_tag", {"from_frame": from_frame, "to_frame": to_frame, "name": name, "direction": ani_dirs[direction],}, filename,
@@ -317,7 +321,10 @@ async def set_tag(filename: str = "", *, name: str, from_frame: FrameIndex, to_f
     return edit_output(f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}",
                        filename, execution, next_steps=next_steps)
 
-async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, replace: bool = True) -> ToolOutput[EditReceipt]:
+async def propagate_cels(
+    filename: str = "", *, layer_names: LayerSelection, source_frame: FrameIndex,
+    start_frame: FrameIndex, end_frame: FrameIndex, replace: bool = True,
+) -> ToolOutput[EditReceipt]:
     """Copy cels from a source frame to a range of frames for specific layers.
 
     Args:
@@ -329,8 +336,6 @@ async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], sou
         replace: Whether to overwrite existing cels (default: True)
     """
     filename = prepare_filename(filename)
-    if not layer_names:
-        raise ToolError("Layer names list cannot be empty")
 
     execution = await execute_edit_operation(
         "propagate_cels", {"source_frame": source_frame, "start_frame": start_frame, "end_frame": end_frame,
@@ -341,7 +346,11 @@ async def propagate_cels(filename: str = "", *, layer_names: list[LayerRef], sou
         f"for layers {layer_names} in {filename}", filename, execution, frame=start_frame)
     )
 
-async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
+async def tween_cel_positions_eased(
+    filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex,
+    start_x: int, start_y: int, end_x: int, end_y: int, easing: Easing = "smoothstep",
+    create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None,
+) -> ToolOutput[EditReceipt]:
     """Tween cel positions with easing across a frame range.
 
     Args:
@@ -358,11 +367,6 @@ async def tween_cel_positions_eased(filename: str = "", *, layer_name: LayerRef,
         source_frame_index: Frame to copy from when filling missing cels. Defaults to start_frame.
     """
     filename = prepare_filename(filename)
-
-    easing = (easing or "smoothstep").lower().strip()
-    if easing not in {"linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"}:
-        raise ToolError("Unsupported easing (linear, ease_in, ease_out, ease_in_out, smoothstep)")
-
 
     execution = await execute_edit_operation(
         "tween_cel_positions_eased", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame, "easing": easing,
@@ -403,7 +407,11 @@ async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, s
         f"in {filename}", filename, execution, frame=start_frame)
     )
 
-async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_opacity: Byte, end_opacity: Byte, easing: str = "smoothstep", create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
+async def tween_cel_opacity_eased(
+    filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex,
+    start_opacity: Byte, end_opacity: Byte, easing: Easing = "smoothstep",
+    create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None,
+) -> ToolOutput[EditReceipt]:
     """Tween cel opacity with easing across a frame range.
 
     Args:
@@ -418,13 +426,6 @@ async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, s
         source_frame_index: Frame to copy from when filling missing cels. Defaults to start_frame.
     """
     filename = prepare_filename(filename)
-    if start_opacity < 0 or start_opacity > 255 or end_opacity < 0 or end_opacity > 255:
-        raise ToolError("Opacity must be between 0 and 255")
-
-    easing = (easing or "smoothstep").lower().strip()
-    if easing not in {"linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"}:
-        raise ToolError("Unsupported easing (linear, ease_in, ease_out, ease_in_out, smoothstep)")
-
 
     execution = await execute_edit_operation(
         "tween_cel_opacity_eased", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame, "easing": easing,
@@ -436,7 +437,12 @@ async def tween_cel_opacity_eased(filename: str = "", *, layer_name: LayerRef, s
         f"in {filename}", filename, execution, frame=start_frame)
     )
 
-async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_scale: float, end_scale: float, easing: str = "smoothstep", anchor: str = "center", replace: bool = True, create_missing_cels: bool = True, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
+async def tween_cel_scale_eased(
+    filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex,
+    start_scale: ScaleFactor, end_scale: ScaleFactor, easing: Easing = "smoothstep",
+    anchor: Literal["center", "topleft"] = "center", replace: bool = True,
+    create_missing_cels: bool = True, source_frame_index: FrameIndex | None = None,
+) -> ToolOutput[EditReceipt]:
     """Build a cel scale tween from a single source image.
 
     Args:
@@ -453,17 +459,6 @@ async def tween_cel_scale_eased(filename: str = "", *, layer_name: LayerRef, sta
         source_frame_index: Frame containing the original cel to resize. Defaults to start_frame.
     """
     filename = prepare_filename(filename)
-    if start_scale <= 0 or end_scale <= 0:
-        raise ToolError("Scale must be > 0")
-
-    easing = (easing or "smoothstep").lower().strip()
-    if easing not in {"linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"}:
-        raise ToolError("Unsupported easing (linear, ease_in, ease_out, ease_in_out, smoothstep)")
-
-    anchor = (anchor or "center").lower().strip()
-    if anchor not in {"center", "topleft"}:
-        raise ToolError("Unsupported anchor (center, topleft)")
-
 
     execution = await execute_edit_operation(
         "tween_cel_scale_eased", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame,
@@ -494,7 +489,7 @@ async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOu
     )
 
 
-async def delete_tag(filename: str = "", *, name: str) -> ToolOutput[EditReceipt]:
+async def delete_tag(filename: str = "", *, name: NonEmptyStr) -> ToolOutput[EditReceipt]:
     """Delete an animation tag by name.
 
     Args:

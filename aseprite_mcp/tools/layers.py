@@ -1,6 +1,8 @@
+from typing import Literal
+
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.contracts import LayerRef, PositiveInt, ToolOutput
+from ..core.contracts import LayerRef, NonEmptyStr, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
@@ -28,6 +30,9 @@ _BLEND_MODES = {
 }
 
 
+BlendMode = Literal[*_BLEND_MODES]
+
+
 async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutput[EditReceipt]:
     """Delete a layer by name.
 
@@ -46,7 +51,7 @@ async def delete_layer(filename: str = "", *, layer_name: LayerRef) -> ToolOutpu
     return edit_output(f"Layer '{layer_name}' deleted from {filename}", filename, execution, None)
 
 
-async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: str) -> ToolOutput[EditReceipt]:
+async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: NonEmptyStr) -> ToolOutput[EditReceipt]:
     """Rename a layer.
 
     Args:
@@ -56,8 +61,6 @@ async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: st
         new_name: New layer name
     """
     filename = prepare_filename(filename)
-    if not new_name:
-        raise ToolError("New name cannot be empty")
 
     execution = await execute_edit_operation(
         "rename_layer",
@@ -116,7 +119,7 @@ async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: P
     return edit_output(f"Layer '{layer_name}' moved to position {position} in {filename}", filename, execution, None)
 
 
-async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode: str) -> ToolOutput[EditReceipt]:
+async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode: BlendMode) -> ToolOutput[EditReceipt]:
     """Set a layer's blend mode.
 
     Args:
@@ -130,13 +133,9 @@ async def set_layer_blend_mode(filename: str = "", *, layer_name: LayerRef, mode
     """
     filename = prepare_filename(filename)
 
-    blend = _BLEND_MODES.get(mode.lower())
-    if blend is None:
-        raise ToolError(f"Unknown blend mode '{mode}'. Valid modes: {', '.join(sorted(_BLEND_MODES))}")
-
     execution = await execute_edit_operation(
         "set_layer_blend_mode",
-        {"layer_name": layer_name, "blend": blend},
+        {"layer_name": layer_name, "blend": _BLEND_MODES[mode]},
         filename,
     )
     return edit_output(f"Layer '{layer_name}' blend mode set to {mode} in {filename}", filename, execution, None)

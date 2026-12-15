@@ -1,6 +1,4 @@
-from mcp.server.mcpserver.exceptions import ToolError
-
-from ..core.contracts import LayerRef, ToolOutput
+from ..core.contracts import LayerSelection, NonEmptyStr, ToolOutput
 from ..core.editing import edit_output, execute_edit_with_data
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
@@ -8,8 +6,8 @@ from ..core.state import prepare_filename
 async def copy_layers_between_sprites(
     *,
     source_filename: str = "",
-    target_filename: str,
-    layer_names: list[LayerRef],
+    target_filename: NonEmptyStr,
+    layer_names: LayerSelection,
     replace: bool = True,
     create_missing_frames: bool = True
 ) -> ToolOutput[EditReceipt]:
@@ -24,8 +22,6 @@ async def copy_layers_between_sprites(
     """
     source_filename = prepare_filename(source_filename)
     target_filename = prepare_filename(target_filename, anchor=False)
-    if not layer_names:
-        raise ToolError("Layer names list cannot be empty")
 
     execution, missing_layers = await execute_edit_with_data(
         "copy_layers_between_sprites",

@@ -13,20 +13,20 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core import fonts as fontlib
 from ..core.colors import parse_hex_color
-from ..core.contracts import FrameIndex, HexColor, LayerRef, ToolOutput
+from ..core.contracts import FrameIndex, HexColor, LayerRef, NonnegativeInt, PositiveInt, ToolOutput
 from ..core.editing import execute_edit_operation
 from ..core.results import FontDescription, TextMetrics, TextReceipt
 from ..core.state import prepare_filename
 
-_ANCHORS = (
+TextAnchor = Literal[
     "topleft", "top", "topright",
     "left", "center", "right",
     "bottomleft", "bottom", "bottomright",
     "baselineleft", "baseline", "baselineright",
-)
+]
 
 
-def _text_origin(anchor: str, x: int, y: int, metrics: dict) -> tuple[int, int]:
+def _text_origin(anchor: TextAnchor, x: int, y: int, metrics: dict) -> tuple[int, int]:
     """Map an anchor point to the pen origin the glyph run should start from.
 
     Ink coordinates run from the pen origin on x and from the baseline on y, so
@@ -68,9 +68,9 @@ async def list_text_fonts() -> ToolOutput[list[FontDescription]]:
 async def measure_text(
     text: str,
     font: str,
-    size: int = 1,
+    size: PositiveInt = 1,
     letter_spacing: int = 0,
-    bold: int = 0,
+    bold: NonnegativeInt = 0,
     antialias: bool = False,
 ) -> ToolOutput[TextMetrics]:
     """Measure text without drawing it.
@@ -102,7 +102,13 @@ async def measure_text(
     )
 
 
-async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, size: int=1, color: HexColor='#FFFFFF', layer_name: LayerRef, frame_index: FrameIndex, anchor: str='topleft', letter_spacing: int=0, bold: int=0, outline_color: HexColor | Literal[""] | None=None, outline_width: int=1, outline_diagonal: bool=True, shadow_color: HexColor | Literal[""] | None=None, shadow_dx: int=1, shadow_dy: int=1, antialias: bool=False, create_if_missing: bool=True) -> ToolOutput[TextReceipt]:
+async def draw_text(
+    filename: str = "", *, text: str, x: int, y: int, font: str, size: PositiveInt = 1,
+    color: HexColor = "#FFFFFF", layer_name: LayerRef, frame_index: FrameIndex, anchor: TextAnchor = "topleft",
+    letter_spacing: int = 0, bold: NonnegativeInt = 0, outline_color: HexColor | Literal[""] | None = None,
+    outline_width: PositiveInt = 1, outline_diagonal: bool = True, shadow_color: HexColor | Literal[""] | None = None,
+    shadow_dx: int = 1, shadow_dy: int = 1, antialias: bool = False, create_if_missing: bool = True,
+) -> ToolOutput[TextReceipt]:
     """Draw text onto a sprite.
 
     Glyphs are rasterised outside Aseprite and composited in, because the
@@ -139,8 +145,6 @@ async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, s
         create_if_missing: Create the layer/cel if absent (default True)
     """
     filename = prepare_filename(filename)
-    if anchor not in _ANCHORS:
-        raise ToolError(f"Invalid anchor '{anchor}'. Expected one of: {', '.join(sorted(_ANCHORS))}")
 
     fill = parse_hex_color(color)
     if fill is None:
@@ -169,7 +173,7 @@ async def draw_text(filename: str='', *, text: str, x: int, y: int, font: str, s
     outline = set()
     if outline_rgba:
         outline = set(ink)
-        for _ in range(max(1, outline_width)):
+        for _ in range(outline_width):
             grown = set(outline)
             for px, py in outline:
                 grown.update({(px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)})

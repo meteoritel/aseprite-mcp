@@ -1,10 +1,17 @@
+from typing import Annotated
+
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from ..core.colors import parse_hex_color, parse_hex_rgb
 from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.results import EditReceipt
 from ..core.state import prepare_filename
+
+
+DitherDensity = Annotated[float, Field(ge=0, le=1)]
+PercentShift = Annotated[float, Field(ge=-100, le=100)]
 
 
 async def outline_cel(
@@ -108,7 +115,11 @@ async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: 
     )
 
 
-async def adjust_hsl(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, hue_shift: float=0, saturation_shift: float=0, lightness_shift: float=0) -> ToolOutput[EditReceipt]:
+async def adjust_hsl(
+    filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
+    hue_shift: Annotated[float, Field(ge=-360, le=360)] = 0,
+    saturation_shift: PercentShift = 0, lightness_shift: PercentShift = 0,
+) -> ToolOutput[EditReceipt]:
     """Shift the cel pixels directly: shift hue, saturation, and lightness of all opaque pixels in a cel.
 
     Useful for creating palette-swapped variants and shading: e.g. darken
@@ -125,13 +136,6 @@ async def adjust_hsl(filename: str='', *, layer_name: LayerRef, frame_index: Fra
         lightness_shift: Lightness delta, -100 to 100
     """
     filename = prepare_filename(filename)
-    if not (-360 <= hue_shift <= 360):
-        raise ToolError("hue_shift must be between -360 and 360")
-    if not (-100 <= saturation_shift <= 100):
-        raise ToolError("saturation_shift must be between -100 and 100")
-    if not (-100 <= lightness_shift <= 100):
-        raise ToolError("lightness_shift must be between -100 and 100")
-
     execution = await execute_edit_operation(
         "adjust_hsl",
         {"layer_name": layer_name, "frame_index": frame_index,
@@ -188,7 +192,11 @@ async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame
     )
 
 
-async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_a: HexColor, color_b: HexColor, density: float=0.5, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+async def apply_dither_pattern(
+    filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
+    x: int, y: int, width: PositiveInt, height: PositiveInt, color_a: HexColor, color_b: HexColor,
+    density: DitherDensity = 0.5, create_if_missing: bool = True,
+) -> ToolOutput[EditReceipt]:
     """Fill a rectangle with a uniform Bayer-dithered mix of two colors.
 
     density controls the ratio: 0.0 = all color_a, 0.5 = checkerboard,
@@ -213,8 +221,6 @@ async def apply_dither_pattern(filename: str='', *, layer_name: LayerRef, frame_
     filename = prepare_filename(filename)
     if width <= 0 or height <= 0:
         raise ToolError("Width and height must be > 0")
-    if not (0 <= density <= 1):
-        raise ToolError("density must be between 0.0 and 1.0")
 
     a = parse_hex_rgb(color_a)
     b = parse_hex_rgb(color_b)
@@ -243,7 +249,7 @@ async def draw_dither_detail(
     width: PositiveInt,
     height: PositiveInt,
     color: HexColor,
-    density: float=0.5,
+    density: DitherDensity = 0.5,
 ) -> ToolOutput[EditReceipt]:
     """Overlay a Bayer-dithered accent on opaque pixels in an existing cel.
 
@@ -264,8 +270,6 @@ async def draw_dither_detail(
     filename = prepare_filename(filename)
     if width <= 0 or height <= 0:
         raise ToolError("Width and height must be > 0")
-    if not (0 <= density <= 1):
-        raise ToolError("density must be between 0.0 and 1.0")
 
     color_digits = color.strip().removeprefix("#")
     if len(color_digits) not in (3, 6):

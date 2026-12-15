@@ -10,7 +10,10 @@ from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult
 from pydantic import Field, ValidationError
 
-from ..core.contracts import BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, LayerRef, NonnegativeInt, Palette, PositiveInt, Region, SpriteLayerRule, ToolOutput, image_tool_result
+from ..core.contracts import (
+    BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, LayerRef, NonEmptyStr, NonnegativeInt,
+    Palette, PositiveInt, Region, SpriteLayerRule, ToolOutput, image_tool_result,
+)
 from ..core.editing import compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path, parse_palette_colors
 from ..core.frame_review import EditReview, FrameReview, ReviewFailure, ReviewWarning, edit_and_sample, prepare_edit_review
 from ..core.image_read import is_raster_image, read_raster_rgba
@@ -139,7 +142,7 @@ def _compile_sprite_maps(
 
 async def create_layered_sprite(
     *,
-    filename: str,
+    filename: NonEmptyStr,
     rows: Annotated[list[str], Field(min_length=1)],
     palette: Palette,
     layers: Annotated[list[SpriteLayerRule], Field(min_length=1)],

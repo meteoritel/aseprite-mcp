@@ -5,7 +5,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.colors import parse_hex_color
 from ..core.commands import parse_pixel_xy
-from ..core.contracts import FrameIndex, HexColor, LayerRef, NonnegativeInt, Pixel, PositiveInt, ToolOutput
+from ..core.contracts import FrameIndex, HexColor, LayerRef, NonEmptyStr, NonnegativeInt, Pixels, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
 from ..core.geometry import GeometryOperation, apply_geometry
 from ..core.results import EditReceipt
@@ -16,7 +16,10 @@ from ..core.ui_panel import (
 )
 
 
-async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, pixels: list[Pixel], create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+async def draw_pixels_at(
+    *, filename: str = "", layer_name: LayerRef, frame_index: FrameIndex, pixels: Pixels,
+    create_if_missing: bool = True,
+) -> ToolOutput[EditReceipt]:
     """Draw pixels on a specific layer/frame.
 
     Args:
@@ -51,7 +54,10 @@ async def draw_pixels_at(*, filename: str='', layer_name: LayerRef, frame_index:
     )
     return edit_output(f"Pixels drawn on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
 
-async def draw_line_at(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x1: int, y1: int, x2: int, y2: int, color: HexColor='#000000', thickness: int=1, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
+async def draw_line_at(
+    *, filename: str = "", layer_name: LayerRef, frame_index: FrameIndex, x1: int, y1: int, x2: int, y2: int,
+    color: HexColor = "#000000", thickness: PositiveInt = 1, create_if_missing: bool = True,
+) -> ToolOutput[EditReceipt]:
     """Draw a line on a specific layer/frame.
 
     Args:
@@ -306,7 +312,7 @@ async def draw_nine_slice_panel(
     y: int = 0,
     width: PositiveInt,
     height: PositiveInt,
-    slice_name: str,
+    slice_name: NonEmptyStr,
     source_filename: str = "",
     source_frame: FrameIndex = 1,
     source_layer: LayerRef | None = None,
@@ -336,8 +342,6 @@ async def draw_nine_slice_panel(
     """
     target_file = prepare_filename(filename)
     template_file = prepare_filename(source_filename, anchor=False) if source_filename else target_file
-    if not slice_name:
-        raise ToolError("slice_name cannot be empty")
     source_img, center = await sample_nine_slice_template(template_file, slice_name, source_frame, source_layer)
     rendered = render_nine_slice_image(source_img, center, width, height, fill_mode=fill_mode)
     execution = await stamp_rgba_patch(

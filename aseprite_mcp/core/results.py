@@ -206,7 +206,7 @@ class ColorStats(TypedDict):
 class ExtractedPalette(TypedDict):
     colors: list[str]
     count: int
-    transparent_index: int
+    transparent_index: int | None
     max_colors: int
     palette_size: int
 
