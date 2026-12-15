@@ -1,6 +1,8 @@
 """Stateless MCP stdio discovery, pagination, schema budget, and validation contracts."""
 
 import json
+from pathlib import Path
+import re
 
 from PIL import Image
 from jsonschema import Draft202012Validator, validate
@@ -171,7 +173,9 @@ def test_unmatched_browse_and_conditional_effects(search):
 
 def test_call_contracts_choices_and_short_contract_fidelity(search):
     rules = {
-        "review_contact_sheet": ([["filenames", "frame_indices", "slice_names"]], [["filenames", "filename"]]),
+        "review_contact_sheet": (
+            [["filenames", "frame_indices", "slice_names"]], [["filenames", "filename"], ["scale", "panel_size"]],
+        ),
         "review_frame": ([], [["layer_name", "layer_names"], ["before", "before_id"], ["before", "layer_names"]]),
         "offset_cel_positions": ([["layer_name", "layer_names"]], []),
     }
@@ -203,6 +207,23 @@ def test_call_contracts_choices_and_short_contract_fidelity(search):
         assert contract["example"] == complete["examples"][0]
         assert contract["inputSchema"] == complete["inputSchema"]
         assert complete["outputSchema"] and short["next"] == full["next"] == []
+
+
+def test_drawing_recipes_match_published_extension_contracts(search):
+    reference = Path(__file__).resolve().parents[2] / "skills/aseprite-mcp-use/references/drawing-recipes.md"
+    examples = re.findall(r"```json\n(.*?)\n```", reference.read_text(encoding="utf-8"), re.DOTALL)
+    contracts = {}
+    for example in examples:
+        recipe = json.loads(example)
+        name, arguments = recipe["name"], recipe["arguments"]
+        if name not in contracts:
+            contract, = search(name, detail="call", limit=1)["data"]["tools"]
+            assert contract["name"] == name and contract["invocation"] == "call_tool"
+            assert contract["effect"] == "edit_project"
+            contracts[name] = contract["inputSchema"]
+        assert arguments in TOOL_CATALOG[name].examples
+        validate(arguments, contracts[name])
+    assert contracts.keys() == {"draw_geometry", "draw_ellipse_at", "draw_pixels_at", "apply_dither_gradient", "outline_native"}
 
 
 def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_session):
@@ -294,6 +315,16 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
     Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(reference)
     missing_project = str(tmp_path / "missing.aseprite")
     missing_png = str(tmp_path / "missing.png")
+
+    for tool, arguments, location in [
+        ("review_frame", {"frame_index": 1, "preview_scale": "8"}, "preview_scale"),
+        ("draw_sprite_maps", {"maps": [{"layer_name": "ink", "frame_index": 1, "rows": ["A"]}],
+                              "review": {"frame_index": 1, "preview_scale": "8"}}, "review.preview_scale"),
+    ]:
+        reply = call(send, receive, tool, arguments)
+        error = reply["content"][0]["text"]
+        assert reply["isError"] and location in error
+        assert '"preview_scale": 8' in error and '"preview_scale": "auto"' in error
 
     deep_group = {
         "filename": str(tmp_path / "nested.aseprite"),

@@ -53,6 +53,58 @@ def _decode_grid(grid: dict) -> Image.Image:
     return image
 
 
+def test_first_grid_template_atomic_rejection_and_rectangular_erase_over_stdio(tmp_path):
+    project = tmp_path / "grid.aseprite"
+    other = tmp_path / "active.aseprite"
+    layer = ["颜色", "base"]
+    with connected_server() as (send, receive):
+        def invoke(tool, **arguments):
+            reply = call(send, receive, tool, arguments)
+            assert not reply["isError"], reply
+            return reply["structuredContent"]
+
+        created = invoke("create_canvas", width=8, height=4, filename=str(project),
+                         layer_groups=[{"name": "颜色", "layers": ["base"]}], palette=["#123456"])
+        step = created["next"][0]
+        assert step["args"] == {"filename": str(project)} and step["missing_args"] == ["maps"]
+        guidance, template = step["when"].split("\n", 1)
+        assert "Template only" in guidance
+        request = json.loads(template)
+        patch, = request["maps"]
+        assert patch["layer_name"] == layer and patch["frame_index"] == 1
+        assert request["palette"] == {"A": "#123456"}
+        patch["rows"] = ["AAAA"] * 4
+        request["palette"]["B"] = "#00ff00"
+        repair = {**patch, "x": 4, "rows": ["AB", "A.G"]}
+        request["maps"].append(repair)
+
+        invoke("create_canvas", width=1, height=1, filename=str(other))
+        before = digest(project), project.stat().st_mtime_ns
+        rejected = call(send, receive, step["tool"], request)
+        message = rejected["content"][0]["text"]
+        assert rejected["isError"] and "maps[1]" in message and "rows[1] has 3" in message
+        assert "Unknown character 'G' at row 1, column 2" in message
+        assert (digest(project), project.stat().st_mtime_ns) == before
+        assert invoke("review_frame", frame_index=1)["data"]["filename"] == str(other)
+
+        repair["rows"][0] = "AB."
+        request["palette"]["G"] = "#fedcba"
+        written = invoke(step["tool"], **request)["data"]
+        assert written["write_status"] == "committed" and written["layer_paths"] == [layer]
+        erased = invoke("draw_sprite_maps", maps=[{
+            **patch, "x": 1, "y": 1, "rows": ["..", ".."], "palette": {},
+            "erase_transparent": True, "create_if_missing": False,
+        }])["data"]
+        assert erased["patches"][0]["changed_bounds"] == {"x": 1, "y": 1, "width": 2, "height": 2}
+        grid = invoke("get_sprite_map", layer_name=layer, frame_index=1, x=0, y=0, width=8, height=4)["data"]
+        pixels = _decode_grid(grid)
+        assert pixels.getpixel((6, 1)) == (254, 220, 186, 255)
+        for y in range(4):
+            for x in range(4):
+                inside = 1 <= x <= 2 and 1 <= y <= 2
+                assert pixels.getpixel((x, y)) == ((0, 0, 0, 0) if inside else (18, 52, 86, 255))
+
+
 def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
     project = tmp_path / "sprite.aseprite"
     exported = tmp_path / "sprite.png"
@@ -205,7 +257,8 @@ def test_edit_review_reports_saved_result_and_recovers_inline_budget_retry_over_
         assert Path(unchanged["review"]["saved_preview_png"]) == saved and saved.is_file()
 
         seed = {"layer_name": "ink", "frame_index": 1, "rows": ["X"], "palette": {"X": "#ff0000"}}
-        after_write = invoke_doc("draw_sprite_maps", maps=[seed], review={"frame_index": 2})
+        invoke("create_canvas", filename=str(wide), width=144, height=54, initial_layers=["ink"])
+        after_write = invoke_doc("draw_sprite_maps", filename=str(project), maps=[seed], review={"frame_index": 2})
         assert after_write["data"]["write_status"] == "committed"
         assert "out of range" in after_write["data"]["review"]["error"]
         assert after_write["next"][0]["tool"] == "review_frame"
@@ -214,11 +267,14 @@ def test_edit_review_reports_saved_result_and_recovers_inline_budget_retry_over_
             "frame_index": 1, "layer_names": [["ink"]], "region": {"x": 2, "y": 2, "width": 1, "height": 1},
         })
         assert no_change["write_status"] == "unchanged"
+        assert no_change["filename"] == str(project) and no_change["layer_paths"] == []
         assert {item["code"] for item in no_change["warnings"]} == {"transparent_composite", "transparent_cel"}
 
         # Real batch edit triggers inline preview budget failure -> execute returned read-only `next` retry!
-        invoke("create_canvas", filename=str(wide), width=144, height=54, initial_layers=["ink"])
-        baseline = invoke("review_frame", filename=str(wide), frame_index=1, grid_mode="none", preview_scale=1)
+        selected = invoke("draw_sprite_maps", filename=str(wide), maps=[seed | {"rows": ["."]}])
+        assert selected["write_status"] == "unchanged"
+        baseline = invoke("review_frame", frame_index=1, grid_mode="none", preview_scale=1)
+        assert baseline["filename"] == str(wide)
         baseline_id = baseline["snapshot_id"]
         assert baseline_id
         before_edit_digest = digest(wide)
@@ -612,6 +668,7 @@ def test_contact_sheet_visible_readback_onion_skin_and_large_pixel_budget(new_sp
     first = tmp_path / "normal_potion.aseprite"
     second = tmp_path / "splash_potion.aseprite"
     ref_png = tmp_path / "vanilla_potion.png"
+    gif = tmp_path / "animated.gif"
     saved_sheet = tmp_path / "set_sheet.png"
 
     run(canvas.create_canvas(4, 4, filename=str(first), initial_layers=["ink"]))
@@ -625,16 +682,22 @@ def test_contact_sheet_visible_readback_onion_skin_and_large_pixel_budget(new_sp
     run(canvas.create_canvas(4, 4, filename=str(second), initial_layers=["ink"]))
     run(sprite_map.draw_sprite_maps(filename=str(second), maps=[{"layer_name": "ink", "frame_index": 1, "rows": ["CC"], "palette": {"C": "#0000ff"}}]))
     Image.new("RGBA", (4, 4), (255, 255, 0, 255)).save(ref_png)
+    Image.new("RGB", (4, 4), "#123456").save(gif)
 
     state.set_active_file(str(first))
     observed = _observe_execution(monkeypatch)
     multi = payload(run(review.review_contact_sheet(
-        filenames=[str(first), str(second), str(ref_png)],
-        backgrounds=["mc_hud", "mc_slot"], scale=4, save_preview_to=str(saved_sheet),
+        filenames=[str(first), str(second), str(ref_png), str(gif)],
+        backgrounds=["mc_hud", "mc_slot"], scale="auto", save_preview_to=str(saved_sheet),
     )))
     assert observed["processes"] == 1 and state.get_active_file() == str(first)
-    assert [e["label"] for e in multi["entries"]] == ["normal_potion", "splash_potion", "vanilla_potion"]
+    assert [e["label"] for e in multi["entries"]] == ["normal_potion", "splash_potion", "vanilla_potion", "animated"]
     assert Path(multi["saved_preview_png"]) == saved_sheet and saved_sheet.is_file()
+    assert multi["preview_scale"] == 16
+    with Image.open(saved_sheet) as sheet:
+        for entry, rgb in zip(multi["entries"], ["ff0000", "0000ff", "ffff00", "123456"], strict=True):
+            for box in entry["content_boxes"]:
+                assert sheet.getpixel((box["x"], box["y"])) == (*bytes.fromhex(rgb), 255)
 
     observed["processes"] = 0
     assert [e["frame"] for e in payload(run(review.review_contact_sheet(filename=str(first), frame_indices=[1, 2], scale=4)))["entries"]] == [1, 2]

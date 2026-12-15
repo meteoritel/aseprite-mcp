@@ -49,6 +49,7 @@ import json
 import os
 from dataclasses import dataclass, field
 
+from fontTools.ttLib import TTFont, TTLibError
 from PIL import Image, ImageDraw, ImageFont
 
 FONT_DIR = os.path.expanduser("~/.aseprite-mcp/fonts")
@@ -253,6 +254,23 @@ class TrueTypeFont:
         self.path = path
         self.name = os.path.splitext(os.path.basename(path))[0]
 
+    def open(self, size: int) -> ImageFont.FreeTypeFont:
+        try:
+            return ImageFont.truetype(self.path, size, index=0)
+        except OSError as exc:
+            raise FontError(f"Could not load font {self.path}: {exc}") from exc
+
+    def missing_characters(self, text: str) -> set[str]:
+        # Check the same face Pillow renders. A missing glyph can still produce a visible box.
+        try:
+            with TTFont(self.path, fontNumber=0, lazy=True) as face:
+                cmap = face.getBestCmap()
+                if cmap is None:
+                    raise FontError(f"Font {self.path} has no Unicode character map")
+                return {char for char in set(text) if ord(char) not in cmap}
+        except (OSError, TTLibError) as exc:
+            raise FontError(f"Could not read glyphs in {self.path}: {exc}") from exc
+
     def layout(
         self,
         text: str,
@@ -261,10 +279,7 @@ class TrueTypeFont:
         antialias: bool = False,
         threshold: int = 128,
     ) -> tuple[set[Point], int]:
-        try:
-            font = ImageFont.truetype(self.path, size)
-        except OSError as exc:
-            raise FontError(f"Could not load font {self.path}: {exc}") from exc
+        font = self.open(size)
 
         if not letter_spacing:
             return self._raster(font, text, antialias, threshold)

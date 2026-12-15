@@ -66,6 +66,25 @@ def test_batch_grid_diagnostics_aggregate_errors_majority_width_and_long_excerpt
         assert fragment in str(exc.value)
 
 
+def test_grid_diagnostics_distinguish_missing_and_replaced_palettes_and_bound_samples(tmp_path):
+    project = tmp_path / "dummy.aseprite"
+    project.touch()
+    patch = {"layer_name": ["art", "base"], "frame_index": 3, "rows": ["XY", "X.."]}
+    missing = failure(sprite_map.draw_sprite_maps(filename=str(project), maps=[patch]))
+    assert 'maps[0] (layer_name=["art", "base"]) frame_index=3' in missing
+    assert "rows[0] as reference" in missing and "rows[1] has 3" in missing
+    assert "shared top-level palette" in missing and '{"palette": {"X": "#8B5A2B", "Y": "#F2C48D"}}' in missing
+    assert "Unknown character" not in missing
+
+    many = failure(sprite_map.draw_sprite_maps(
+        filename=str(project), palette={"X": "#abc"},
+        maps=[patch | {"palette": {}, "rows": ["XXXXXXYZABC"]}],
+    ))
+    assert many.count("Unknown character 'X'") == 1 and "(6 occurrence(s))" in many
+    assert "column 4" in many and "column 5" not in many
+    assert "11 unknown cell(s) across 6 symbol(s)" in many and "palette is empty" in many
+
+
 def test_pixel_metrics_distinguish_holes_touching_edges_hidden_rgb_and_half_axes():
     clear, hidden, black, semi = (0, 0, 0, 0), (200, 80, 20, 0), (10, 10, 10, 255), (10, 10, 10, 128)
     pixels = [

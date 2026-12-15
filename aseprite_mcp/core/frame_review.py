@@ -30,7 +30,7 @@ from .preview_render import (
 from .region_read import region_pixels
 from .results import PixelChanges, SpriteMap
 from .review_snapshots import ReviewBaseline, ReviewSnapshots
-from .sprite_grid import SpriteMapCapacityError, compare_region_pixels, decode_sprite_map, encode_sprite_map, parse_sprite_map
+from .sprite_grid import SpriteMapCapacityError, compare_region_pixels, decode_sprite_map, encode_sprite_map, parse_grid_palette
 from .state import get_review_directory, prepare_filename, preview_png_path
 
 
@@ -241,9 +241,7 @@ def prepare_frame_review(
             raise ToolError("External raster images only support frame_index=1")
 
     if options.palette is not None:
-        _, error = parse_sprite_map(["."], options.palette, ".")
-        if error:
-            raise ToolError(error)
+        parse_grid_palette(options.palette, ".")
     baseline: FrameReviewSnapshot | ReviewBaseline | None = options.before
     if options.before_id is not None:
         if cache is None:

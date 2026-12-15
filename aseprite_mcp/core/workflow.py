@@ -6,7 +6,7 @@ from collections.abc import Mapping
 import json
 from typing import TYPE_CHECKING, Any
 
-from ..tool_catalog import TOOL_CATALOG
+from ..tool_catalog import TOOL_CATALOG, sprite_map_example
 from .contracts import LayerPath, NextStep
 from .gif import is_gif
 from .image_read import is_raster_image
@@ -30,20 +30,27 @@ def _next_step(
 
 def _edit_target_next(
     filename: str, frame: int, layer_path: LayerPath | None, *, review: FrameReview | None = None,
+    stored_colors: list[str] | None = None,
 ) -> NextStep:
     if layer_path is None:
         return _next_step("get_sprite_info", when="choose a drawable layer in the project",
                           args={"filename": filename})
 
     args: dict[str, Any] = {"filename": filename}
-    layer = json.dumps(layer_path, ensure_ascii=False)
-    when = f"provide maps with rows and palette for layer_name={layer}, frame_index={frame}"
     if review is not None:
         args["review"] = _review_target(review)
-        if review.cel is not None and review.cel.edit is not None:
-            when = "modify a copy of cel.edit and pass maps=[cel.edit] with its palette"
-        elif any(cel.edit is not None for cel in review.cels):
-            when = "supply maps with modified copies of the selected cels' non-null edit grids and palettes"
+
+    if review is not None and review.cel is not None and review.cel.edit is not None:
+        when = "modify a copy of cel.edit and pass maps=[cel.edit] with its palette"
+    elif review is not None and any(cel.edit is not None for cel in review.cels):
+        when = "supply maps with modified copies of the selected cels' non-null edit grids and palettes"
+    else:
+        example = sprite_map_example(layer_path, frame, stored_colors)
+        when = (
+            "Template only. Set rows and character colors before calling. A map palette replaces the shared "
+            "mapping. The stored project palette supplies no characters.\n"
+            + json.dumps({**args, **example}, ensure_ascii=False)
+        )
     return _next_step("draw_sprite_maps", when=when, args=args, missing=("maps",))
 
 
@@ -158,7 +165,7 @@ def build_next_steps(
 
     if tool_name == "create_canvas":
         return [
-            _edit_target_next(data.filename, 1, initialized_layer),
+            _edit_target_next(data.filename, 1, initialized_layer, stored_colors=arguments["palette"]),
             _next_step(
                 "add_frames",
                 when="choose how many frames to add for animation",

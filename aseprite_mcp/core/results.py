@@ -171,7 +171,10 @@ class SpriteMapResult(ContractModel):
 
 
 class SpriteMapReceipt(EditReceipt, SpriteMapResult):
-    pass
+    layer_paths: list[list[str]] = Field(
+        description="Targets changed by individual patches in a committed batch, including later reversals. "
+                    "Empty when unchanged. See patches for each edit and get_sprite_info for the layer tree.",
+    )
 
 
 class PixelChanges(TypedDict):

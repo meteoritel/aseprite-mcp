@@ -45,6 +45,25 @@ Establish large lit, middle, and shadow planes before adding texture. Temporaril
   - `isolated`: Review reported coordinates before cleaning. Keep intentional isolated pixels (eye glints, metal rivets, stars, 1px speculars). Only call `call_tool` -> `clean_isolated_pixels` with an explicit `layer_name` (and tight `region` on larger canvases) with `protect_diagonals=true` to remove genuine stray noise.
 - **Localized edit boundaries**: Keep `filename`, `frame_index`, `region`, and cel selection consistent when reviewing with `before_id`. Confirm reported `changes` stay inside the requested edit area and original thickness is preserved.
 
+### Contact sheets
+
+Compare original projects directly with `review_contact_sheet`. Fixed `scale` (default 8) preserves relative source dimensions. Use `scale="auto"` to fit the sheet with the largest common integer from 1 to 16. For equally sized display areas, omit `scale` and set `panel_size` in output pixels. Each image scales by a whole number up to 16×. Choose a panel at least as large as the longest source edge.
+
+```json
+{
+  "filenames": ["D:/art/small.aseprite", "D:/art/medium.aseprite", "D:/art/large.aseprite"],
+  "labels": ["鲸鱼 16", "末影 32", "星光 64"],
+  "label_font": "C:/Windows/Fonts/msyh.ttc",
+  "panel_size": 256,
+  "backgrounds": ["dark", "light"],
+  "save_preview_to": "D:/art/comparison.png"
+}
+```
+
+Use a locally installed font covering the labels. Find names with `call_tool(name="list_text_fonts", arguments={})`. Font collections use the first face. Without a font the built-in titles use uppercase bitmap glyphs. If automatic titles need missing glyphs, match the numbered `display_label` to the original `label` in each entry.
+
+`columns` caps the pieces per group. Each group repeats the same pieces in background order. Read `preview_width` and `preview_height` for the PNG size. Each entry gives its source dimensions, `effective_scale` and `content_boxes` in background order. Mixed scales return `preview_scale=null`. If even 1× exceeds the budget, split the sources or backgrounds.
+
 ## Gate 4: Repeating Tiles & Asset Variants
 
 - **Repeating surfaces (tiles & seamless backgrounds)**:

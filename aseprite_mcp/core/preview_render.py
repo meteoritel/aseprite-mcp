@@ -1,23 +1,41 @@
-"""Pure-Pillow preview compositing, pixel coordinate grids, and contact sheets."""
+"""Preview compositing, pixel coordinate grids, and contact sheets."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
 from typing import Annotated, Any, Literal
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field, StrictInt
+from pydantic import Field, StrictInt, ValidationError, WrapValidator
 
 from .colors import encode_srgb_channel, parse_hex_color, relative_luminance
+from .contracts import Region
+from .fonts import FontError, TrueTypeFont, load_font
 
 DEFAULT_PREVIEW_SCALE = 8
 AUTO_PREVIEW_MAX_EDGE = 1152
 AUTO_PREVIEW_MAX_PIXELS = 1_048_576
 _PREVIEW_PADDING = 8
 _PREVIEW_HEADER = 13
+MAX_SHEET_SCALE = 16
 
-type PreviewScale = Annotated[StrictInt, Field(ge=1, le=DEFAULT_PREVIEW_SCALE)] | Literal["auto"]
+
+def _validate_preview_scale(value, handler):
+    try:
+        return handler(value)
+    except ValidationError as exc:
+        raise ValueError(
+            f'Use an integer from 1 to {DEFAULT_PREVIEW_SCALE} or "auto", e.g. '
+            f'"preview_scale": {DEFAULT_PREVIEW_SCALE} or "preview_scale": "auto".'
+        ) from exc
+
+
+type PreviewScale = Annotated[
+    Annotated[StrictInt, Field(ge=1, le=DEFAULT_PREVIEW_SCALE)] | Literal["auto"],
+    WrapValidator(_validate_preview_scale),
+]
+type SheetScale = Annotated[StrictInt, Field(ge=1, le=MAX_SHEET_SCALE)] | Literal["auto"]
 type ThumbnailSize = Annotated[StrictInt, Field(ge=1)] | Literal["native"]
 type DiagnosticView = Literal["silhouette", "grayscale"]
 type PreviewView = Literal["color", "silhouette", "grayscale", "tile"]
@@ -96,13 +114,6 @@ class ParsedBackground:
     label: str
     kind: str  # "transparent" | "checker" | "solid"
     rgba: tuple[int, int, int, int] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ContactSheetItem:
-    label: str
-    size: tuple[int, int]
-    rgba: bytes
 
 
 def parse_background(spec: str) -> ParsedBackground:
@@ -232,27 +243,6 @@ def _apply_grid_and_ruler(canvas: Image.Image, size: tuple[int, int], scale: int
         _draw_bitmap_text(framed, tx, ty, text, _CHROME_MUTED)
 
     return framed
-
-
-def render_sprite_panel(
-    rgba: bytes | None,
-    size: tuple[int, int],
-    *,
-    scale: int = 8,
-    background: ParsedBackground | None = None,
-    show_grid: bool = False,
-    origin: tuple[int, int] = (0, 0),
-) -> Image.Image:
-    """Render one scaled RGBA sprite onto a background with optional pixel grid."""
-    bg = background or ParsedBackground(label="transparent", kind="transparent")
-    sprite = Image.new("RGBA", size) if rgba is None else Image.frombytes("RGBA", size, rgba)
-    scaled_size = (size[0] * scale, size[1] * scale)
-    scaled = sprite.resize(scaled_size, Image.Resampling.NEAREST)
-
-    canvas = _composite_background(scaled, bg, scale)
-    if show_grid:
-        return _apply_grid_and_ruler(canvas, size, scale, bg, origin)
-    return canvas
 
 
 def _composite_background(sprite: Image.Image, bg: ParsedBackground, scale: int = 1) -> Image.Image:
@@ -430,81 +420,193 @@ def plan_frame_preview(
     raise PreviewBudgetError(message, metrics)
 
 
-def render_contact_sheet(
-    items: list[ContactSheetItem],
-    *,
-    scale: int = 8,
-    backgrounds: list[ParsedBackground] | None = None,
-    show_grid: bool = False,
-    columns: int | None = None,
-) -> Image.Image:
-    """Stitch multiple sprites side-by-side with aligned baselines and crisp labels."""
-    resolved_bgs = backgrounds or [ParsedBackground(label="transparent", kind="transparent")]
-    pad = 8
-    header_h = 14
+@dataclass(frozen=True, slots=True)
+class SheetTitles:
+    labels: list[str]
+    font: ImageFont.FreeTypeFont | None
+    boxes: list[tuple[int, int, int, int]]
+    baseline: int
+    height: int
+    width: int
+    numbered: bool
 
-    if len(resolved_bgs) > 1:
-        # One horizontal row per background so all items stay aligned vertically and horizontally.
-        row_label_w = max(_measure_bitmap_text(bg.label) for bg in resolved_bgs) + 10
-        rendered_rows = [
-            [
-                render_sprite_panel(item.rgba, item.size, scale=scale, background=bg, show_grid=show_grid)
-                for item in items
-            ]
-            for bg in resolved_bgs
-        ]
-        cell_w = max(panel.width for row in rendered_rows for panel in row)
-        cell_w = max(cell_w, 40)
-        cell_h = max(panel.height for row in rendered_rows for panel in row)
-        total_w = pad + row_label_w + len(items) * (cell_w + pad)
-        total_h = pad + header_h + len(resolved_bgs) * (cell_h + pad)
+    def draw(self, sheet: Image.Image, index: int, x: int, y: int, width: int) -> None:
+        label = self.labels[index]
+        left, _, right, _ = self.boxes[index]
+        start = x + (width - (right - left)) // 2
+        if self.font is not None:
+            ImageDraw.Draw(sheet).text(
+                (start - left, y + self.baseline), label, font=self.font, anchor="ls", fill=_CHROME_TEXT,
+            )
+        elif label:
+            title = Image.new("RGBA", (_measure_bitmap_text(label), 5), _CHROME_HEADER)
+            _draw_bitmap_text(title, 0, 0, label, _CHROME_TEXT)
+            sheet.paste(title.resize((right, 10), Image.Resampling.NEAREST), (start, y + 4))
 
-        sheet = Image.new("RGBA", (total_w, total_h), _CHROME_BG)
+
+def measure_sheet_titles(labels: list[str], label_font: str | None, *, automatic: bool) -> SheetTitles:
+    """Resolve coverage and baseline extents once, independently of sprite magnification."""
+    font = None
+    numbered = False
+    if label_font is not None:
+        try:
+            face = load_font(label_font)
+            if not isinstance(face, TrueTypeFont):
+                raise ToolError("label_font requires a TrueType or OpenType font (.ttf, .otf or .ttc)")
+            font = face.open(16)
+            missing = face.missing_characters("".join(labels))
+        except FontError as exc:
+            raise ToolError(f"Invalid label_font: {exc}") from exc
+        displayed = labels
+    else:
+        displayed = [label.upper() for label in labels]
+        missing = set("".join(displayed)).difference(_GLYPHS_3X5)
+        if missing and automatic:
+            displayed = [f"#{index}" for index in range(1, len(labels) + 1)]
+            numbered = True
+
+    if missing and not numbered:
+        unsupported = "".join(sorted(missing)[:12])
+        raise ToolError(
+            f"Missing label glyphs {unsupported!r}. Set label_font to a .ttf/.otf/.ttc with these characters "
+            "or provide labels using letters A-Z and digits."
+        )
+
+    if font is None:
+        boxes = [(0, -10, 2 * _measure_bitmap_text(label), 0) for label in displayed]
+    else:
+        boxes = [font.getbbox(label, anchor="ls") for label in displayed]
+    top = min(box[1] for box in boxes)
+    bottom = max(box[3] for box in boxes)
+    width = max(right - left for left, _, right, _ in boxes)
+    return SheetTitles(displayed, font, boxes, 4 - top, bottom - top + 8, width + 8, numbered)
+
+
+@dataclass(frozen=True, slots=True)
+class SheetPanel:
+    scale: int
+    x: int
+    header_y: int
+    ruler: tuple[int, int]
+    content_boxes: list[Region]
+
+
+@dataclass(frozen=True, slots=True)
+class ContactSheetLayout:
+    size: tuple[int, int]
+    columns: int
+    cell_width: int
+    cell_height: int
+    legend_width: int
+    panels: list[SheetPanel]
+    titles: SheetTitles
+    backgrounds: list[ParsedBackground]
+    show_grid: bool
+
+    @property
+    def common_scale(self) -> int | None:
+        scales = {panel.scale for panel in self.panels}
+        return self.panels[0].scale if len(scales) == 1 else None
+
+    def render(self, sprites: list[Image.Image]) -> Image.Image:
+        sheet = Image.new("RGBA", self.size, _CHROME_BG)
         draw = ImageDraw.Draw(sheet)
-        for col_idx, item in enumerate(items):
-            x0 = pad + row_label_w + col_idx * (cell_w + pad)
-            draw.rectangle((x0, pad, x0 + cell_w - 1, pad + header_h - 1), fill=_CHROME_HEADER)
-            _draw_bitmap_text(sheet, x0 + 3, pad + 4, item.label, _CHROME_TEXT, max_width=cell_w - 6)
+        for index, (sprite, placement) in enumerate(zip(sprites, self.panels, strict=True)):
+            x, header_y = placement.x, placement.header_y
+            top = header_y + self.titles.height + 1
+            draw.rectangle((x - 1, header_y, x + self.cell_width, top - 2), fill=_CHROME_HEADER)
+            self.titles.draw(sheet, index, x, header_y, self.cell_width)
 
-        for row_idx, (bg, row_panels) in enumerate(zip(resolved_bgs, rendered_rows, strict=True)):
-            y0 = pad + header_h + row_idx * (cell_h + pad)
-            draw.rectangle((pad, y0, pad + row_label_w - 4, y0 + cell_h - 1), fill=_CHROME_HEADER, outline=_CHROME_BORDER)
-            _draw_bitmap_text(sheet, pad + 3, y0 + max(2, (cell_h - 5) // 2), bg.label, _CHROME_MUTED, max_width=row_label_w - 8)
-            for col_idx, panel in enumerate(row_panels):
-                x0 = pad + row_label_w + col_idx * (cell_w + pad)
-                draw.rectangle((x0, y0, x0 + cell_w - 1, y0 + cell_h - 1), fill=bg.rgba if bg.kind == "solid" and bg.rgba else _CHROME_BG)
-                px = x0 + (cell_w - panel.width) // 2
-                py = y0 + (cell_h - panel.height)  # bottom-align silhouettes for height comparison
-                sheet.paste(panel, (px, py))
-                draw.rectangle((x0, y0, x0 + cell_w - 1, y0 + cell_h - 1), outline=_CHROME_BORDER)
+            first = placement.content_boxes[0]
+            scaled = sprite.convert("RGBA").resize((first.width, first.height), Image.Resampling.NEAREST)
+            ruler_x, ruler_y = placement.ruler
+            for box, bg in zip(placement.content_boxes, self.backgrounds, strict=True):
+                y = box.y + box.height + int(self.show_grid) - self.cell_height
+                if self.legend_width and index % self.columns == 0:
+                    label_y = y + (self.cell_height - 5) // 2
+                    _draw_bitmap_text(sheet, _PREVIEW_PADDING + 3, label_y, bg.label, _CHROME_MUTED)
+
+                # PIL outlines occupy their boundary pixels. Reserve one pixel outside the full panel.
+                draw.rectangle(
+                    (x - 1, y - 1, x + self.cell_width, y + self.cell_height),
+                    fill=bg.rgba if bg.kind == "solid" else _CHROME_BG, outline=_CHROME_BORDER,
+                )
+                panel = _composite_background(scaled, bg, placement.scale)
+                if self.show_grid:
+                    panel = _apply_grid_and_ruler(panel, sprite.size, placement.scale, bg, (0, 0))
+                sheet.paste(panel, (box.x - ruler_x, box.y - ruler_y))
         return sheet
 
-    bg = resolved_bgs[0]
-    panels = [
-        (item.label, render_sprite_panel(item.rgba, item.size, scale=scale, background=bg, show_grid=show_grid))
-        for item in items
-    ]
-    col_count = min(len(panels), columns) if columns else min(len(panels), 6)
-    row_count = math.ceil(len(panels) / col_count)
-    cell_w = max(max(panel.width for _, panel in panels), 40)
-    cell_h = max(panel.height for _, panel in panels)
-    slot_h = header_h + cell_h
-    total_w = pad + col_count * (cell_w + pad)
-    total_h = pad + row_count * (slot_h + pad)
 
-    sheet = Image.new("RGBA", (total_w, total_h), _CHROME_BG)
-    draw = ImageDraw.Draw(sheet)
-    for idx, (label, panel) in enumerate(panels):
-        row_idx, col_idx = divmod(idx, col_count)
-        x0 = pad + col_idx * (cell_w + pad)
-        y0 = pad + row_idx * (slot_h + pad)
-        draw.rectangle((x0, y0, x0 + cell_w - 1, y0 + header_h - 1), fill=_CHROME_HEADER)
-        _draw_bitmap_text(sheet, x0 + 3, y0 + 4, label, _CHROME_TEXT, max_width=cell_w - 6)
-        body_y = y0 + header_h
-        if bg.kind == "solid" and bg.rgba is not None:
-            draw.rectangle((x0, body_y, x0 + cell_w - 1, body_y + cell_h - 1), fill=bg.rgba)
-        px = x0 + (cell_w - panel.width) // 2
-        py = body_y + (cell_h - panel.height)
-        sheet.paste(panel, (px, py))
-        draw.rectangle((x0, y0, x0 + cell_w - 1, body_y + cell_h - 1), outline=_CHROME_BORDER)
-    return sheet
+def plan_contact_sheet(
+    sizes: list[tuple[int, int]], *, titles: SheetTitles, backgrounds: list[ParsedBackground],
+    show_grid: bool, columns: int | None, scale: SheetScale | None, panel_size: int | None,
+) -> ContactSheetLayout:
+    """Fit the whole sheet, keeping every background of a group aligned."""
+    pad = _PREVIEW_PADDING
+    legend = 0
+    if len(backgrounds) > 1:
+        legend = max(_measure_bitmap_text(bg.label) for bg in backgrounds) + 10
+    default_columns = len(sizes) if legend else 6
+    max_columns = min(len(sizes), columns or default_columns)
+    rulers = [_ruler_margins(height, 0) if show_grid else (0, 0) for _, height in sizes]
+    rim = 1 if show_grid else 0
+
+    def measure(scales: list[int]) -> ContactSheetLayout | None:
+        cell_w = max(40, titles.width)
+        cell_h = 5 if legend else 1
+        for (width, height), factor, (left, top) in zip(sizes, scales, rulers, strict=True):
+            cell_w = max(cell_w, (panel_size or width * factor) + left + rim)
+            cell_h = max(cell_h, (panel_size or height * factor) + top + rim)
+
+        column_pitch, row_pitch = cell_w + 2 + pad, cell_h + 2 + pad
+        group_h = titles.height + len(backgrounds) * row_pitch
+        for count in range(max_columns, 0, -1):
+            w = pad + legend + count * column_pitch
+            h = pad + math.ceil(len(sizes) / count) * group_h
+            if max(w, h) <= AUTO_PREVIEW_MAX_EDGE and w * h <= AUTO_PREVIEW_MAX_PIXELS:
+                break
+        else:
+            return None
+
+        panels = []
+        for index, ((width, height), factor, ruler) in enumerate(zip(sizes, scales, rulers, strict=True)):
+            group, column = divmod(index, count)
+            x = pad + legend + column * column_pitch + 1
+            header_y = pad + group * group_h
+            art_w, art_h = width * factor, height * factor
+            art_x = x + (cell_w - art_w - ruler[0] - rim) // 2 + ruler[0]
+            art_y = header_y + titles.height + 1 + cell_h - art_h - rim
+            boxes = [
+                Region(x=art_x, y=art_y + band * row_pitch, width=art_w, height=art_h)
+                for band in range(len(backgrounds))
+            ]
+            panels.append(SheetPanel(factor, x, header_y, ruler, boxes))
+        return ContactSheetLayout((w, h), count, cell_w, cell_h, legend, panels, titles, backgrounds, show_grid)
+
+    if panel_size is not None:
+        longest = max(max(size) for size in sizes)
+        if longest > panel_size:
+            raise ToolError(f"An item cannot fit at 1x. Use panel_size >= {longest} or select a smaller source.")
+        factors = [min(MAX_SHEET_SCALE, panel_size // max(size)) for size in sizes]
+        layout = measure(factors)
+        if layout is None:
+            raise ToolError("Contact sheet exceeds the image budget. Reduce panel_size, split items/backgrounds or use scale='auto'.")
+        return layout
+
+    requested = DEFAULT_PREVIEW_SCALE if scale is None else scale
+    maximum = MAX_SHEET_SCALE if requested == "auto" else requested
+    for candidate in range(maximum, 0, -1):
+        layout = measure([candidate] * len(sizes))
+        if layout is None:
+            continue
+        if requested != "auto" and candidate < requested:
+            raise ToolError(
+                f"Contact sheet exceeds the image budget at {requested}x. Retry with scale={candidate} "
+                f"({layout.size[0]}x{layout.size[1]}) or split items/backgrounds."
+            )
+        return layout
+    raise ToolError(
+        "Contact sheet exceeds the image budget even at 1x. Split items or backgrounds, shorten labels, "
+        "omit the grid or use smaller sources."
+    )

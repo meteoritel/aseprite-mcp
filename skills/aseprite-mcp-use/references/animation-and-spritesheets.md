@@ -28,7 +28,7 @@ Choose hand-drawn pixel frames vs. procedural cel motion based on the movement:
 
 Run animation checks in order before exporting:
 
-1. **Keyframe strip & silhouette clarity**. Call `review_contact_sheet(filename=..., frame_indices=[...], backgrounds=["dark", "light", "checker"], scale=1)` to inspect proportions, outline weight, and silhouette readability. `scale` takes an integer from 1 to 16. For longer timelines, review up to 16 frames per sheet.
+1. **Keyframe strip & silhouette clarity**. Call `review_contact_sheet(filename=..., frame_indices=[...], backgrounds=["dark", "light", "checker"], scale=1)` to inspect proportions, outline weight, and silhouette readability. `scale` takes an integer from 1 to 16 or `"auto"`. For longer timelines, review up to 16 frames per sheet.
 2. **Motion arc & anchor drift**: Call `call_tool` -> `render_onion_skin(frame_index=..., before=1, after=1, scale=4, ghost_opacity=100)` on key breakdown frames. Inspect the inline PNG for motion arcs and grounded anchors. Supply `output_filename` to keep a copy after the session.
 3. **Frame-to-frame & loop seam check**: Call `call_tool` -> `compare_frames(frame_a=..., frame_b=...)` on adjacent frames and on `(last_frame, first_frame)` to confirm zero accidental duplicate frames, clean loop wrap-around, and bounded `changed_bounds`.
 4. **Structural timeline QA** (for complex multi-layer/multi-tag sprites, `call_tool`):

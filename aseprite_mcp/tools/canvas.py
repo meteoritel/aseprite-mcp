@@ -131,7 +131,9 @@ async def create_canvas(
     return ToolOutput(
         summary=f"Canvas created: {filename} ({notice}).",
         data=receipt,
-        next=build_next_steps("create_canvas", data=receipt, initialized_layer=creation.first_image_layer),
+        next=build_next_steps(
+            "create_canvas", arguments={"palette": palette}, data=receipt, initialized_layer=creation.first_image_layer,
+        ),
     )
 
 async def add_layer(filename: str = "", *, layer_name: str, group: LayerRef = "") -> ToolOutput[EditReceipt]:

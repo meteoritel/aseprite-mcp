@@ -8,12 +8,14 @@ from typing import Literal
 from .core import concurrency as locks
 from .core.contracts import (
     CONTACT_SHEET_FILE_PATHS,
+    CONTACT_SHEET_SIZE,
     CONTACT_SHEET_SOURCE,
     OFFSET_LAYER_SELECTION,
     REVIEW_BASELINE,
     REVIEW_BATCH_BASELINE,
     REVIEW_LAYER_SELECTION,
     ExclusiveArguments,
+    LayerPath,
 )
 
 
@@ -54,6 +56,14 @@ class ToolSpec:
     @property
     def invocation(self) -> Literal["direct", "call_tool"]:
         return "direct" if self.tier == "core" else "call_tool"
+
+
+def sprite_map_example(layer: LayerPath, frame: int, stored_colors: list[str] | None = None) -> dict:
+    color = stored_colors[0] if stored_colors else "#8B5A2B"
+    return {
+        "palette": {"A": color},
+        "maps": [{"layer_name": layer, "frame_index": frame, "rows": ["A"]}],
+    }
 
 
 _TOOLS = (
@@ -441,8 +451,11 @@ _TOOLS = (
         resources=locks.lock_edit_review,
         terms=("绘制", "修改", "局部修补", "擦除", "批量", "字符网格", "色板同步", "pixel grid", "patch", "sprite map"),
         examples=(
+            sprite_map_example(["base"], 1),
             {"maps": [{"layer_name": "ink", "frame_index": 1, "rows": ["B."], "palette": {"B": "#F2C48D"},
                        "erase_transparent": True, "create_if_missing": False}]},
+            {"maps": [{"layer_name": ["base"], "frame_index": 1, "x": 4, "y": 3, "rows": ["...", "..."],
+                       "palette": {}, "erase_transparent": True, "create_if_missing": False}]},
             {
                 "palette": {"A": "#8B5A2B", "B": "#F2C48D"},
                 "sync_palette": True,
@@ -496,13 +509,14 @@ _TOOLS = (
         effect_note="Only save_preview_to persists a PNG.",
         distinction="Arrange multiple files, frames or slices side by side.",
         resources=locks.lock_contact_sheet,
-        exclusive_arguments=(CONTACT_SHEET_SOURCE, CONTACT_SHEET_FILE_PATHS),
+        exclusive_arguments=(CONTACT_SHEET_SOURCE, CONTACT_SHEET_FILE_PATHS, CONTACT_SHEET_SIZE),
         terms=(
             "拼图", "联系表", "横排", "并排", "套装对比", "多图对比", "参考图", "多帧对比", "切片对比", "PNG预览", "contact sheet",
             "side by side", "compare", "hud", "reference image", "png preview",
         ),
         examples=(
-            {"frame_indices": [1, 2]},
+            {"frame_indices": [1, 2], "scale": "auto"},
+            {"filenames": ["small.aseprite", "large.aseprite"], "panel_size": 256},
             {
                 "filenames": ["D:/art/potion.aseprite", "D:/art/splash_potion.aseprite", "D:/art/vanilla_potion.png"],
                 "backgrounds": ["mc_hud", "mc_slot"],

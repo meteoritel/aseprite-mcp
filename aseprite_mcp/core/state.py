@@ -1,8 +1,8 @@
 """Session-level active sprite tracking and filename resolution.
 
-Each stdio session works on one sprite file at a time. The first call that
-names a file — create_canvas, or any tool given an explicit filename —
-anchors it as the active file; later calls may then omit `filename`.
+Each stdio session has one active file. Project tools can bind an explicit
+path on resolution or after a successful operation. Calls that omit
+`filename` use the active file captured before lock acquisition.
 
 `prepare_filename()` is the single entry point every tool uses to turn the
 user-supplied `filename` argument into a validated absolute path, so files

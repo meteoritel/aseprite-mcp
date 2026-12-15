@@ -658,11 +658,14 @@ def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
 
         contact = call(send, receive, "review_contact_sheet", {"filenames": [str(preview)], "frame_index": 3, "scale": 2})
         assert not contact.get("isError"), contact
-        assert contact["structuredContent"]["data"]["entries"][0]["frame"] == 3
+        entry, = contact["structuredContent"]["data"]["entries"]
+        assert entry["frame"] == 3
+        box, = entry["content_boxes"]
+        assert (box["width"], box["height"]) == (24, 8)
         [panel] = [base64.b64decode(item["data"]) for item in contact["content"] if item["type"] == "image"]
         with Image.open(BytesIO(panel)) as sheet:
-            assert sheet.getpixel((36, 25)) == (255, 0, 0, 255)
-            assert sheet.getpixel((20, 25))[3] == 0
+            assert sheet.getpixel((box["x"] + 20, box["y"] + 3)) == (255, 0, 0, 255)
+            assert sheet.getpixel((box["x"] + 4, box["y"] + 3))[3] == 0
         missing_frame = call(send, receive, "review_contact_sheet", {"filenames": [str(preview)], "frame_index": 4})
         assert missing_frame["isError"] and "out of range" in missing_frame["content"][0]["text"]
         collision = call(send, receive, "call_tool", {"name": "export_animation_gifs", "arguments": {

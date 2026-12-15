@@ -188,6 +188,7 @@ CONTACT_SHEET_FILE_PATHS = ExclusiveArguments(
     ("filenames", "filename"), "Do not pass filename together with filenames",
     empty_string_is_absent="filename",
 )
+CONTACT_SHEET_SIZE = ExclusiveArguments(("scale", "panel_size"), "Choose either scale or panel_size")
 REVIEW_LAYER_SELECTION = ExclusiveArguments(("layer_name", "layer_names"), "Choose either layer_name or layer_names")
 REVIEW_BASELINE = ExclusiveArguments(("before", "before_id"), "Choose either before or before_id")
 REVIEW_BATCH_BASELINE = ExclusiveArguments(("before", "layer_names"), "Use before_id with layer_names")

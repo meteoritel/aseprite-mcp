@@ -1,11 +1,12 @@
 """Pure character-grid parsing, mirrored painting and exact RGBA encoding."""
 
 from collections import Counter
+from dataclasses import dataclass
 import json
 from typing import Any, Dict, List
 from mcp.server.mcpserver.exceptions import ToolError
 from .colors import parse_hex_color
-from .contracts import Region, SpriteLayerRule
+from .contracts import BatchSpriteMapEdit, Region, SpriteLayerRule
 from .results import PixelChanges
 
 _AUTO_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -17,15 +18,15 @@ class SpriteMapCapacityError(ToolError):
 
 
 def decode_sprite_map(rows, palette, transparent, region: Region) -> bytes:
-    parsed, error = parse_sprite_map(rows, palette, transparent)
-    if error:
-        raise ToolError(f"Invalid before grid: {error}")
-    width, height, cells = parsed
-    if (width, height) != (region.width, region.height):
+    try:
+        grid = parse_sprite_map(rows, palette, transparent)
+    except ToolError as exc:
+        raise ToolError(f"Invalid before grid: {exc}") from exc
+    if (grid.width, grid.height) != (region.width, region.height):
         raise ToolError("Before grid dimensions must match the review region")
-    pixels = bytearray(width * height * 4)
-    for x, y, rgba in cells:
-        start = (y * width + x) * 4
+    pixels = bytearray(grid.width * grid.height * 4)
+    for x, y, rgba in grid.cells:
+        start = (y * grid.width + x) * 4
         pixels[start:start + 4] = bytes(rgba)
     return bytes(pixels)
 
@@ -53,127 +54,132 @@ def compare_region_pixels(before: bytes, after: bytes, region: Region) -> PixelC
     }
 
 
-def parse_sprite_map(
-    rows: List[str], palette: Dict[str, str], transparent: str
-) -> tuple[tuple[int, int, List[tuple[int, int, tuple[int, int, int, int]]]] | None, str | None]:
-    """Validate a sprite map and flatten it to (width, height, cells).
+type RGBA = tuple[int, int, int, int]
 
-    Each cell is (col, row, (r, g, b, a)) with col/row relative to the
-    grid's top-left. Every character must be either `transparent` or a key
-    of `palette`, and all rows must be the same length.
 
-    Returns ((width, height, cells), None) on success, or (None, error).
-    """
-    if not rows:
-        return None, "rows must contain at least one row"
-    if not isinstance(transparent, str) or len(transparent) != 1:
-        return None, f"transparent must be a single character, got {transparent!r}"
-    if not isinstance(rows[0], str):
-        return None, f"rows[0] must be a string, got {type(rows[0]).__name__}"
+@dataclass(frozen=True, slots=True)
+class ParsedSpriteMap:
+    width: int
+    height: int
+    colors: dict[str, RGBA]
+    cells: list[tuple[int, int, RGBA]]
 
-    width = len(rows[0])
-    if width == 0:
-        return None, "rows must be non-empty strings"
 
-    colours: Dict[str, tuple[int, int, int, int]] = {}
-    if not isinstance(palette, dict):
-        return None, f"palette must be an object, got {type(palette).__name__}"
+def parse_grid_palette(palette: dict[str, str], transparent: str) -> dict[str, RGBA]:
+    if len(transparent) != 1:
+        raise ToolError(f"transparent must be a single character, got {transparent!r}")
+    colors = {}
     for char, value in palette.items():
-        if not isinstance(char, str) or len(char) != 1:
-            return None, f"palette keys must be single characters, got {char!r}"
+        if len(char) != 1:
+            raise ToolError(f"palette keys must be single characters, got {char!r}")
         if char == transparent:
-            return None, (
-                f"palette must not contain the transparent character "
-                f"{transparent!r} — it is reserved for empty cells"
-            )
+            raise ToolError(f"palette must not contain the transparent character {transparent!r} reserved for empty cells")
         rgba = parse_hex_color(value)
         if rgba is None:
-            return None, f"Invalid colour for palette[{char!r}]: {value!r}"
-        colours[char] = rgba
+            raise ToolError(f"Invalid colour for palette[{char!r}]: {value!r}")
+        colors[char] = rgba
+    return colors
 
+
+def _width_errors(rows: list[str]) -> list[str]:
+    counts = Counter(map(len, rows))
+    width, count = counts.most_common(1)[0]
+    if len(counts) == 1:
+        return [] if width else ["rows must be non-empty strings"]
+
+    if count * 2 > len(rows):
+        reference = f"{count} of {len(rows)} rows have {width} character(s)"
+    else:
+        width = len(rows[0])
+        reference = f"no majority width, using rows[0] as reference ({width} character(s))"
+
+    errors = []
     for index, row in enumerate(rows):
-        if not isinstance(row, str):
-            return None, f"rows[{index}] must be a string, got {type(row).__name__}"
+        if len(row) == width:
+            continue
+        column = min(width, len(row))
+        start, stop = max(0, column - 24), min(len(row), column + 24)
+        label = f"rows[{index}][{start}:{stop}] = "
+        caret = " " * (len(label) + len(json.dumps(row[start:column])) - 1)
+        position = "first missing cell" if len(row) < width else "grid right boundary"
+        errors.append(
+            f"rows must form a rectangle: {reference} but rows[{index}] has {len(row)}\n"
+            f"{label}{json.dumps(row[start:stop])}\n{caret}^ column {column} ({position}, zero-based)"
+        )
+        if len(errors) == _MAX_GRID_DIAGNOSTICS:
+            break
 
-    # When 3+ rows have a clear majority width, diagnose against that width so a typo on rows[0] blames rows[0].
-    expected_width = width
-    majority_count = 0
-    if len(rows) >= 3:
-        counts = Counter(len(row) for row in rows)
-        most_common = counts.most_common(2)
-        if most_common[0][1] > 1 and (len(most_common) == 1 or most_common[0][1] > most_common[1][1]):
-            expected_width, majority_count = most_common[0]
+    remaining = len(rows) - counts[width] - len(errors)
+    if remaining:
+        errors.append(f"... and {remaining} more row width mismatch(es)")
+    return errors
 
-    width_errors: list[str] = []
-    for index, row in enumerate(rows):
-        if len(row) != expected_width:
-            column = min(expected_width, len(row))
-            start, stop = max(0, column - 24), min(len(row), column + 24)
-            label = f"rows[{index}][{start}:{stop}] = "
-            excerpt = json.dumps(row[start:stop])
-            caret = " " * (len(label) + len(json.dumps(row[start:column])) - 1)
-            position = "first missing cell" if len(row) < expected_width else "grid right boundary"
-            if expected_width == width:
-                header = (
-                    f"rows must form a rectangle: rows[0] has {width} character(s) "
-                    f"but rows[{index}] has {len(row)}"
-                )
-            else:
-                header = (
-                    f"rows must form a rectangle: {majority_count} of {len(rows)} rows have {expected_width} character(s) "
-                    f"but rows[{index}] has {len(row)}"
-                )
-            width_errors.append(f"{header}\n{label}{excerpt}\n{caret}^ column {column} ({position}, zero-based)")
-    if width_errors:
-        shown = width_errors[:_MAX_GRID_DIAGNOSTICS]
-        extra = f"\n... and {len(width_errors) - len(shown)} more row width mismatch(es)" if len(width_errors) > len(shown) else ""
-        return None, "\n".join(shown) + extra
 
-    cells: List[tuple[int, int, tuple[int, int, int, int]]] = []
-    unknown_errors: list[str] = []
-    for row_index, row in enumerate(rows):
-        for col_index, char in enumerate(row):
+def parse_sprite_map(rows: list[str], palette: dict[str, str] | None, transparent: str) -> ParsedSpriteMap:
+    """Diagnose independent grid errors before applying any mirror or erase semantics."""
+    if not rows:
+        raise ToolError("rows must contain at least one row")
+    errors = _width_errors(rows)
+    if palette is None:
+        symbols = dict.fromkeys(char for row in rows for char in row if char != transparent)
+        example = dict(zip(symbols, ("#8B5A2B", "#F2C48D")))
+        mapping = json.dumps({"palette": example}, ensure_ascii=False)
+        errors.append(
+            f"Missing palette. Supply a shared top-level palette or a complete palette on this map. "
+            f"Example fragment (set colors for all your symbols): {mapping}. "
+            "The stored project palette does not define characters."
+        )
+        raise ToolError("\n".join(errors))
+
+    try:
+        colors = parse_grid_palette(palette, transparent)
+    except ToolError as exc:
+        raise ToolError("\n".join([*errors, str(exc)])) from exc
+
+    cells = []
+    unknown: Counter[str] = Counter()
+    positions: dict[str, list[str]] = {}
+    for y, row in enumerate(rows):
+        for x, char in enumerate(row):
             if char == transparent:
                 continue
-            rgba = colours.get(char)
-            if rgba is None:
-                if len(unknown_errors) < _MAX_GRID_DIAGNOSTICS:
-                    unknown_errors.append(
-                        f"Unknown character {char!r} at row {row_index}, column {col_index}"
-                    )
-                continue
-            cells.append((col_index, row_index, rgba))
-    if unknown_errors:
-        keys_hint = (
-            f"Available palette keys: {sorted(colours)}"
-            if colours
-            else "palette is empty"
-        )
-        return None, (
-            "; ".join(unknown_errors)
-            + f" — add it to palette, or use {transparent!r} for an empty cell ({keys_hint})"
-        )
+            if char not in colors:
+                unknown[char] += 1
+                if len(unknown) <= _MAX_GRID_DIAGNOSTICS or char in positions:
+                    samples = positions.setdefault(char, [])
+                    if len(samples) < _MAX_GRID_DIAGNOSTICS:
+                        samples.append(f"row {y}, column {x}")
+            elif not errors and not unknown:
+                cells.append((x, y, colors[char]))
 
-    return (width, len(rows), cells), None
+    if unknown:
+        for char, samples in positions.items():
+            errors.append(f"Unknown character {char!r} at {', '.join(samples)} ({unknown[char]} occurrence(s))")
+        keys = f"Available palette keys: {sorted(colors)}" if colors else "palette is empty"
+        errors.append(
+            f"{unknown.total()} unknown cell(s) across {len(unknown)} symbol(s), zero-based. "
+            f"Add the missing symbols to palette or use {transparent!r} for an empty cell ({keys})."
+        )
+    if errors:
+        raise ToolError("\n".join(errors))
+
+    return ParsedSpriteMap(len(rows[0]), len(rows), colors, cells)
 
 
 def compile_layered_sprite(rows: list[str], palette: dict[str, str], layers: list[SpriteLayerRule], transparent: str):
-    parsed, error = parse_sprite_map(rows, palette, transparent)
-    if error:
-        raise ToolError(f"Invalid sprite map: {error}")
-    width, height, cells = parsed
+    grid = parse_sprite_map(rows, palette, transparent)
     stacks = {}
     for index, layer in enumerate(layers):
         for source, target in layer.mapping.items():
             if source not in palette or target not in palette:
                 raise ToolError(f"layers[{index}].mapping[{source!r}] = {target!r}: both must be palette characters distinct from {transparent!r}")
-            rgba = parse_hex_color(palette[target])
+            rgba = grid.colors[target]
             if rgba[3] != 255:
                 raise ToolError(f"layers[{index}].mapping[{source!r}]: palette[{target!r}] must be opaque")
             stacks.setdefault(source, []).append((index, rgba))
 
     pixels_by_layer = [[] for _ in layers]
-    for x, y, rgba in cells:
+    for x, y, rgba in grid.cells:
         symbol = rows[y][x]
         stack = stacks.get(symbol)
         if not stack:
@@ -184,7 +190,7 @@ def compile_layered_sprite(rows: list[str], palette: dict[str, str], layers: lis
             raise ToolError(f"Top layer mapping for {symbol!r} at row {y}, column {x} must preserve its palette colour")
         for index, colour in stack:
             pixels_by_layer[index].append([x, y, *colour])
-    return width, height, pixels_by_layer
+    return grid.width, grid.height, pixels_by_layer
 
 
 def _hex_of(rgba: tuple[int, int, int, int]) -> str:
@@ -221,24 +227,26 @@ def _quantise(
     return mapping
 
 
-def compile_sprite_map(rows, palette, transparent=".", mirror_x=False, mirror_y=False, erase_transparent=False):
-    parsed, error = parse_sprite_map(rows, palette, transparent)
-    if error:
-        raise ToolError(f"Invalid sprite map: {error}")
-    width, height, cells = parsed
+def compile_sprite_map(item: BatchSpriteMapEdit, palette: dict[str, str] | None):
+    grid = parse_sprite_map(item.rows, palette, item.transparent)
+    width, height = grid.width, grid.height
     pixels = {}
-    for col, row, rgba in cells:
+    for col, row, rgba in grid.cells:
         positions = {(col, row)}
-        if mirror_x: positions.add((width - 1 - col, row))
-        if mirror_y: positions.add((col, height - 1 - row))
-        if mirror_x and mirror_y: positions.add((width - 1 - col, height - 1 - row))
+        if item.mirror_x:
+            positions.add((width - 1 - col, row))
+        if item.mirror_y:
+            positions.add((col, height - 1 - row))
+        if item.mirror_x and item.mirror_y:
+            positions.add((width - 1 - col, height - 1 - row))
         for position in positions:
             if position in pixels and pixels[position] != rgba:
                 raise ToolError(f"Invalid sprite map: conflicting mirrored colours at column {position[0]}, row {position[1]}")
             pixels[position] = rgba
-    if erase_transparent:
+    if item.erase_transparent:
         for row in range(height):
-            for col in range(width): pixels.setdefault((col, row), (0, 0, 0, 0))
+            for col in range(width):
+                pixels.setdefault((col, row), (0, 0, 0, 0))
     return width, height, pixels
 
 

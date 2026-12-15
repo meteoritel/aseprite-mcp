@@ -15,4 +15,10 @@ Aseprite MCP 将绘制、审阅和导出请求转换为本机 Aseprite 批处理
 - `match_kind` 区分精确名称、意图命中、歧义、模糊建议与浏览。用 `search_tools(query="review_frame", detail="call", limit=1)` 取得完整输入 Schema 和一条示例。遇到歧义、模糊建议或浏览时，先从摘要中选定工具名。需要输出 Schema 或全部示例时再用 `detail="full"`。
 - `invocation="direct"` 的工具按名称调用。`invocation="call_tool"` 的扩展通过 `call_tool(name=..., arguments=...)` 调用。搜索的 `next` 仅用于读取契约。业务建议中的 `missing_args` 由调用方按任务补齐，扩展参数放入 `arguments`。
 
-新建单帧用 `add_frames(count=1)`，指定帧定时用扩展 `set_frame_durations(frames=[{"frame_index": 8, "duration_ms": 150}])`。修改单层时把 `review_frame` 返回的 `cel.edit` 副本改好后传入 `draw_sprite_maps(maps=[...])`，每项提供自己的色板或使用共享色板。复审沿用原始帧、区域、图层与 `before_id`。跨帧差异用 `compare_frames`，并排预览用 `review_contact_sheet`。
+`create_canvas.palette` 保存有序颜色数组。有可绘制图层时，`next[].when` 给出包含图层路径和帧号的 JSON 模板。按实际设计填写 `rows` 和字符到颜色的映射后调用 `draw_sprite_maps`。单图 `palette` 完整替代批次共享映射。行宽和未知字符的诊断使用从零开始的坐标。常用形状、抖动和描边可直接参考[绘制配方](../skills/aseprite-mcp-use/references/drawing-recipes.md)。
+
+`draw_sprite_maps` 成功后才将显式指定的工程设为活动文件，包含合法的无变更批次和写入成功但内联预览失败的批次。多工程调用始终显式传 `filename`。用 `write_status` 判断批次是否提交，用 `patches` 查看逐步变化。已提交批次的 `layer_paths` 包含各步发生变化的目标，即使后续操作还原了该层。未提交时该列表为空。工程树由 `get_sprite_info` 提供。
+
+新建单帧用 `add_frames(count=1)`，指定帧定时用扩展 `set_frame_durations(frames=[{"frame_index": 8, "duration_ms": 150}])`。修改单层时把 `review_frame` 返回的 `cel.edit` 副本改好后传入 `draw_sprite_maps(maps=[...])`。复审沿用原始帧、区域、图层与 `before_id`。`preview_scale` 接受整数 1–8 或 `"auto"`。跨帧差异用 `compare_frames`。
+
+`review_contact_sheet` 按整张 PNG 的边长与像素预算排版。默认统一放大 8 倍，`scale="auto"` 选可用的最大共同整数倍率。等格展示时单独传 `panel_size`，每项的 `effective_scale` 和 `content_boxes` 给出实际倍率及各背景下的画面范围。中文标题通过 `label_font` 指定本机字体，字体集合使用首个字面。详见[联系表示例](../skills/aseprite-mcp-use/references/pixel-art-craft.md#contact-sheets)。

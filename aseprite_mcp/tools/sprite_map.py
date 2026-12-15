@@ -18,8 +18,8 @@ from ..core.operations import run_operation
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget, read_region_rgba, region_pixels
 from ..core.results import EditReceipt, SpriteMap, SpriteMapReceipt, SpriteMapResult
 from ..core.review_snapshots import ReviewSnapshots
-from ..core.sprite_grid import compile_layered_sprite, compile_sprite_map, encode_sprite_map, parse_sprite_map
-from ..core.state import anchor_created_project, prepare_filename
+from ..core.sprite_grid import compile_layered_sprite, compile_sprite_map, encode_sprite_map, parse_grid_palette
+from ..core.state import anchor_created_project, prepare_filename, set_active_file
 from ..core.workflow import build_next_steps
 
 def _ordered_sync_palette(palettes: list[Palette]) -> list[tuple[int, int, int, int]]:
@@ -56,42 +56,40 @@ async def draw_sprite_maps(
     category `fx` or `native_fx`. Next: Step 3 (`review_frame`).
 
     Args:
-        filename: Project, defaulting to the active file.
+        filename: Project, defaulting to the active file. Explicit targets become active on success, including unchanged batches.
         maps: Ordered grid edits. All frames must exist. New top-level layers follow first occurrence order.
         palette: Required for maps without their own palette. A map palette replaces the shared one.
         sync_palette: Write the batch's ordered palette colors into the sprite's stored palette in the same commit (default False).
         review: Optional inline review of the saved frame. If review fails after writing, retry review_frame using the same target.
     """
-    filename = prepare_filename(filename)
+    target = prepare_filename(filename, anchor=False)
     cache = ctx.request_context.lifespan_context if ctx is not None else None
-    prepared_review = prepare_edit_review(filename, review, cache) if review is not None else None
+    prepared_review = prepare_edit_review(target, review, cache) if review is not None else None
     frame, operation = _compile_sprite_maps(maps, palette, sync_palette)
     summary = "Sprite maps processed in order"
-    if prepared_review is None:
-        execution, result = await execute_edit_with_data(
-            "draw_sprite_maps", operation, SpriteMapResult, filename=filename,
-        )
-        receipt = SpriteMapReceipt(
-            filename=filename, layer_paths=execution.layer_paths, frame=frame, **result.model_dump(),
-        )
-        steps = build_next_steps("draw_sprite_maps", arguments={"filename": filename}, data=receipt)
-        return image_tool_result(ToolOutput(summary=summary, data=receipt, next=steps), [])
+    result: SpriteMapResult
 
-    captured = {}
-    async def edit(options):
+    async def edit(options=None):
+        nonlocal result
         execution, result = await execute_edit_with_data(
-            "draw_sprite_maps", operation, SpriteMapResult, filename=filename, review=options,
+            "draw_sprite_maps", operation, SpriteMapResult, filename=target, review=options,
         )
-        captured["result"] = result
+        if filename:
+            set_active_file(target)
         return execution
 
-    execution, reviewed, images = await edit_and_sample(
-        prepared_review,
-        edit,
-    )
+    if prepared_review is None:
+        execution = await edit()
+        receipt = SpriteMapReceipt(
+            filename=target, layer_paths=execution.layer_paths, frame=frame, **result.model_dump(),
+        )
+        steps = build_next_steps("draw_sprite_maps", arguments={"filename": target}, data=receipt)
+        return image_tool_result(ToolOutput(summary=summary, data=receipt, next=steps), [])
+
+    execution, reviewed, images = await edit_and_sample(prepared_review, edit)
     receipt = ReviewedMapEdit(
-        filename=filename, frame=frame, layer_paths=execution.layer_paths,
-        **captured["result"].model_dump(), review=reviewed.review, warnings=reviewed.warnings,
+        filename=target, frame=frame, layer_paths=execution.layer_paths,
+        **result.model_dump(), review=reviewed.review, warnings=reviewed.warnings,
     )
     steps = build_next_steps("draw_sprite_maps", arguments={"review": review}, data=receipt)
     return image_tool_result(ToolOutput(summary=summary, data=receipt, next=steps), images)
@@ -107,32 +105,28 @@ def _compile_sprite_maps(
     used_palettes: list[Palette] = []
     if palette:
         used_palettes.append(palette)
-    for index, item in enumerate(maps):
-        if not isinstance(item, BatchSpriteMapEdit):
-            try:
-                item = BatchSpriteMapEdit.model_validate(item)
-            except ValidationError as exc:
-                raw_layer = item.get("layer_name") if isinstance(item, dict) else None
-                prefix = f"maps[{index}] (layer_name={json.dumps(raw_layer, ensure_ascii=False)})" if raw_layer is not None else f"maps[{index}]"
-                errors.append(f"{prefix}: {exc}")
-                continue
-        effective_palette = item.palette if item.palette is not None else palette
-        if effective_palette is None:
-            layer_name = json.dumps(item.layer_name, ensure_ascii=False)
-            errors.append(f"maps[{index}].palette (layer_name={layer_name}) is required without a shared palette")
-            continue
-        if item.palette:
-            used_palettes.append(item.palette)
+    for index, raw_map in enumerate(maps):
         try:
-                width, height, pixels = compile_sprite_map(item.rows, effective_palette, item.transparent,
-                                                           item.mirror_x, item.mirror_y, item.erase_transparent)
+            item = BatchSpriteMapEdit.model_validate(raw_map)
+        except ValidationError as exc:
+            errors.append(f"maps[{index}]: {exc}")
+            continue
+
+        effective_palette = item.palette if item.palette is not None else palette
+        try:
+            width, height, pixels = compile_sprite_map(item, effective_palette)
         except ToolError as exc:
             layer_name = json.dumps(item.layer_name, ensure_ascii=False)
-            errors.append(f"maps[{index}] (layer_name={layer_name}): {exc}")
+            errors.append(f"maps[{index}] (layer_name={layer_name}) frame_index={item.frame_index}: {exc}")
             continue
-        compiled.append(dict(layer=item.layer_name, frame=item.frame_index, create=item.create_if_missing,
-                             transparent_skipped=width * height - len(pixels),
-                             pixels=[[item.x+x, item.y+y, *rgba] for (x,y),rgba in sorted(pixels.items())]))
+
+        if item.palette:
+            used_palettes.append(item.palette)
+        compiled.append({
+            "layer": item.layer_name, "frame": item.frame_index, "create": item.create_if_missing,
+            "transparent_skipped": width * height - len(pixels),
+            "pixels": [[item.x + x, item.y + y, *rgba] for (x, y), rgba in sorted(pixels.items())],
+        })
     if errors:
         if len(errors) == 1:
             raise ToolError(errors[0])
@@ -256,9 +250,8 @@ async def get_sprite_map(
     if not isinstance(transparent, str) or len(transparent) != 1:
         raise ToolError(f"Invalid transparent: must be a single character, got {transparent!r}")
 
-    _, error = parse_sprite_map([transparent], palette or {}, transparent)
-    if error:
-        raise ToolError(error)
+    if palette is not None:
+        parse_grid_palette(palette, transparent)
 
     if is_raster_image(filename):
         if frame_index != 1:
