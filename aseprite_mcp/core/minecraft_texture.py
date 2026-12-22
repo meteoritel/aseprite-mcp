@@ -11,8 +11,12 @@ from .sheet_metadata import read_sheet_metadata
 MILLISECONDS_PER_TICK = 50
 
 
-def check_static_sidecar(sidecar: Path) -> None:
-    advice = "Choose a new output filename, or use emit_mcmeta='always' to replace the metadata."
+DEFAULT_STATIC_SIDECAR_ADVICE = (
+    "Choose a new output filename, or use emit_mcmeta='always' to replace the metadata."
+)
+
+
+def check_static_sidecar(sidecar: Path, *, advice: str = DEFAULT_STATIC_SIDECAR_ADVICE) -> None:
     try:
         content = sidecar.read_text(encoding="utf-8")
     except FileNotFoundError as exc:

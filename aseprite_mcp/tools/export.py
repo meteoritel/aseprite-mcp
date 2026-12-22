@@ -26,9 +26,12 @@ from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operatio
 from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info
+from ..core.minecraft_plant import AgeRange, PlantDiagnostic, build_plant_model, load_plant_source
+from ..core.minecraft_plant_export import parse_block_id, plan_plant_export, publish_plant_export
 from ..core.minecraft_texture import (
     MILLISECONDS_PER_TICK, build_animation_metadata, check_static_sidecar, read_strip_metadata,
 )
+from ..core.minecraft_version import DEFAULT_MINECRAFT_VERSION, PlantModelName, resolve_minecraft_version
 from ..core.operations import run_operation
 from ..core.playback import playback_indices
 from ..core.png_encoding import PngEncoding, PngEncodingResult, apply_png_encoding, describe_png_encoding
@@ -825,6 +828,118 @@ async def _export_slice_textures(
     except OSError as exc:
         raise ToolError(f"Could not export slices to '{output_root}': {exc}") from exc
     return ToolOutput(summary="Exported Minecraft textures from slices" + _encoding_suffix(results), data=deliveries)
+
+
+class PlantExportStage(ContractModel):
+    frame_index: int
+    stage_index: int
+    age_range: list[int] | None = None
+    texture: str
+    model: str
+    texture_file: str
+    model_file: str
+
+
+class PlantExportReceipt(ContractModel):
+    filename: str
+    block_id: str
+    minecraft_version: str
+    resource_pack_format: int
+    model_template: PlantModelName
+    growth_property: str | None = None
+    blockstate_file: str
+    stages: list[PlantExportStage]
+    files: list[str]
+    diagnostics: list[PlantDiagnostic]
+
+
+async def export_minecraft_plant(
+    *,
+    filename: str = "",
+    model_template: PlantModelName,
+    block_id: NonEmptyStr,
+    output_directory: NonEmptyStr,
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
+    frame_index: FrameIndex | None = None,
+    tag_name: str = "",
+    age_ranges: list[AgeRange] | None = None,
+    growth_property: str = "age",
+) -> ToolOutput[PlantExportReceipt]:
+    """Export Minecraft Java Edition static plant PNGs, block model JSONs, and blockstates JSON.
+
+    Each selected timeline frame becomes a static growth stage (left-to-right, ignoring frame
+    durations and tag playback direction). Single-frame exports without age_ranges produce a
+    static non-growth block; multi-stage exports generate `<name>_stageN` textures and models
+    mapped by `<name>.json` blockstates. Does not generate .png.mcmeta animation strips; use
+    `export_minecraft_texture` for looping animated textures.
+
+    Args:
+        filename: Native .aseprite/.ase project (defaults to active).
+        model_template: Single vanilla plant template for all stages: 'cross' or 'crop'.
+        block_id: Full Minecraft block resource ID '<namespace>:<path>', such as 'example:tomato' or 'example:crops/tomato'.
+        output_directory: Mod resource root directory containing 'assets/<namespace>/...'.
+        minecraft_version: Verified Minecraft Java Edition release version (default '1.21.1').
+        frame_index: 1-based source frame to export as a single stage.
+        tag_name: Animation tag selecting frames left-to-right; omit both selectors for the full timeline.
+        age_ranges: Optional inclusive integer [start, end] growth age ranges, one per selected frame.
+        growth_property: Integer blockstate property name when growth stages are present (default 'age').
+    """
+    resolved_version = resolve_minecraft_version(minecraft_version)
+    model = build_plant_model(model_template, resolved_version)
+    parse_block_id(block_id)
+    output_root = _output_path(output_directory)
+    resolved_filename = prepare_filename(filename)
+
+    source = await load_plant_source(
+        resolved_filename,
+        allow_png=False,
+        frame_index=frame_index,
+        tag_name=tag_name,
+        age_ranges=age_ranges,
+        growth_property=growth_property,
+    )
+    plan = plan_plant_export(
+        source,
+        block_id=block_id,
+        output_root=output_root,
+        version=resolved_version,
+        model=model,
+    )
+    written_files = publish_plant_export(source, plan)
+
+    stage_receipts = [
+        PlantExportStage(
+            frame_index=item.stage.frame_index,
+            stage_index=item.stage.stage_index,
+            age_range=list(item.stage.age_range) if item.stage.age_range is not None else None,
+            texture=item.texture_ref,
+            model=item.model_ref,
+            texture_file=str(item.texture_file),
+            model_file=str(item.model_file),
+        )
+        for item in plan.stages
+    ]
+    receipt = PlantExportReceipt(
+        filename=resolved_filename,
+        block_id=plan.block_id.full_id,
+        minecraft_version=resolved_version.version,
+        resource_pack_format=resolved_version.resource_pack_format,
+        model_template=model_template,
+        growth_property=source.growth_property,
+        blockstate_file=str(plan.blockstate_file),
+        stages=stage_receipts,
+        files=written_files,
+        diagnostics=list(source.diagnostics),
+    )
+
+    warnings = sum(1 for item in source.diagnostics if item.level == "warning")
+    summary = (
+        f"Exported Minecraft {resolved_version.version} plant '{plan.block_id.full_id}' "
+        f"({model_template}, {len(stage_receipts)} stage(s), {len(written_files)} file(s))"
+    )
+    if warnings:
+        summary += f" [{warnings} warning(s)]"
+    return ToolOutput(summary=summary, data=receipt)
 
 
 async def import_image_as_layer(*, filename: str = "", image_path: NonEmptyStr, layer_name: LayerRef,

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "default_version": "1.21.1",
+  "min_release_version": "1.20.1",
+  "versions": {
+    "1.20.1": {
+      "resource_pack_format": 15,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.20.2": {
+      "resource_pack_format": 18,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.20.3": {
+      "resource_pack_format": 22,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.20.4": {
+      "resource_pack_format": 22,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.20.5": {
+      "resource_pack_format": 32,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.20.6": {
+      "resource_pack_format": 32,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.21": {
+      "resource_pack_format": 34,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.21.1": {
+      "resource_pack_format": 34,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.21.2": {
+      "resource_pack_format": 42,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.21.3": {
+      "resource_pack_format": 42,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.21.4": {
+      "resource_pack_format": 46,
+      "plant_profile": "java_1_20_1"
+    },
+    "1.21.5": {
+      "resource_pack_format": 55,
+      "plant_profile": "java_1_20_1"
+    }
+  }
+}

@@ -16,13 +16,31 @@ from pydantic import Field, StrictInt
 from ..core.contracts import (
     ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, image_tool_result,
 )
+from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.frame_review import (
     DiagnosticViews, FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
     prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
 )
 from ..core.gif import is_gif, open_gif
 from ..core.image_read import is_raster_image
+from ..core.minecraft_plant import (
+    DEFAULT_MODEL_TEMPLATES,
+    MULTI_STAGE_DEFAULT_VIEWS,
+    SINGLE_STAGE_DEFAULT_VIEWS,
+    AgeRange,
+    PlantDiagnostic,
+    PlantGround,
+    PlantModelSelection,
+    PlantView,
+    PlantViewSelection,
+    build_plant_model,
+    is_png_path,
+    load_plant_source,
+)
+from ..core.minecraft_plant_render import RenderedPreviewPage, render_plant_review_sheets
+from ..core.minecraft_version import DEFAULT_MINECRAFT_VERSION, PlantModelName, resolve_minecraft_version
 from ..core.operations import run_operation
+from ..core.pixel_metrics import Coordinate
 from ..core.preview_render import (
     DEFAULT_PREVIEW_SCALE, LayoutAdjustmentReason, PreviewScale, SheetOverflowPolicy, SheetScale, ThumbnailSize,
     measure_sheet_titles, parse_backgrounds, plan_contact_sheet,
@@ -58,6 +76,249 @@ class ContactSheetReview(ContractModel):
     requested_scale: int | Literal["auto"] | None = None
     layout_adjustment_reason: LayoutAdjustmentReason | None = None
     preview_lifetime: Literal["session"] = "session"
+
+
+class PlantReviewStage(ContractModel):
+    frame_index: int
+    stage_index: int
+    age_range: list[int] | None = None
+    visible_bounds: Region | None = None
+    bottom_gap: int
+    semi_transparent_pixels: int
+    semi_transparent_samples: list[Coordinate]
+
+
+class PlantPreviewArtifact(ContractModel):
+    kind: Literal["overview", "cluster"]
+    preview_png: str
+    saved_preview_png: str | None = None
+    width: int
+    height: int
+    page: int | None = None
+    stage_indices: list[int]
+    frame_indices: list[int]
+
+
+class PlantReviewResult(ContractModel):
+    filename: str
+    source_kind: Literal["native", "png"]
+    minecraft_version: str
+    resource_pack_format: int
+    model_templates: list[PlantModelName]
+    views: list[PlantView]
+    ground: PlantGround
+    growth_property: str | None = None
+    canvas_size: int
+    stages: list[PlantReviewStage]
+    previews: list[PlantPreviewArtifact]
+    diagnostics: list[PlantDiagnostic]
+    preview_lifetime: Literal["session"] = "session"
+
+
+def _resolve_resource_root(resource_root: str) -> Path | None:
+    if not resource_root:
+        return None
+    resolved = Path(prepare_filename(resource_root, must_exist=True, anchor=False))
+    if not resolved.is_dir():
+        raise ToolError(f"resource_root must be an existing directory: {resolved}")
+    return resolved
+
+
+def _plant_save_targets(save_target: Path | None, pages: list[RenderedPreviewPage]) -> list[Path | None]:
+    if save_target is None:
+        return [None] * len(pages)
+    if len(pages) == 1:
+        return [save_target]
+    overview_count = sum(1 for page in pages if page.kind == "overview")
+    targets: list[Path | None] = []
+    for page in pages:
+        if page.kind == "cluster":
+            targets.append(save_target.with_name(f"{save_target.stem}-cluster{save_target.suffix}"))
+        elif overview_count == 1:
+            targets.append(save_target)
+        else:
+            targets.append(save_target.with_name(f"{save_target.stem}-page{page.page}{save_target.suffix}"))
+    return targets
+
+
+async def review_minecraft_plant(
+    *,
+    filename: str = "",
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
+    frame_index: FrameIndex | None = None,
+    tag_name: str = "",
+    age_ranges: list[AgeRange] | None = None,
+    growth_property: str = "age",
+    model_templates: PlantModelSelection | None = None,
+    views: PlantViewSelection | None = None,
+    ground: PlantGround = "auto",
+    cluster: bool = False,
+    cluster_frame_index: FrameIndex | None = None,
+    resource_root: str = "",
+    save_preview_to: str = "",
+) -> Annotated[CallToolResult, ToolOutput[PlantReviewResult]]:
+    """Render 3D orthographic previews of single-block Minecraft Java plants or crop growth stages.
+
+    Reads visible composited square frames from a native project or a single external PNG.
+    Compares vanilla cross and crop block templates side by side by default, using the target
+    version's cutout transparency and geometry rules without modifying the source project.
+
+    Args:
+        filename: Native .aseprite/.ase project (defaults to active) or read-only square .png.
+        minecraft_version: Verified Minecraft Java Edition release version (default '1.21.1').
+        frame_index: 1-based source frame to inspect alone.
+        tag_name: Animation tag covering growth stages left-to-right (ignores playback direction and durations).
+        age_ranges: Optional inclusive integer [start, end] growth age ranges, one per selected frame.
+        growth_property: Integer blockstate property name for multi-stage plants (default 'age').
+        model_templates: Plant templates to render, from ['cross', 'crop']. Defaults to both ['cross', 'crop'].
+        views: Camera views from ['isometric', 'front', 'side', 'top']. Defaults to all four for one stage or ['isometric'] for multiple stages.
+        ground: Supporting block: 'auto' (cross->grass_block, crop->farmland), 'grass_block', 'farmland', 'dirt', or 'none'.
+        cluster: Also render a separate 3x3 cluster planting sheet (default False).
+        cluster_frame_index: 1-based source frame for the cluster sheet (defaults to the last selected frame; requires cluster=true).
+        resource_root: Optional unpacked local resource directory supplying ground block textures.
+        save_preview_to: Optional persistent PNG path; multi-image reviews derive numbered/cluster sibling names.
+    """
+    resolved_version = resolve_minecraft_version(minecraft_version)
+    selected_model_names = (
+        list[PlantModelName](model_templates)
+        if model_templates is not None
+        else list[PlantModelName](DEFAULT_MODEL_TEMPLATES)
+    )
+    models = [build_plant_model(name, resolved_version) for name in selected_model_names]
+
+    if cluster_frame_index is not None and not cluster:
+        raise ToolError("cluster_frame_index requires cluster=true")
+
+    resolved_resource_root = _resolve_resource_root(resource_root)
+    save_target = resolve_save_preview_path(save_preview_to)
+
+    raw_source = resolve_filename(filename)
+    resolved_filename = prepare_filename(filename, anchor=not (raw_source and is_png_path(raw_source)))
+
+    source = await load_plant_source(
+        resolved_filename,
+        allow_png=True,
+        frame_index=frame_index,
+        tag_name=tag_name,
+        age_ranges=age_ranges,
+        growth_property=growth_property,
+    )
+
+    selected_views = (
+        list[PlantView](views)
+        if views is not None
+        else list[PlantView](SINGLE_STAGE_DEFAULT_VIEWS if len(source.stages) == 1 else MULTI_STAGE_DEFAULT_VIEWS)
+    )
+
+    cluster_stage = None
+    if cluster:
+        if cluster_frame_index is None:
+            cluster_stage = source.stages[-1]
+        else:
+            cluster_stage = next((stage for stage in source.stages if stage.frame_index == cluster_frame_index), None)
+            if cluster_stage is None:
+                available_frames = [stage.frame_index for stage in source.stages]
+                raise ToolError(
+                    f"cluster_frame_index {cluster_frame_index} is not among the selected frames {available_frames}"
+                )
+
+    pages = render_plant_review_sheets(
+        source,
+        models,
+        selected_views,
+        ground=ground,
+        cluster=cluster,
+        cluster_stage=cluster_stage,
+        resource_root=resolved_resource_root,
+        minecraft_version=resolved_version.version,
+    )
+    save_paths = _plant_save_targets(save_target, pages)
+    persisted_paths = [path for path in save_paths if path is not None]
+    if persisted_paths:
+        require_distinct_paths([Path(resolved_filename), *persisted_paths])
+
+    review_dir = Path(get_review_directory())
+    session_paths: list[Path] = []
+    previews: list[PlantPreviewArtifact] = []
+    png_bytes: list[bytes] = []
+    replacements: list[FileReplacement] = []
+    try:
+        for index, (page, destination) in enumerate(zip(pages, save_paths, strict=True)):
+            session_png = review_dir / f"plant-{page.kind}-{index + 1}-{uuid.uuid4().hex}.png"
+            page.image.save(session_png)
+            session_paths.append(session_png)
+            if destination is not None:
+                replacements.append(FileReplacement(session_png, destination))
+            png_bytes.append(session_png.read_bytes())
+            previews.append(PlantPreviewArtifact(
+                kind=page.kind,
+                preview_png=str(session_png),
+                saved_preview_png=str(destination) if destination is not None else None,
+                width=page.image.width,
+                height=page.image.height,
+                page=page.page,
+                stage_indices=list(page.stage_indices),
+                frame_indices=list(page.frame_indices),
+            ))
+        if replacements:
+            publish_files(replacements)
+    except BaseException:
+        for path in session_paths:
+            path.unlink(missing_ok=True)
+        raise
+
+    stage_reports = [
+        PlantReviewStage(
+            frame_index=stage.frame_index,
+            stage_index=stage.stage_index,
+            age_range=list(stage.age_range) if stage.age_range is not None else None,
+            visible_bounds=stage.metrics.visible_bounds,
+            bottom_gap=stage.metrics.bottom_gap,
+            semi_transparent_pixels=stage.metrics.semi_transparent_pixels,
+            semi_transparent_samples=list(stage.metrics.semi_transparent_samples),
+        )
+        for stage in source.stages
+    ]
+
+    data = PlantReviewResult(
+        filename=resolved_filename,
+        source_kind=source.source_kind,
+        minecraft_version=resolved_version.version,
+        resource_pack_format=resolved_version.resource_pack_format,
+        model_templates=selected_model_names,
+        views=selected_views,
+        ground=ground,
+        growth_property=source.growth_property,
+        canvas_size=source.canvas_size,
+        stages=stage_reports,
+        previews=previews,
+        diagnostics=list(source.diagnostics),
+    )
+
+    warnings = sum(1 for item in source.diagnostics if item.level == "warning")
+    infos = sum(1 for item in source.diagnostics if item.level == "info")
+    summary = (
+        f"Minecraft {resolved_version.version} plant review ({', '.join(selected_model_names)}; "
+        f"{len(stage_reports)} stage(s); {len(previews)} preview image(s))"
+    )
+    if warnings or infos:
+        summary += f" [{warnings} warning(s), {infos} info]"
+
+    next_args = {
+        "filename": resolved_filename,
+        "minecraft_version": resolved_version.version,
+        "frame_index": frame_index,
+        "tag_name": tag_name,
+        "age_ranges": age_ranges,
+        "growth_property": growth_property,
+        "model_templates": selected_model_names,
+    }
+    output = ToolOutput(
+        summary=summary,
+        data=data,
+        next=build_next_steps("review_minecraft_plant", arguments=next_args, data=data),
+    )
+    return image_tool_result(output, png_bytes)
 
 
 async def review_frame(

@@ -216,6 +216,30 @@ def lock_gui_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks(locks)
 
 
+def lock_plant_review(args: Mapping[str, Any]) -> ResourceLocks:
+    locks = [
+        (_canonical_key(args["filename"]), False),
+        _preview_lock(args["save_preview_to"]),
+    ]
+    resource_root = args.get("resource_root")
+    if isinstance(resource_root, str) and resource_root:
+        locks.append((_canonical_key(resource_root, allow_active=False), False))
+    return _merge_locks(locks)
+
+
+def lock_plant_export(args: Mapping[str, Any]) -> ResourceLocks:
+    from .minecraft_plant_export import blockstate_lock_path
+
+    locks = lock_export(args)
+    root = _canonical_key(args["output_directory"], allow_active=False)
+    block_id = args.get("block_id")
+    if root and root != _INVALID_KEY and isinstance(block_id, str):
+        blockstate = blockstate_lock_path(Path(root), block_id)
+        if blockstate is not None:
+            locks.append((os.path.normcase(str(blockstate)), True))
+    return _merge_locks(locks)
+
+
 def lock_group_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks([
         (_canonical_key(args["filename"]), False),

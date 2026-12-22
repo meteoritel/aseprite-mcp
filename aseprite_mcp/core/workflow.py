@@ -277,6 +277,78 @@ def build_next_steps(
             for source, frame in native_entries
         ]
 
+    if tool_name == "review_minecraft_plant":
+        steps: list[NextStep] = []
+        semi_stage = next((stage for stage in data.stages if stage.semi_transparent_pixels > 0), None)
+        if semi_stage is not None:
+            steps.append(_next_step(
+                "review_frame",
+                when="inspect semi-transparent pixels against dark and light backgrounds before cutout export",
+                args={
+                    "filename": data.filename,
+                    "frame_index": semi_stage.frame_index,
+                    "backgrounds": ["dark", "light"],
+                    "preview_scale": "auto",
+                    "grid_mode": "none",
+                },
+            ))
+
+        if len(data.stages) > 1:
+            problem_diag = next(
+                (item for item in data.diagnostics if item.code in ("empty_frame", "semi_transparent_pixels", "bottom_gap")),
+                None,
+            )
+            if problem_diag is not None:
+                steps.append(_next_step(
+                    "review_minecraft_plant",
+                    when="inspect the flagged stage alone across all four orthographic views",
+                    args={
+                        "filename": data.filename,
+                        "minecraft_version": data.minecraft_version,
+                        "frame_index": problem_diag.frame_index,
+                        "model_templates": list(data.model_templates),
+                    },
+                ))
+
+        if data.source_kind == "native":
+            export_args: dict[str, Any] = {
+                "filename": data.filename,
+                "minecraft_version": data.minecraft_version,
+            }
+            if arguments:
+                if arguments.get("frame_index") is not None:
+                    export_args["frame_index"] = arguments["frame_index"]
+                if arguments.get("tag_name"):
+                    export_args["tag_name"] = arguments["tag_name"]
+                if arguments.get("age_ranges") is not None:
+                    export_args["age_ranges"] = arguments["age_ranges"]
+            if data.growth_property is not None and data.growth_property != "age":
+                export_args["growth_property"] = data.growth_property
+
+            if len(data.model_templates) == 1:
+                export_args["model_template"] = data.model_templates[0]
+                steps.append(_next_step(
+                    "export_minecraft_plant",
+                    when="supply block_id and output_directory to deliver this plant's textures, models, and blockstates",
+                    args=export_args,
+                    missing=("block_id", "output_directory"),
+                ))
+            else:
+                steps.append(_next_step(
+                    "export_minecraft_plant",
+                    when="choose model_template ('cross' or 'crop') and supply block_id and output_directory to deliver plant assets",
+                    args=export_args,
+                    missing=("model_template", "block_id", "output_directory"),
+                ))
+        else:
+            steps.append(_next_step(
+                "create_canvas",
+                when="start an editable native project at this canvas size before exporting plant assets",
+                args={"width": data.canvas_size, "height": data.canvas_size},
+                missing=("filename",),
+            ))
+        return steps
+
     if tool_name == "set_tag":
         frames = list(dict.fromkeys([arguments["from_frame"], arguments["to_frame"]]))
         return [
