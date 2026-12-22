@@ -2,7 +2,6 @@
 
 from base64 import b64decode
 from io import BytesIO
-import json
 from pathlib import Path
 
 from PIL import Image
