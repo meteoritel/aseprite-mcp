@@ -96,9 +96,11 @@ def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]
         kind, matches = rank_tools(index, query, category)
         confident = kind in ("exact", "intent") and offset == 0
         view = detail
-        summary = "Call direct tools by name and extensions via call_tool(name=..., arguments=...)."
+        summary = "Check match_kind and distinction before picking a tool. Call direct tools by name and extensions via call_tool(name=..., arguments=...)."
         if kind == "fallback":
-            summary = "No confident match. Inspect the suggested tools or refine the query."
+            summary = "No confident match (match_kind='fallback'). Check distinction, output format, and layer preservation before calling."
+        elif kind == "ambiguous":
+            summary = "Multiple candidates match (match_kind='ambiguous'). Compare distinction, output format, and layer preservation before picking."
         if detail == "call":
             if confident:
                 matches = matches[:1]

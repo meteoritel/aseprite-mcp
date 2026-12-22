@@ -37,7 +37,7 @@ from ..core.raster_import import prepare_import_image
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget
 from ..core.results import (
     AnimationGifDelivery, AnimationGifExportReceipt, EditReceipt, ExportReceipt, GifArtifact, GifExportReceipt,
-    ImportReceipt, ImportResult, SliceTextureDelivery, TextureDelivery,
+    ImportReceipt, ImportResult, SliceProjectReceipt, SliceTextureDelivery, TextureDelivery,
 )
 from ..core.sheet_metadata import read_sheet_metadata
 from ..core.state import get_review_directory, prepare_filename
@@ -157,6 +157,85 @@ async def copy_sprite(*, filename: str = "", output_filename: NonEmptyStr, overw
     await execute_edit_operation("copy_sprite", {}, filename, output_filename=target)
     receipt = ExportReceipt(files=[str(target)])
     return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
+
+
+class _SliceProjectData(ContractModel):
+    slice_name: str
+    source_bounds: Region
+    width: int
+    height: int
+    palette_copied: bool
+    verified_composite: bool
+    renamed_layers: dict[str, str] = Field(default_factory=dict)
+
+
+async def export_slice_project(
+    *,
+    filename: str = "",
+    slice_name: NonEmptyStr,
+    layer_group: LayerRef,
+    output_filename: NonEmptyStr,
+    layer_rename: dict[NonEmptyStr, NonEmptyStr] | None = None,
+    preserve_group_root: bool = False,
+    copy_palette: bool = True,
+    verify_composite: bool = True,
+    overwrite: bool = False,
+) -> ToolOutput[SliceProjectReceipt]:
+    """Extract one named slice and layer group into a standalone layered RGB .aseprite/.ase project.
+
+    Preserves the full slice frame (including transparent padding) and translates
+    clipped layer cels to local origin (0, 0). Publishes atomically after
+    verifying the extracted composite and native project header. Leaves the
+    session active file unchanged.
+
+    Args:
+        filename: Single-frame RGB source project (defaults to active).
+        slice_name: Exact unique slice name inside the source canvas.
+        layer_group: Exact group name or path segments to extract.
+        output_filename: Destination .aseprite or .ase path (must differ from source).
+        layer_rename: Optional map of relative path within layer_group (e.g. 'stems' or 'sub/leaf') to new non-blank name.
+        preserve_group_root: Keep the outer layer_group wrapper in the output (default False lifts direct children to top level).
+        copy_palette: Copy the source sprite's stored palette (default True).
+        verify_composite: Verify pixel-for-pixel composite match within the slice before saving (default True).
+        overwrite: Replace an existing destination after validation succeeds (default False).
+    """
+    filename = prepare_filename(filename, anchor=False)
+    target = native_project_path(str(_output_path(output_filename)))
+    if os.path.exists(target) and os.path.samefile(filename, target):
+        raise ToolError(f"Output path must be distinct from the source project: {target}")
+    if os.path.exists(target) and not overwrite:
+        raise ToolError(f"Output file already exists: {target}; pass overwrite=true to replace it")
+    if layer_rename is not None:
+        for key, value in layer_rename.items():
+            if not value.strip():
+                raise ToolError(f"Renamed layer name cannot be blank for {key!r}")
+
+    execution, extracted = await execute_edit_with_data(
+        "export_slice_project",
+        {
+            "slice_name": slice_name,
+            "layer_group": layer_group,
+            "layer_rename": layer_rename,
+            "preserve_group_root": preserve_group_root,
+            "copy_palette": copy_palette,
+            "verify_composite": verify_composite,
+        },
+        _SliceProjectData,
+        filename=filename,
+        output_filename=target,
+    )
+    receipt = SliceProjectReceipt(
+        filename=target,
+        source_filename=filename,
+        layer_paths=execution.layer_paths,
+        frame=1,
+        **extracted.model_dump(),
+    )
+    return ToolOutput(
+        summary=f"Extracted slice '{slice_name}' ({extracted.width}x{extracted.height}) to {target}",
+        data=receipt,
+        next=build_next_steps("export_slice_project", data=receipt),
+    )
 
 
 async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: NonEmptyStr, scale: ExportScale = 1,
@@ -627,17 +706,18 @@ async def export_slices_to_minecraft(
     filename: str = "",
     output_directory: NonEmptyStr,
     slice_names: Annotated[list[NonEmptyStr], Field(min_length=1)],
+    emit_mcmeta: Literal["always", "auto"] = "always",
     png_encoding: PngEncoding = "default",
 ) -> ToolOutput[list[SliceTextureDelivery]]:
     """Deliver static Minecraft Java Edition textures from named native slices.
 
-    Each slice yields an original-size PNG and an empty .png.mcmeta. The
-    source must have one frame, and output records follow the requested order.
+    The source must have one frame, and output records follow the requested order.
 
     Args:
         filename: Source native project, defaulting to the active file.
         output_directory: Destination directory. Relative paths use the workspace.
         slice_names: Unique slice names usable as Java Edition resource file names.
+        emit_mcmeta: 'always' writes an empty .png.mcmeta per slice (default). 'auto' skips empty sidecars for static PNGs and fails on conflicting existing animation metadata.
         png_encoding: default keeps the cropped PNGs; auto keeps the smaller lossless indexed PNG per slice; indexed requires lossless indexed PNG per slice and fails above 256 entries.
     """
     _validate_slice_names(slice_names)
@@ -647,7 +727,10 @@ async def export_slices_to_minecraft(
         if not re.fullmatch(r"[a-z0-9._-]+", name) or name in (".", "..") or isreserved(f"{name}.png"):
             raise ToolError(f"Invalid slice name for a Minecraft texture file: {name!r}")
         outputs.append((output_root / f"{name}.png", output_root / f"{name}.png.mcmeta"))
-    return await _export_slice_textures(prepare_filename(filename), output_root, slice_names, outputs, lambda _: {}, png_encoding)
+    return await _export_slice_textures(
+        prepare_filename(filename), output_root, slice_names, outputs, lambda _: {}, png_encoding,
+        publish_mcmeta=(emit_mcmeta == "always"),
+    )
 
 
 def _gui_nine_slice(item: _SliceGeometry) -> dict:
@@ -703,8 +786,14 @@ async def _export_slice_textures(
     outputs: list[tuple[Path, Path]],
     build_metadata: Callable[[_SliceGeometry], dict],
     png_encoding: PngEncoding = "default",
+    *,
+    publish_mcmeta: bool = True,
 ) -> ToolOutput[list[SliceTextureDelivery]]:
-    require_distinct_paths([Path(filename), *(path for pair in outputs for path in pair)])
+    distinct_targets = [path for png, mcmeta in outputs for path in ((png, mcmeta) if publish_mcmeta else (png,))]
+    require_distinct_paths([Path(filename), *distinct_targets])
+    if not publish_mcmeta:
+        for _, mcmeta in outputs:
+            check_static_sidecar(mcmeta)
 
     deliveries = []
     results: list[tuple[str, PngEncodingResult]] = []
@@ -713,21 +802,25 @@ async def _export_slice_textures(
             staging = Path(directory)
             snapshot = staging / "frame.png"
             metadata = await _snapshot_slices(filename, slice_names, snapshot)
-            sidecars = [build_metadata(item) for item in metadata.slices]
+            sidecars = [build_metadata(item) for item in metadata.slices] if publish_mcmeta else [None] * len(metadata.slices)
             with Image.open(snapshot) as image:
                 frame = image.convert("RGBA")
             files: list[FileReplacement] = []
             for index, ((png, mcmeta), item, sidecar) in enumerate(zip(outputs, metadata.slices, sidecars, strict=True)):
                 staged_png = staging / f"slice-{index}.png"
-                staged_mcmeta = staged_png.with_suffix(".png.mcmeta")
                 cropped = frame.crop(item.box)
                 cropped.save(staged_png)
                 results.append((item.name, apply_png_encoding(staged_png, png_encoding)))
                 if _image_size(staged_png) != cropped.size:
                     raise ToolError(f"Invalid PNG dimensions for slice {item.name!r}")
-                staged_mcmeta.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
-                files.extend([FileReplacement(staged_png, png), FileReplacement(staged_mcmeta, mcmeta)])
-                deliveries.append({"slice_name": item.name, "png": str(png), "mcmeta": str(mcmeta)})
+                files.append(FileReplacement(staged_png, png))
+                if publish_mcmeta:
+                    staged_mcmeta = staged_png.with_suffix(".png.mcmeta")
+                    staged_mcmeta.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+                    files.append(FileReplacement(staged_mcmeta, mcmeta))
+                deliveries.append({
+                    "slice_name": item.name, "png": str(png), "mcmeta": str(mcmeta) if publish_mcmeta else None,
+                })
             publish_files(files)
     except OSError as exc:
         raise ToolError(f"Could not export slices to '{output_root}': {exc}") from exc

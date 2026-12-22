@@ -211,6 +211,34 @@ def test_call_contracts_choices_and_short_contract_fidelity(search):
         assert complete["outputSchema"] and short["next"] == full["next"] == []
 
 
+def test_discovery_ranking_and_slice_export_distinctions(search):
+    export_slices = search("export_slices")["data"]
+    assert export_slices["tools"][0]["name"] == "export_slices_to_minecraft"
+    assert "PNG" in export_slices["tools"][0]["distinction"]
+    assert "no layers" in export_slices["tools"][0]["distinction"]
+
+    crop_sprite = search("crop_sprite")["data"]
+    assert any(item["name"] == "crop_canvas" for item in crop_sprite["tools"])
+
+    zh_export_slice = search("导出切片")["data"]
+    assert zh_export_slice["tools"][0]["effect"] == "write_artifact"
+    assert zh_export_slice["tools"][0]["name"] != "create_slice"
+
+    project_slice = search("按切片导出工程")["data"]
+    assert project_slice["tools"][0]["name"] == "export_slice_project"
+    assert ".aseprite" in project_slice["tools"][0]["distinction"]
+
+    fixed, = search("create_slice")["data"]["tools"]
+    grouped, = search("create_group_slices")["data"]["tools"]
+    assert "fixed" in fixed["distinction"].lower() and "padding" in fixed["distinction"].lower()
+    assert "visible" in grouped["distinction"].lower() and "drops transparent padding" in grouped["distinction"].lower()
+
+    gif_card, = search("export_animation_gifs")["data"]["tools"]
+    assert "GIF" in gif_card["distinction"] and "no layers" in gif_card["distinction"]
+    copy_card, = search("copy_sprite")["data"]["tools"]
+    assert "entire .aseprite" in copy_card["distinction"]
+
+
 def test_drawing_recipes_match_published_extension_contracts(search):
     reference = Path(__file__).resolve().parents[2] / "skills/aseprite-mcp-use/references/drawing-recipes.md"
     examples = re.findall(r"```json\n(.*?)\n```", reference.read_text(encoding="utf-8"), re.DOTALL)
@@ -599,11 +627,24 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
         ("review_frame", {"frame_index": 1, "preview_scale": "8"}, "preview_scale"),
         ("draw_sprite_maps", {"maps": [{"layer_name": "ink", "frame_index": 1, "rows": ["A"]}],
                               "review": {"frame_index": 1, "preview_scale": "8"}}, "review.preview_scale"),
+        ("draw_sprite_maps", {"maps": [{"layer_name": "ink", "frame_index": 1, "rows": ["A"]}],
+                              "review": {"frame_index": 1, "preview_scale": 13}}, "review.preview_scale"),
     ]:
         reply = call(send, receive, tool, arguments)
         error = reply["content"][0]["text"]
-        assert reply["isError"] and location in error
+        assert reply["isError"] and location in error and "write_status=not_started" in error
         assert '"preview_scale": 8' in error and '"preview_scale": "auto"' in error
+        structured = reply["structuredContent"]
+        assert structured["write_status"] == "not_started"
+        assert structured["stage"] == "validation"
+        assert structured["tool"] == tool
+        assert any(issue["field"] == location for issue in structured["issues"])
+
+    for direct_tool in ("draw_sprite_maps", "run_lua_script"):
+        review_scale = schemas[direct_tool]["inputSchema"]["properties"]["review"]["properties"]["preview_scale"]
+        assert "1-8" in review_scale["description"] and "review_contact_sheet" in review_scale["description"]
+    frame_scale = schemas["review_frame"]["inputSchema"]["properties"]["preview_scale"]
+    assert "1-8" in frame_scale["description"] and "review_contact_sheet" in frame_scale["description"]
 
     deep_group = {
         "filename": str(tmp_path / "nested.aseprite"),
@@ -674,7 +715,7 @@ def test_pure_png_export_tools_share_png_encoding_contract(search, discovery_ses
         "export_minecraft_gui_sprites", "export_atlas", "export_spritesheet",
         "export_layers", "export_group_sprites",
     )
-    excluded = ("export_sprite", "export_tag", "export_animation_gifs", "copy_sprite")
+    excluded = ("export_sprite", "export_tag", "export_animation_gifs", "copy_sprite", "export_slice_project")
     for name in pure_png:
         schema = search(query=name, detail="full", limit=1)["data"]["tools"][0]["inputSchema"]
         encoding = schema["properties"]["png_encoding"]

@@ -189,9 +189,25 @@ _TOOLS = (
     ToolSpec(
         "export", "copy_sprite", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="export",
+        distinction="Copy the entire .aseprite project verbatim (preserves all layers, frames, tags, and slices).",
         resources=locks.lock_sprite_copy,
         terms=('复制工程', 'copy sprite'),
         examples=({'output_filename': 'copy.aseprite'},),
+    ),
+    ToolSpec(
+        "export", "export_slice_project", "extension", Stage.EXPORT,
+        effect="write_artifact", intent_group="export",
+        distinction="Extract a named slice and layer group into a standalone layered .aseprite project (preserves slice frame and transparent padding).",
+        resources=locks.lock_sprite_copy,
+        terms=(
+            "按切片导出工程", "切片导出工程", "拆出分层工程", "提取切片工程", "export slice project",
+            "export layered slice", "slice to aseprite", "extract slice",
+        ),
+        examples=({
+            "slice_name": "b_purrmint_sprig",
+            "layer_group": ["b_purrmint"],
+            "output_filename": "D:/art/purrmint_sprig.aseprite",
+        },),
     ),
     ToolSpec(
         "export", "export_frame", "core", Stage.EXPORT,
@@ -554,7 +570,8 @@ _TOOLS = (
     ToolSpec(
         "transform", "crop_canvas", "extension", Stage.EDIT,
         effect="edit_project", intent_group="transform",
-        terms=('裁剪画布', 'crop canvas'),
+        distinction="Crop the entire project canvas to a rectangle in place (keeps layers).",
+        terms=('裁剪画布', '裁剪精灵', 'crop canvas', 'crop sprite'),
         examples=({'x': 0, 'y': 0, 'width': 8, 'height': 8},),
     ),
     # layers
@@ -732,7 +749,7 @@ _TOOLS = (
     ToolSpec(
         "export", "export_atlas", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Write a PNG atlas and a UV manifest for slices.",
+        distinction="Export a flattened PNG atlas and UV JSON manifest for named slices (no layers).",
         resources=locks.lock_export,
         role="terminal",
         terms=("命名切片", "图集导出", "UV 清单", "atlas", "manifest"),
@@ -741,7 +758,7 @@ _TOOLS = (
     ToolSpec(
         "export", "export_spritesheet", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Pack timeline frames in a sheet.",
+        distinction="Pack timeline frames into a flattened PNG sheet (no layers).",
         resources=locks.lock_export,
         role="terminal",
         terms=("精灵表", "图集导出", "spritesheet", "atlas"),
@@ -750,7 +767,7 @@ _TOOLS = (
     ToolSpec(
         "export", "export_layers", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Write individual layers.",
+        distinction="Export individual layers as separate full-canvas PNGs (flattened per layer).",
         resources=locks.lock_export,
         role="terminal",
         terms=("分图层导出", "导出图层", "split layers"),
@@ -759,7 +776,7 @@ _TOOLS = (
     ToolSpec(
         "export", "export_group_sprites", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Isolate and export children of a group.",
+        distinction="Export flattened PNG per group child cropped to visible bounds (drops padding, no layers).",
         resources=locks.lock_group_sprite_export,
         role="terminal",
         terms=("隔离导出", "分组散图", "group sprite export"),
@@ -768,7 +785,7 @@ _TOOLS = (
     ToolSpec(
         "export", "export_animation_gifs", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Write separate GIFs for groups or slices.",
+        distinction="Export animated GIF per group or slice (flattened, no layers).",
         resources=locks.lock_animation_gif_export,
         exclusive_arguments=GIF_FRAME_SELECTION,
         role="terminal",
@@ -796,10 +813,10 @@ _TOOLS = (
     ToolSpec(
         "export", "export_slices_to_minecraft", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Deliver static Minecraft textures from named slices.",
+        distinction="Export static flattened PNG (plus optional empty .mcmeta) per named slice at fixed slice bounds (no layers).",
         resources=locks.lock_export,
         role="terminal",
-        terms=("切片导出", "套装纹理", "批量导出", "minecraft", "slice"),
+        terms=("切片导出", "导出切片", "套装纹理", "批量导出", "minecraft", "slice", "export slice", "export slices"),
         examples=({
         "filename": "D:/art/armor.aseprite",
         "output_directory": "D:/art/textures/item",
@@ -809,12 +826,12 @@ _TOOLS = (
     ToolSpec(
         "export", "export_minecraft_gui_sprites", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="nine_slice",
-        distinction="Export Minecraft GUI sprite PNGs with gui.scaling metadata.",
+        distinction="Export flattened PNG + gui.scaling .mcmeta per nine-slice at fixed slice bounds (no layers).",
         resources=locks.lock_gui_sprite_export,
         role="terminal",
         terms=(
             "原版GUI", "九宫格", "九宫格导出", "导出九宫格", "GUI导出", "gui.scaling", "minecraft gui", "gui sprites",
-            "nine slice", "9-slice",
+            "nine slice", "9-slice", "export gui slice",
         ),
         examples=({
             "output_directory": "assets/minecraft/textures/gui/sprites",
@@ -913,13 +930,13 @@ _TOOLS = (
     ToolSpec(
         "quality", "inspect_pixel_quality", "extension", Stage.INSPECT,
         effect="read", intent_group="review",
-        distinction="Measure alpha, isolated pixels, outline colors, repeating seams or symmetry.",
+        distinction="Measure alpha, isolated same-color pixels, outline colors, non-transparent components, seams, or symmetry.",
         resources=locks.lock_read,
         role="inspect",
         terms=(
-            "像素体检", "质量检查", "检查质量", "半透明", "透明度", "杂点", "孤立像素", "外轮廓", "边缘颜色", "接缝", "平铺", "无缝", "对称",
-            "pixel quality", "quality check", "transparency", "alpha", "edge colors", "seam", "seamless",
-            "tiling", "repeat", "symmetry", "isolated pixels",
+            "像素体检", "质量检查", "检查质量", "半透明", "透明度", "杂点", "孤立像素", "连通区域", "悬空像素", "外轮廓", "边缘颜色", "接缝", "平铺", "无缝", "对称",
+            "pixel quality", "quality check", "transparency", "alpha", "edge colors", "connected components", "islands", "floating pixels",
+            "seam", "seamless", "tiling", "repeat", "symmetry", "isolated pixels",
         ),
         examples=({"frame_index": 1}, {"checks": ["seams", "symmetry"],
                     "symmetry_axis": {"orientation": "vertical", "coordinate": 7.5}}),
@@ -1053,14 +1070,15 @@ _TOOLS = (
     ToolSpec(
         "slices", "create_group_slices", "extension", Stage.EDIT,
         effect="edit_project", intent_group="slices",
-        terms=("分组切片", "生成切片", "create slices from group"),
+        distinction="Create slices cropped to each child's visible pixel bounds (drops transparent padding).",
+        terms=("分组切片", "生成切片", "可见边界切片", "create slices from group"),
         examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "slice_name": "BUTTON"}]},),
     ),
     ToolSpec(
         "slices", "create_slice", "extension", Stage.EDIT,
         effect="edit_project", intent_group="nine_slice",
-        distinction="Define a named source rectangle.",
-        terms=("切片", "命名切片", "创建切片", "九宫格", "slice", "nine slice", "9-slice"),
+        distinction="Define a fixed named rectangle preserving transparent padding.",
+        terms=("切片", "命名切片", "创建切片", "固定画框", "九宫格", "slice", "nine slice", "9-slice"),
         examples=({"name": "cat_helmet", "x": 0, "y": 0, "width": 16, "height": 16},),
     ),
     ToolSpec(

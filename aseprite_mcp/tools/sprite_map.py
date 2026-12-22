@@ -52,18 +52,16 @@ async def draw_sprite_maps(
 ) -> Annotated[CallToolResult, ToolOutput[SpriteMapReceipt | ReviewedMapEdit]]:
     """Draw ordered character-grid maps across layers/frames in one atomic commit.
 
-    For one patch, pass maps=[cel.edit] from review_frame with the same filename.
-    Pass `sync_palette=True` to write the used palette colors into the project's
-    stored palette in the same process. For 1px outlines, HSL/brightness
-    tuning, or two-color Bayer dither fills/gradients, call `search_tools` with
-    category `fx` or `native_fx`. Next: Step 3 (`review_frame`).
+    Transparent cells (`.`) skip by default; set `erase_transparent=True` to erase.
+    A map's own `palette` replaces the batch `palette` instead of merging.
+    If inline `review` fails after committing, retry `review_frame` only.
 
     Args:
-        filename: Project, defaulting to the active file. Explicit targets become active on success, including unchanged batches.
-        maps: Ordered grid edits. All frames must exist. New top-level layers follow first occurrence order.
-        palette: Required for maps without their own palette. A map palette replaces the shared one.
-        sync_palette: Write the batch's ordered palette colors into the sprite's stored palette in the same commit (default False).
-        review: Optional inline review of the saved frame. If review fails after writing, retry review_frame using the same target.
+        filename: Project (defaults to active). Explicit targets become active on success, including unchanged batches.
+        maps: Ordered grid edits; target frames must exist. New top-level layers follow first occurrence.
+        palette: Shared mapping for maps without their own palette.
+        sync_palette: Save used palette colors into the project palette (default False).
+        review: Optional inline review (scale 1-8 or 'auto'). On post-write failure, retry review_frame only.
     """
     target = prepare_filename(filename, anchor=False)
     cache = ctx.request_context.lifespan_context if ctx is not None else None
@@ -201,31 +199,25 @@ async def get_sprite_map(
     transparent: Character = ".",
     composite: bool = False,
 ) -> ToolOutput[SpriteMap]:
-    """Read a rectangular region back as a character-grid map.
+    """Read a rectangular region as a character-grid map (or read-only PNG/BMP/WebP).
 
-    RGB cel reads preserve RGBA with the default settings. Also reads external
-    `.png`/`.bmp`/`.webp` reference images directly in read-only mode without
-    starting Aseprite or changing the active file (omit `width`/`height` to read
-    the full reference image).
-
-    Reuse rows, palette, transparent and the origin in draw_sprite_maps(maps=[...]).
-    Set erase_transparent=true to round-trip removed pixels. To compare
-    successive grids, pass the previous palette to keep character assignments.
+    RGB cel reads preserve RGBA by default. Omit width/height for full external images.
+    Pass previous `palette` to keep character assignments consistent across reads.
 
     Args:
-        filename: Native project (defaults to active file) or external raster reference image (.png/.bmp/.webp, read-only)
-        layer_name: Explicit layer name; may be empty for composite reads or external raster images
-        frame_index: Frame index starting at 1
-        region: Shared rectangular region accepted by review_frame; may be passed back unchanged
-        x: Left edge of the region when using flat fields (default 0)
-        y: Top edge of the region when using flat fields (default 0)
-        width: Region width when using flat fields (optional with height omitted to read the full external image)
-        height: Region height when using flat fields (optional with width omitted to read the full external image)
-        palette: Optional character -> hex colour map to reuse for the output
-        max_colors: Quantise to at most this many colours (0 = no limit)
-        alpha_threshold: Alpha below this becomes `transparent` (default 1)
-        transparent: Character emitted for empty cells (default ".")
-        composite: Read the visible flattened composite instead of a single layer
+        filename: Native project (defaults to active) or read-only PNG/BMP/WebP.
+        layer_name: Explicit layer path; omit for composite or external images.
+        frame_index: 1-based frame index.
+        region: Shared region dict matching review_frame.
+        x: Flat region left edge (default 0).
+        y: Flat region top edge (default 0).
+        width: Flat region width.
+        height: Flat region height.
+        palette: Character-to-hex mapping to reuse.
+        max_colors: Quantize to at most this many colors (0 = unlimited).
+        alpha_threshold: Alpha below this becomes `transparent` (default 1).
+        transparent: Empty-cell character (default '.').
+        composite: Read flattened visible layers instead of one cel.
     """
     external_raster = bool(filename) and is_raster_image(filename)
     filename = prepare_filename(filename, anchor=not external_raster)

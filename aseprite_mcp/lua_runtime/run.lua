@@ -46,6 +46,7 @@ local modules = {
     render_contact_frames = "review",
     render_contact_slices = "review",
     copy_sprite = "delivery",
+    export_slice_project = "delivery",
     snapshot_slices = "delivery",
     export_group_sprites = "delivery",
     export_animation_gifs = "delivery",

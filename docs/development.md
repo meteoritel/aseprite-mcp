@@ -25,7 +25,7 @@ uv run --locked -m aseprite_mcp
 
 发布的 Schema 内联展开模型，省去 `$defs` 和 `$ref`。输入顶层保持扁平，`LayerGroupSpec` 展示两层字段，运行时递归校验完整层级。`tools/list` 统一使用 `LISTED_OUTPUT_SCHEMA` 输出信封，详细输出契约通过 [`search_tools(detail="full")`](../aseprite_mcp/tool_discovery.py) 获取。
 
-[`AsepriteServer`](../aseprite_mcp/__init__.py) 对 `tools/call` 中未注册的原生工具名返回顶层 JSON-RPC `-32602` 错误。误直调扩展名时，消息会提示改用 `call_tool`。已知工具的参数和业务错误，以及传给 `call_tool` 的未知扩展名或核心工具名，均返回 `isError: true` 的工具结果。
+[`AsepriteServer`](../aseprite_mcp/__init__.py) 对 `tools/call` 中未注册的原生工具名返回顶层 JSON-RPC `-32602` 错误。误直调扩展名时，消息会提示改用 `call_tool`。已知工具的预写参数校验失败（含未知字段、非有限数、Pydantic 校验与互斥规则）经 `ContractValidationError` 返回 `isError: true`，同时保留可读文本与 `structuredContent`（`write_status: "not_started"`、`stage: "validation"`、`tool` 与 `issues`）；业务错误及传给 `call_tool` 的未知扩展名或核心工具名返回 `isError: true` 的工具结果。
 
 ## 添加内置 Lua 操作
 

@@ -9,7 +9,7 @@ import pytest
 from aseprite_mcp.core import commands, editing
 from aseprite_mcp.core.contracts import Region, SpriteLayerRule
 from aseprite_mcp.core.pixel_metrics import (
-    PixelGrid, SymmetryAxis, alpha_counts, isolated_pixels, outline_values, seam_values, symmetry_values,
+    PixelGrid, SymmetryAxis, alpha_counts, connected_components, isolated_pixels, outline_values, seam_values, symmetry_values,
 )
 from aseprite_mcp.core.sprite_grid import compile_layered_sprite, encode_sprite_map
 from aseprite_mcp.tools import palette, sprite_map
@@ -120,6 +120,50 @@ def test_pixel_metrics_distinguish_holes_touching_edges_hidden_rgb_and_half_axes
         {"color": "#000066", "count": 2, "sample": (5, -1)},
         {"color": "#FF0000", "count": 1, "sample": (4, -1)},
     ]
+
+
+def test_isolated_criteria_and_connected_components_distinguish_attached_accents_from_specks():
+    clear = (0, 0, 0, 0)
+    stem = (40, 120, 40, 255)
+    flower = (180, 110, 220, 255)
+    highlight = (240, 220, 255, 255)
+    speck = (255, 0, 0, 180)
+    pixels = [
+        clear, highlight, clear, speck,
+        clear, flower, clear, clear,
+        stem, stem, clear, clear,
+        clear, clear, clear, clear,
+    ]
+    grid = PixelGrid(Region(x=10, y=20, width=4, height=4), bytes(c for px in pixels for c in px))
+
+    isolated = isolated_pixels(grid, 10)
+    assert isolated.pixel_filter == "opaque_only"
+    assert isolated.neighborhood == "8-connected"
+    assert isolated.match_rule == "same_rgba"
+    assert isolated.denominator == "opaque_pixels"
+    assert isolated.transparent_handling == "excluded"
+    # highlight and flower are both opaque with no same-RGBA 8-neighbor; semi-transparent speck is excluded.
+    assert isolated.count == 2
+    assert isolated.ratio == pytest.approx(0.5)
+    assert isolated.samples == [(11, 20), (11, 21)]
+
+    comp8 = connected_components(grid, 8, 10)
+    assert comp8.connectivity == 8 and comp8.pixel_filter == "alpha_gt_0"
+    assert comp8.count == 2 and comp8.largest_area == 4
+    assert comp8.single_pixel_count == 1 and comp8.single_pixel_samples == [(13, 20)]
+    assert comp8.components[0].bounds == Region(x=10, y=20, width=2, height=3)
+    assert comp8.truncated is False
+
+    # Add a diagonal-only pixel attached to the stem to verify 4- vs 8-connectivity.
+    pixels[14] = stem  # (2, 3), diagonal to (1, 2)
+    diag_grid = PixelGrid(Region(x=10, y=20, width=4, height=4), bytes(c for px in pixels for c in px))
+    assert connected_components(diag_grid, 8, 10).count == 2
+    assert connected_components(diag_grid, 4, 10).count == 3
+
+    summary_only = connected_components(grid, 8, 0)
+    assert summary_only.count == 2 and summary_only.largest_area == 4
+    assert summary_only.single_pixel_count == 1 and summary_only.single_pixel_samples == []
+    assert summary_only.components == [] and summary_only.truncated is True
 
 
 def test_color_ramp_cool_shadows_and_endpoint_contrast():

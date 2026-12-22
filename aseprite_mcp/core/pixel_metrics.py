@@ -10,7 +10,7 @@ from .contracts import ContractModel, FrameIndex, LayerPath, Region
 
 type RGBA = tuple[int, int, int, int]
 type Coordinate = tuple[int, int]
-type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry"]
+type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry", "components"]
 
 CARDINAL_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 _DIAGONALS = ((-1, -1), (1, -1), (-1, 1), (1, 1))
@@ -50,6 +50,28 @@ class IsolatedPixels(ContractModel):
     count: int
     ratio: float
     samples: list[Coordinate]
+    pixel_filter: Literal["opaque_only"] = "opaque_only"
+    neighborhood: Literal["8-connected"] = "8-connected"
+    match_rule: Literal["same_rgba"] = "same_rgba"
+    denominator: Literal["opaque_pixels"] = "opaque_pixels"
+    transparent_handling: Literal["excluded"] = "excluded"
+
+
+class ComponentInfo(ContractModel):
+    area: int
+    bounds: Region
+    sample: Coordinate
+
+
+class ComponentsReport(ContractModel):
+    connectivity: Literal[4, 8]
+    pixel_filter: Literal["alpha_gt_0"] = "alpha_gt_0"
+    count: int
+    largest_area: int
+    single_pixel_count: int
+    single_pixel_samples: list[Coordinate]
+    components: list[ComponentInfo]
+    truncated: bool
 
 
 class OutlineValues(ContractModel):
@@ -111,6 +133,7 @@ class PixelQualityReport(ContractModel):
     outline: OutlineReport | None = Field(default=None, exclude_if=_not_requested)
     seams: SeamReport | None = Field(default=None, exclude_if=_not_requested)
     symmetry: SymmetryReport | None = Field(default=None, exclude_if=_not_requested)
+    components: ComponentsReport | None = Field(default=None, exclude_if=_not_requested)
 
 
 def alpha_counts(grid: PixelGrid, limit: int) -> AlphaCounts:
@@ -265,6 +288,65 @@ def symmetry_values(grid: PixelGrid, axis: SymmetryAxis, limit: int) -> Symmetry
             if len(samples) < limit:
                 samples.append((grid.source(*first[1]), grid.source(*last[1])))
     return SymmetryReport(axis=axis, compared=compared, deviations=deviations, samples=samples)
+
+
+def connected_components(grid: PixelGrid, connectivity: Literal[4, 8], limit: int) -> ComponentsReport:
+    """Group non-transparent pixels (alpha > 0) into 4- or 8-connected components."""
+    offsets = tuple(CARDINAL_DIRECTIONS.values())
+    if connectivity == 8:
+        offsets += _DIAGONALS
+
+    visited: set[Coordinate] = set()
+    found: list[ComponentInfo] = []
+    single_pixel_samples: list[Coordinate] = []
+    single_pixel_count = 0
+
+    for start in grid.positions():
+        if start in visited or grid.at(*start)[3] == 0:
+            continue
+        pending = deque([start])
+        visited.add(start)
+        area = 0
+        min_x = max_x = start[0]
+        min_y = max_y = start[1]
+        while pending:
+            x, y = pending.popleft()
+            area += 1
+            if x < min_x:
+                min_x = x
+            if x > max_x:
+                max_x = x
+            if y < min_y:
+                min_y = y
+            if y > max_y:
+                max_y = y
+            for dx, dy in offsets:
+                neighbor = x + dx, y + dy
+                if neighbor not in visited and grid.contains(*neighbor) and grid.at(*neighbor)[3] > 0:
+                    visited.add(neighbor)
+                    pending.append(neighbor)
+
+        sample = grid.source(*start)
+        if area == 1:
+            single_pixel_count += 1
+            if len(single_pixel_samples) < limit:
+                single_pixel_samples.append(sample)
+        found.append(ComponentInfo(
+            area=area,
+            bounds=Region(x=grid.region.x + min_x, y=grid.region.y + min_y, width=max_x - min_x + 1, height=max_y - min_y + 1),
+            sample=sample,
+        ))
+
+    found.sort(key=lambda info: (-info.area, info.bounds.y, info.bounds.x))
+    return ComponentsReport(
+        connectivity=connectivity,
+        count=len(found),
+        largest_area=found[0].area if found else 0,
+        single_pixel_count=single_pixel_count,
+        single_pixel_samples=single_pixel_samples,
+        components=found[:limit],
+        truncated=len(found) > limit,
+    )
 
 
 def isolated_replacements(grid: PixelGrid, region: Region, *, protect_diagonals: bool) -> list[tuple[int, int, RGBA]]:

@@ -113,15 +113,18 @@ class EditReview(ContractModel):
     layer_names: ReviewLayers | None = None
     preview_mode: PreviewMode = "composite"
     palette: Palette | None = None
-    before_id: str | None = None
-    backgrounds: ReviewBackgrounds | None = None
-    preview_scale: PreviewScale = "auto"
+    before_id: str | None = Field(default=None, description="Session snapshot ID for the same file, frame, and region.")
+    backgrounds: ReviewBackgrounds | None = Field(default=None, description="1-6 backgrounds: presets, 'transparent', 'checker', or #RRGGBB.")
+    preview_scale: PreviewScale = Field(
+        default="auto",
+        description="Inline scale 1-8 or 'auto' (default). Use review_contact_sheet for 1-16x.",
+    )
     thumbnail_sizes: list[ThumbnailSize] | None = None
     diagnostic_views: DiagnosticViews | None = None
     tile_preview: bool = False
     show_grid: bool = False
-    grid_mode: GridMode = "none"
-    save_preview_to: str = ""
+    grid_mode: GridMode = Field(default="none", description="'none' (default), 'composite', or 'full' (includes cel.edit).")
+    save_preview_to: str = Field(default="", description="Optional persistent PNG path.")
 
 
 class FrameReviewOptions(EditReview):

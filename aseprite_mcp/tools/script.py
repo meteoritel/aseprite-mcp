@@ -33,37 +33,21 @@ async def run_lua_script(
     review: EditReview | None = None,
     ctx: Context[ReviewSnapshots] | None = None,
 ) -> Annotated[CallToolResult, ToolOutput[ScriptOutput | ReviewedScriptOutput]]:
-    """Execute arbitrary Aseprite Lua code in batch mode when no Step 1-4 MCP tool fits.
+    """Execute Aseprite Lua in batch mode when no dedicated MCP tool fits (check `search_tools` first).
 
-    NEVER write custom Lua or local pixel scripts before checking dedicated tools first:
-    call `search_tools` — dedicated tools already exist for 1px outlines, HSL/brightness/contrast,
-    convolution filters, Bayer dithering, cross-sprite layer copying, composite-to-layer creation,
-    slices, spritesheets, pixel text, tilemaps, animation tweening, and scene QA.
-    The full API is documented at https://www.aseprite.org/api/. Anything the
-    curated tools do can also be done here — they are Lua underneath.
+    API reference: https://www.aseprite.org/api/.
+    - `filename` opens as `app.activeSprite`.
+    - Default: script saves via `spr:saveAs(spr.filename)`. `auto_save=True` runs on a working copy and publishes it on success.
+    - Lua 5.4: use `x^y` and `math.atan(y, x)`. `newCel` copies its Image argument (fill first or draw on `cel.image`).
+    - Cel image coordinates are cel-local (offset by `cel.position`). Use `print()` for stdout.
 
-    Essentials for batch-mode scripts:
-    - When filename is given, it is opened first and available as
-      app.activeSprite.
-    - By default the script manages persistence with spr:saveAs(spr.filename).
-      With auto_save=True the tool opens a working copy and publishes the
-      original target sprite after the script succeeds.
-    - In Lua 5.4, use x^y and math.atan(y, x).
-    - newCel copies the Image argument. Fill it before newCel or draw on
-      the returned cel.image.
-    - Use print() for script output and review for checks on the saved pixels.
-    - Coordinates on cel images are cel-local: offset sprite-global
-      coordinates by cel.position before getPixel/putPixel.
-
-    WARNING: this executes unrestricted code (including io/os access)
-    on the host running Aseprite. Only pass scripts you trust.
+    WARNING: unrestricted host code (including io/os). Only run trusted scripts.
 
     Args:
-        script: Lua source code to execute
-        filename: Aseprite file to open before running (optional; defaults to
-            the session's active file, or no file when nothing is anchored)
-        auto_save: Publish the target sprite after successful execution. Requires a native project.
-        review: Optional inline review of the saved frame and selected cels. Requires a native project.
+        script: Lua source code.
+        filename: Project to open (defaults to active file).
+        auto_save: Publish the working copy on success (native project required).
+        review: Optional inline review after execution (native project required).
     """
     if not script.strip():
         raise ToolError("Script cannot be empty")

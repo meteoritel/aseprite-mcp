@@ -229,7 +229,18 @@ class TextureDelivery(TypedDict):
 class SliceTextureDelivery(TypedDict):
     slice_name: str
     png: str
-    mcmeta: str
+    mcmeta: str | None
+
+
+class SliceProjectReceipt(EditReceipt):
+    slice_name: str
+    source_filename: str
+    source_bounds: Region
+    width: int
+    height: int
+    palette_copied: bool
+    verified_composite: bool
+    renamed_layers: dict[str, str]
 
 
 class TextMetrics(TypedDict):

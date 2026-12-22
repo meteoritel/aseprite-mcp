@@ -12,8 +12,8 @@ from ..core.editing import edit_output, execute_edit_operation, execute_edit_wit
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
 from ..core.pixel_metrics import (
-    PixelGrid, PixelQualityReport, QualityCheck, SymmetryAxis, alpha_counts, isolated_pixels, isolated_replacements, outline_values,
-    seam_values, symmetry_values,
+    PixelGrid, PixelQualityReport, QualityCheck, SymmetryAxis, alpha_counts, connected_components, isolated_pixels,
+    isolated_replacements, outline_values, seam_values, symmetry_values,
 )
 from ..core.pixel_sample import MAX_LAYER_REVIEW_PIXELS, sample_cels, sample_frame
 from ..core.region_read import check_region_budget
@@ -29,20 +29,27 @@ async def inspect_pixel_quality(
     *,
     layer_name: LayerRef | None = None,
     region: Region | None = None,
-    checks: Annotated[list[QualityCheck], Field(min_length=1, max_length=5, json_schema_extra={"uniqueItems": True})] | None = None,
+    checks: Annotated[list[QualityCheck], Field(min_length=1, max_length=6, json_schema_extra={"uniqueItems": True})] | None = None,
     symmetry_axis: SymmetryAxis | None = None,
+    component_connectivity: Literal[4, 8] = 8,
     sample_limit: Annotated[int, Field(ge=0, le=128)] = 32,
 ) -> ToolOutput[PixelQualityReport]:
     """Measure pixel properties in a native frame or an external raster for visual review.
+
+    Note: `isolated` counts fully opaque (alpha==255) pixels with no same-RGBA 8-neighbor
+    (so highlights touching other colors still count). Request `components` to find
+    disconnected non-transparent (alpha>0) islands or floating specks. `clean_isolated_pixels`
+    uses a separate 4-neighbor dominant-color rule.
 
     Args:
         filename: Native project (defaults to the active file) or an explicit PNG, BMP or WebP path.
         frame_index: Frame number, starting at 1. Raster references support only frame 1.
         layer_name: Exact image layer path for raw RGB cel pixels. Omit for the visible composite.
         region: Bounded measurement window with transparent padding outside the source. Its borders count as exterior for outline, so cropping can expose new edges.
-        checks: Distinct checks. Defaults to alpha, isolated and outline. Select seams for a complete repeat unit and symmetry for intentionally symmetric extents.
+        checks: Distinct checks. Defaults to alpha, isolated and outline. Add components to locate disconnected non-transparent islands, seams for a repeat unit, or symmetry for intentionally symmetric extents.
         symmetry_axis: Required with symmetry. Use a vertical or horizontal axis at an integer or half-integer source coordinate.
-        sample_limit: Maximum source-coordinate samples per check or direction. For outline, limits top_colors with one location per RGB. Zero keeps aggregates only.
+        component_connectivity: Neighborhood for the components check: 8 (default, keeps diagonal tips connected) or 4.
+        sample_limit: Maximum source-coordinate samples or components per check/direction. For outline, limits top_colors with one location per RGB. Zero keeps aggregates only.
     """
     selected_checks = _DEFAULT_QUALITY_CHECKS if checks is None else tuple(checks)
     if not selected_checks or len(set(selected_checks)) != len(selected_checks):
@@ -90,6 +97,8 @@ async def inspect_pixel_quality(
         report.outline = outline_values(grid, sample_limit)
     if "seams" in selected_checks:
         report.seams = seam_values(grid, sample_limit)
+    if "components" in selected_checks:
+        report.components = connected_components(grid, component_connectivity, sample_limit)
     return ToolOutput(summary="Pixel quality inspection", data=report)
 
 

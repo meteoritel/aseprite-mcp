@@ -36,6 +36,8 @@ type PreviewScale = Annotated[
     WrapValidator(_validate_preview_scale),
 ]
 type SheetScale = Annotated[StrictInt, Field(ge=1, le=MAX_SHEET_SCALE)] | Literal["auto"]
+type SheetOverflowPolicy = Literal["wrap", "fit_scale"]
+type LayoutAdjustmentReason = Literal["max_edge", "max_pixels"]
 type ThumbnailSize = Annotated[StrictInt, Field(ge=1)] | Literal["native"]
 type DiagnosticView = Literal["silhouette", "grayscale"]
 type PreviewView = Literal["color", "silhouette", "grayscale", "tile"]
@@ -495,6 +497,7 @@ class SheetPanel:
 class ContactSheetLayout:
     size: tuple[int, int]
     columns: int
+    requested_columns: int
     cell_width: int
     cell_height: int
     legend_width: int
@@ -502,6 +505,8 @@ class ContactSheetLayout:
     titles: SheetTitles
     backgrounds: list[ParsedBackground]
     show_grid: bool
+    requested_scale: int | Literal["auto"] | None = None
+    layout_adjustment_reason: LayoutAdjustmentReason | None = None
 
     @property
     def common_scale(self) -> int | None:
@@ -538,9 +543,18 @@ class ContactSheetLayout:
         return sheet
 
 
+def _budget_reason(width: int, height: int) -> LayoutAdjustmentReason | None:
+    if max(width, height) > AUTO_PREVIEW_MAX_EDGE:
+        return "max_edge"
+    if width * height > AUTO_PREVIEW_MAX_PIXELS:
+        return "max_pixels"
+    return None
+
+
 def plan_contact_sheet(
     sizes: list[tuple[int, int]], *, titles: SheetTitles, backgrounds: list[ParsedBackground],
     show_grid: bool, columns: int | None, scale: SheetScale | None, panel_size: int | None,
+    overflow_policy: SheetOverflowPolicy = "wrap",
 ) -> ContactSheetLayout:
     """Fit the whole sheet, keeping every background of a group aligned."""
     pad = _PREVIEW_PADDING
@@ -548,11 +562,17 @@ def plan_contact_sheet(
     if len(backgrounds) > 1:
         legend = max(_measure_bitmap_text(bg.label) for bg in backgrounds) + 10
     default_columns = len(sizes) if legend else 6
-    max_columns = min(len(sizes), columns or default_columns)
+    target_columns = min(len(sizes), columns or default_columns)
     rulers = [_ruler_margins(height, 0) if show_grid else (0, 0) for _, height in sizes]
     rim = 1 if show_grid else 0
 
-    def measure(scales: list[int]) -> ContactSheetLayout | None:
+    def measure(
+        scales: list[int],
+        *,
+        fixed_columns: bool,
+        requested_scale: int | Literal["auto"] | None = None,
+        override_reason: LayoutAdjustmentReason | None = None,
+    ) -> tuple[ContactSheetLayout | None, LayoutAdjustmentReason | None]:
         cell_w = max(40, titles.width)
         cell_h = 5 if legend else 1
         for (width, height), factor, (left, top) in zip(sizes, scales, rulers, strict=True):
@@ -561,13 +581,18 @@ def plan_contact_sheet(
 
         column_pitch, row_pitch = cell_w + 2 + pad, cell_h + 2 + pad
         group_h = titles.height + len(backgrounds) * row_pitch
-        for count in range(max_columns, 0, -1):
+        candidates = (target_columns,) if fixed_columns else range(target_columns, 0, -1)
+        initial_reason: LayoutAdjustmentReason | None = None
+        for count in candidates:
             w = pad + legend + count * column_pitch
             h = pad + math.ceil(len(sizes) / count) * group_h
-            if max(w, h) <= AUTO_PREVIEW_MAX_EDGE and w * h <= AUTO_PREVIEW_MAX_PIXELS:
+            reason = _budget_reason(w, h)
+            if reason is None:
                 break
+            if initial_reason is None:
+                initial_reason = reason
         else:
-            return None
+            return None, initial_reason
 
         panels = []
         for index, ((width, height), factor, ruler) in enumerate(zip(sizes, scales, rulers, strict=True)):
@@ -582,30 +607,54 @@ def plan_contact_sheet(
                 for band in range(len(backgrounds))
             ]
             panels.append(SheetPanel(factor, x, header_y, ruler, boxes))
-        return ContactSheetLayout((w, h), count, cell_w, cell_h, legend, panels, titles, backgrounds, show_grid)
+        reason = override_reason if override_reason is not None else (initial_reason if count < target_columns else None)
+        return ContactSheetLayout(
+            (w, h), count, target_columns, cell_w, cell_h, legend, panels, titles, backgrounds, show_grid,
+            requested_scale=requested_scale, layout_adjustment_reason=reason,
+        ), reason
 
+    fixed_columns = overflow_policy == "fit_scale"
     if panel_size is not None:
         longest = max(max(size) for size in sizes)
         if longest > panel_size:
             raise ToolError(f"An item cannot fit at 1x. Use panel_size >= {longest} or select a smaller source.")
         factors = [min(MAX_SHEET_SCALE, panel_size // max(size)) for size in sizes]
-        layout = measure(factors)
+        layout, _ = measure(factors, fixed_columns=fixed_columns)
         if layout is None:
+            if fixed_columns:
+                raise ToolError(
+                    f"Contact sheet cannot keep {target_columns} columns within the image budget at panel_size={panel_size}. "
+                    "Reduce panel_size, split items/backgrounds, or use overflow_policy='wrap'."
+                )
             raise ToolError("Contact sheet exceeds the image budget. Reduce panel_size, split items/backgrounds or use scale='auto'.")
         return layout
 
     requested = DEFAULT_PREVIEW_SCALE if scale is None else scale
     maximum = MAX_SHEET_SCALE if requested == "auto" else requested
+    first_reason: LayoutAdjustmentReason | None = None
     for candidate in range(maximum, 0, -1):
-        layout = measure([candidate] * len(sizes))
+        adjusted_reason = first_reason if fixed_columns and requested != "auto" and candidate < requested else None
+        layout, reason = measure(
+            [candidate] * len(sizes),
+            fixed_columns=fixed_columns,
+            requested_scale=requested,
+            override_reason=adjusted_reason,
+        )
         if layout is None:
+            if first_reason is None:
+                first_reason = reason
             continue
-        if requested != "auto" and candidate < requested:
+        if requested != "auto" and candidate < requested and not fixed_columns:
             raise ToolError(
                 f"Contact sheet exceeds the image budget at {requested}x. Retry with scale={candidate} "
-                f"({layout.size[0]}x{layout.size[1]}) or split items/backgrounds."
+                f"({layout.size[0]}x{layout.size[1]}), use overflow_policy='fit_scale', or split items/backgrounds."
             )
         return layout
+    if fixed_columns:
+        raise ToolError(
+            f"Contact sheet cannot keep {target_columns} columns within the image budget even at 1x. "
+            "Reduce columns, split items/backgrounds, omit the grid, or use overflow_policy='wrap'."
+        )
     raise ToolError(
         "Contact sheet exceeds the image budget even at 1x. Split items or backgrounds, shorten labels, "
         "omit the grid or use smaller sources."

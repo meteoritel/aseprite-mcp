@@ -11,7 +11,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, CallToolResult, TextContent, Tool as MCPTool
 
 from .core.concurrency import ResourceLockManager
-from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ToolOutput
+from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ContractValidationError, ToolOutput
 from .core.instructions import load_instructions
 from .core.state import bind_active_file
 
@@ -72,7 +72,14 @@ class AsepriteServer(MCPServer):
                 raise MCPError(INVALID_PARAMS, f"'{name}' is an extension tool. Use call_tool(name='{name}', arguments=...).")
             raise MCPError(INVALID_PARAMS, f"Unknown tool '{name}'")
 
-        result = await super().call_tool(name, arguments, context)
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except ContractValidationError as exc:
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(exc))],
+                structured_content=exc.payload.model_dump(mode="json", exclude_none=True),
+                is_error=True,
+            )
         if self._notice_sent or not isinstance(result, CallToolResult) or result.is_error:
             return result
 

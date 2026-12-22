@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError, Unexpected
 from mcp.server.mcpserver.tools import Tool
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ImageContent, TextContent
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, TypeAdapter, field_validator, with_config
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, field_validator, with_config
 
 T = TypeVar("T")
 
@@ -299,6 +299,48 @@ def _documented_arguments(docstring: str) -> tuple[str, dict[str, str]]:
     return description.rstrip(), descriptions
 
 
+class ContractValidationIssue(ContractModel):
+    field: str
+    code: str
+    message: str
+    allowed: str | None = None
+
+
+class ContractValidationPayload(ContractModel):
+    write_status: Literal["not_started"] = "not_started"
+    stage: Literal["validation"] = "validation"
+    tool: str
+    issues: list[ContractValidationIssue]
+
+
+class ContractValidationError(ToolError):
+    """Structured pre-write argument validation error carrying write_status='not_started'."""
+
+    def __init__(self, message: str, payload: ContractValidationPayload):
+        super().__init__(message)
+        self.payload = payload
+
+
+def _format_error_location(loc: tuple[object, ...]) -> str:
+    return ".".join(str(part) for part in loc) if loc else "<arguments>"
+
+
+def _allowed_constraint(error: Mapping[str, Any]) -> str | None:
+    ctx = error.get("ctx")
+    if not isinstance(ctx, Mapping):
+        return None
+    parts = []
+    for key, label in (
+        ("ge", ">="), ("gt", ">"), ("le", "<="), ("lt", "<"),
+        ("min_length", "min_length="), ("max_length", "max_length="),
+    ):
+        if key in ctx:
+            parts.append(f"{label}{ctx[key]}")
+    if "expected" in ctx:
+        parts.append(str(ctx["expected"]))
+    return ", ".join(parts) if parts else None
+
+
 class ContractTool(Tool):
     """Validate catalog examples and tool calls against the same JSON contract."""
 
@@ -327,18 +369,63 @@ class ContractTool(Tool):
                 field["description"] = f"{field['description']} {choice.error.rstrip('.')}."
         return tool
 
+    def _validation_error(self, message: str, issues: list[ContractValidationIssue]) -> ContractValidationError:
+        payload = ContractValidationPayload(tool=self.name, issues=issues)
+        return ContractValidationError(
+            f"Error executing tool {self.name}: {message} (write_status=not_started)",
+            payload,
+        )
+
     def _validate_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
         properties = self.parameters["properties"]
         unknown = sorted(arguments.keys() - properties.keys())
         if unknown:
-            raise ToolError(f"Unknown argument(s): {', '.join(unknown)}. Accepted fields: {', '.join(properties)}")
+            accepted = ", ".join(properties)
+            message = f"Unknown argument(s): {', '.join(unknown)}. Accepted fields: {accepted}"
+            issues = [
+                ContractValidationIssue(
+                    field=field_name, code="unknown_argument", message="Unknown argument", allowed=accepted or "none",
+                )
+                for field_name in unknown
+            ]
+            raise self._validation_error(message, issues)
 
         # SDK pre-parsing would reinterpret literal names such as "null" as JSON values.
-        wire = json.dumps(arguments, allow_nan=False)
-        parsed = self.fn_metadata.arg_model.model_validate_json(wire, strict=True)
+        try:
+            wire = json.dumps(arguments, allow_nan=False)
+        except ValueError as exc:
+            issue = ContractValidationIssue(
+                field="<arguments>", code="non_finite_number", message=str(exc), allowed="finite JSON numbers",
+            )
+            raise self._validation_error(str(exc), [issue]) from exc
+
+        try:
+            parsed = self.fn_metadata.arg_model.model_validate_json(wire, strict=True)
+        except ValidationError as exc:
+            issues = [
+                ContractValidationIssue(
+                    field=_format_error_location(error["loc"]),
+                    code=error["type"],
+                    message=error["msg"],
+                    allowed=_allowed_constraint(error),
+                )
+                for error in exc.errors()
+            ]
+            raise self._validation_error(str(exc), issues) from exc
+
         validated = parsed.model_dump_one_level()
         for rule in self.exclusive_arguments:
-            rule.select(validated)
+            try:
+                rule.select(validated)
+            except ToolError as exc:
+                requirement = "exactly one of" if rule.required else "at most one of"
+                issue = ContractValidationIssue(
+                    field=", ".join(rule.fields),
+                    code="exclusive_arguments",
+                    message=str(exc),
+                    allowed=f"{requirement} {', '.join(rule.fields)}",
+                )
+                raise self._validation_error(str(exc), [issue]) from exc
         return validated
 
     def validate_example(self, arguments: dict[str, Any]) -> None:
@@ -350,7 +437,7 @@ class ContractTool(Tool):
     async def run(self, arguments, context, convert_result=False):
         try:
             validated = self._validate_arguments(arguments)
-        except MCPError:
+        except (MCPError, ContractValidationError):
             raise
         except (ValueError, ToolError) as exc:
             raise ToolError(f"Error executing tool {self.name}: {exc}") from exc
@@ -361,7 +448,7 @@ class ContractTool(Tool):
             injected = {self.context_kwarg: context} if self.context_kwarg is not None else {}
             result = await self.fn_metadata.call_fn(self.fn, self.is_async, validated, injected)
             return self.fn_metadata.convert_result(result) if convert_result else result
-        except MCPError:
+        except (MCPError, ContractValidationError):
             raise
         except (UnexpectedToolError, UnexpectedResourceError) as exc:
             raise UnexpectedToolError(f"Error executing tool {self.name}: {exc}") from exc

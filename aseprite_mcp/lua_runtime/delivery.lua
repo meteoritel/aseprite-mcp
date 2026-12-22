@@ -16,6 +16,169 @@ function delivery.copy_sprite(_, output)
     return project.save(assert(app.activeSprite, "No active sprite"), output, {})
 end
 
+local function copy_palette(source, target)
+    local src_palette = source.palettes[1]
+    if not src_palette or #src_palette == 0 then return false end
+    local dst_palette = Palette(#src_palette)
+    for index = 0, #src_palette - 1 do
+        dst_palette:setColor(index, src_palette:getColor(index))
+    end
+    target:setPalette(dst_palette)
+    return true
+end
+
+local function copy_clipped_cel(src_cel, slice_bounds, dst_sprite, dst_layer)
+    local sx, sy = src_cel.position.x, src_cel.position.y
+    local src_img = src_cel.image
+    local left = math.max(sx, slice_bounds.x)
+    local top = math.max(sy, slice_bounds.y)
+    local right = math.min(sx + src_img.width, slice_bounds.x + slice_bounds.width)
+    local bottom = math.min(sy + src_img.height, slice_bounds.y + slice_bounds.height)
+    if right <= left or bottom <= top then return end
+
+    local width, height = right - left, bottom - top
+    local cropped = Image(width, height, ColorMode.RGB)
+    local ox, oy = left - sx, top - sy
+    for y = 0, height - 1 do
+        for x = 0, width - 1 do
+            cropped:putPixel(x, y, src_img:getPixel(ox + x, oy + y))
+        end
+    end
+    local dst_cel = dst_sprite:newCel(dst_layer, dst_sprite.frames[1], cropped, Point(left - slice_bounds.x, top - slice_bounds.y))
+    dst_cel.opacity = src_cel.opacity
+end
+
+function delivery.export_slice_project(args, output)
+    local source = assert(app.activeSprite, "No active sprite")
+    if #source.frames ~= 1 then error("Slice project export requires a single-frame project") end
+    if source.colorMode ~= ColorMode.RGB then error("Slice project export requires an RGB project") end
+
+    local slice = slices.require_bounded(source, args.slice_name)
+    local bounds = slice.bounds
+    local group = layers.require_group(source, args.layer_group)
+    local group_path = layers.path(group)
+    if #group.layers == 0 then
+        error("Layer group is empty: " .. layers.ref_text(group_path))
+    end
+    local non_default_opacity = group.opacity ~= nil and group.opacity ~= 255
+    local non_default_blend = group.blendMode ~= nil and group.blendMode ~= BlendMode.NORMAL
+    if not args.preserve_group_root and (not group.isVisible or non_default_opacity or non_default_blend) then
+        error("Root group '" .. layers.ref_text(group_path)
+            .. "' has non-default visibility, opacity, or blend mode; pass preserve_group_root=true to keep it losslessly")
+    end
+
+    local renames = args.layer_rename or {}
+    local matched_renames = {}
+    local available_keys = {}
+    local function inspect_children(siblings, prefix)
+        local seen_names = {}
+        for _, layer in ipairs(siblings) do
+            if layer.isTilemap then
+                error("Slice project export requires image layers or groups: " .. layers.ref_text(layers.path(layer)))
+            end
+            local rel_key = prefix and (prefix .. "/" .. layer.name) or layer.name
+            available_keys[#available_keys + 1] = rel_key
+            local renamed = renames[rel_key]
+            local final_name = layer.name
+            if renamed ~= nil then
+                if not renamed:match("%S") then
+                    error("Renamed layer name cannot be blank for '" .. rel_key .. "'")
+                end
+                matched_renames[rel_key] = renamed
+                final_name = renamed
+            end
+            if seen_names[final_name] then
+                error("Duplicate sibling layer name '" .. final_name .. "' after applying layer_rename")
+            end
+            seen_names[final_name] = true
+            if layer.isGroup then
+                inspect_children(layer.layers, rel_key)
+            end
+        end
+    end
+    inspect_children(group.layers, nil)
+
+    for rel_key in pairs(renames) do
+        if matched_renames[rel_key] == nil then
+            error("layer_rename key '" .. rel_key .. "' not found inside group " .. layers.ref_text(group_path)
+                .. ". Available keys: [" .. table.concat(available_keys, ", ") .. "]")
+        end
+    end
+
+    local target = Sprite(bounds.width, bounds.height, ColorMode.RGB)
+    local default_layer = target.layers[1]
+    local palette_copied = false
+    if args.copy_palette ~= false then
+        palette_copied = copy_palette(source, target)
+    end
+
+    local exported_paths = {}
+    local function copy_node(src_layer, dst_parent, rel_key)
+        local dst_layer = src_layer.isGroup and target:newGroup() or target:newLayer()
+        dst_layer.name = (rel_key and matched_renames[rel_key]) or src_layer.name
+        dst_layer.isVisible = src_layer.isVisible
+        if not src_layer.isGroup then
+            dst_layer.opacity = src_layer.opacity
+            dst_layer.blendMode = src_layer.blendMode
+        end
+        if dst_parent then dst_layer.parent = dst_parent end
+
+        if src_layer.isGroup then
+            for _, child in ipairs(src_layer.layers) do
+                local child_key = rel_key and (rel_key .. "/" .. child.name) or child.name
+                copy_node(child, dst_layer, child_key)
+            end
+        else
+            local src_cel = src_layer:cel(source.frames[1])
+            if src_cel then
+                copy_clipped_cel(src_cel, bounds, target, dst_layer)
+            end
+            exported_paths[#exported_paths + 1] = layers.path(dst_layer)
+        end
+    end
+
+    if args.preserve_group_root then
+        copy_node(group, nil, nil)
+    else
+        for _, child in ipairs(group.layers) do
+            copy_node(child, nil, child.name)
+        end
+    end
+    target:deleteLayer(default_layer)
+
+    local verified = false
+    if args.verify_composite ~= false then
+        local src_comp = composite.frame(source, 1, group_path)
+        local dst_comp = composite.frame(target, 1, nil)
+        for y = 0, bounds.height - 1 do
+            for x = 0, bounds.width - 1 do
+                local expected = src_comp:getPixel(bounds.x + x, bounds.y + y)
+                local actual = dst_comp:getPixel(x, y)
+                if not visible_equal(expected, actual) then
+                    target:close()
+                    app.activeSprite = source
+                    error("Extracted slice composite mismatch at local (" .. x .. "," .. y .. "); target was not saved")
+                end
+            end
+        end
+        verified = true
+    end
+
+    local data = {
+        slice_name = slice.name,
+        source_bounds = {x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height},
+        width = bounds.width,
+        height = bounds.height,
+        palette_copied = palette_copied,
+        verified_composite = verified,
+        renamed_layers = next(matched_renames) ~= nil and matched_renames or nil,
+    }
+    local saved = project.save(target, output, exported_paths, data)
+    target:close()
+    app.activeSprite = source
+    return saved
+end
+
 function delivery.snapshot_slices(args)
     local sprite = assert(app.activeSprite, "No active sprite")
     if #sprite.frames ~= 1 then error("Slice texture export requires a single-frame project") end

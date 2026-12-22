@@ -19,6 +19,7 @@ _READ_INTENT = re.compile(
     r"检查|体检|查看|读取|审阅|预览|接缝|半透明|诊断|审计|检测|"
     r"\b(inspect|check|read|audit|preview|review|seams?|diagnose|examine|view)\b"
 )
+_EXPORT_INTENT = re.compile(r"导出|\b(export|exports|exported|exporting|deliver|delivers)\b")
 
 
 def _tokens(text: str) -> set[str]:
@@ -72,11 +73,16 @@ def _phrase_in(phrase: str, query: str) -> bool:
     return phrase in query
 
 
-def _fallback(entries: list[SearchEntry], query: str, tokens: set[str], read: bool) -> list[ToolSpec]:
+def _fallback(entries: list[SearchEntry], query: str, tokens: set[str], read: bool, export: bool) -> list[ToolSpec]:
+    query_words = [word for word in re.findall(r"[a-z0-9]+|[\u3400-\u9fff]+", query) if word not in _STOP_WORDS]
+    lead = _tokens(query_words[0]) if query_words else set()
+
     def similarity(entry: SearchEntry) -> float:
         overlap = len(tokens & entry.keywords)
+        lead_bonus = 1.0 if lead & entry.keywords else 0.0
+        intent_bonus = 1.0 if (export and entry.spec.effect == "write_artifact") else 0.0
         closest = max(SequenceMatcher(None, query, phrase).ratio() for phrase in entry.phrases)
-        return overlap + closest
+        return overlap * 2.0 + lead_bonus + intent_bonus + closest
 
     candidates = [entry for entry in entries if not read or entry.spec.effect == "read"]
     return [entry.spec for entry in sorted(candidates, key=similarity, reverse=True)[:3]]
@@ -94,6 +100,7 @@ def rank_tools(index: list[SearchEntry], query: str, category: str) -> tuple[Mat
     normalized = _normalize(name)
     tokens = _tokens(normalized)
     read = bool(_READ_INTENT.search(normalized))
+    export = bool(_EXPORT_INTENT.search(normalized)) and not read
     scored = []
     for entry in entries:
         hits = tokens & entry.keywords
@@ -116,16 +123,20 @@ def rank_tools(index: list[SearchEntry], query: str, category: str) -> tuple[Mat
             score += 8
         if read and entry.spec.effect == "read":
             score += 4
+        if export and entry.spec.effect == "write_artifact":
+            score += 4
         scored.append(_Match(entry.spec, score, len(hits | context), phrases))
 
     if not scored:
-        return "fallback", _fallback(entries, normalized, tokens, read)
+        return "fallback", _fallback(entries, normalized, tokens, read, export)
     scored.sort(key=attrgetter("score"), reverse=True)
     top = scored[0]
     if read and top.spec.effect != "read" and normalized not in top.phrases:
-        return "fallback", _fallback(entries, normalized, tokens, read)
+        return "fallback", _fallback(entries, normalized, tokens, read, export)
+    if export and top.spec.effect != "write_artifact" and normalized not in top.phrases:
+        return "fallback", _fallback(entries, normalized, tokens, read, export)
     if not top.phrases and top.covered * 2 <= len(tokens) and name != top.spec.category:
-        return "fallback", _fallback(entries, normalized, tokens, read)
+        return "fallback", _fallback(entries, normalized, tokens, read, export)
 
     # A shared phrase can identify a family without settling the operation within it.
     matches = [top.spec]

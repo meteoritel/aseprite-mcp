@@ -24,7 +24,7 @@ from ..core.gif import is_gif, open_gif
 from ..core.image_read import is_raster_image
 from ..core.operations import run_operation
 from ..core.preview_render import (
-    DEFAULT_PREVIEW_SCALE, PreviewScale, SheetScale, ThumbnailSize,
+    DEFAULT_PREVIEW_SCALE, LayoutAdjustmentReason, PreviewScale, SheetOverflowPolicy, SheetScale, ThumbnailSize,
     measure_sheet_titles, parse_backgrounds, plan_contact_sheet,
 )
 from ..core.region_read import MAX_REGION_PIXELS
@@ -54,6 +54,9 @@ class ContactSheetReview(ContractModel):
     preview_width: int
     preview_height: int
     columns: int
+    requested_columns: int | None = None
+    requested_scale: int | Literal["auto"] | None = None
+    layout_adjustment_reason: LayoutAdjustmentReason | None = None
     preview_lifetime: Literal["session"] = "session"
 
 
@@ -78,33 +81,28 @@ async def review_frame(
     before_id: str | None = None,
     ctx: Context[ReviewSnapshots] | None = None,
 ) -> Annotated[CallToolResult, ToolOutput[FrameReview]]:
-    """Render inline PNG previews and optional exact grids/diffs.
+    """Render inline PNG previews and optional exact grids/diffs (read-only for PNG/BMP/WebP).
 
-    Supports multi-background compositing (`backgrounds`, e.g. `["#303034", "#8B8B8B", "checker"]`
-    or presets `dark`, `light`, `checker`, `mc_hud`, `mc_slot`, `mc_dark`) and pixel coordinate grids (`show_grid=True`).
-    Use `grid_mode="none"` for lightweight visual/diff re-checks with `before_id`, and `save_preview_to` to keep
-    a persistent PNG. Also supports read-only inspection of external `.png`/`.bmp`/`.webp` reference
-    images without changing the active project. For side-by-side comparison across multiple files,
-    frames, or slices, call `review_contact_sheet`. Next: Step 2 (iterate) or Step 4 (export).
+    Use `review_contact_sheet` to compare multiple files, frames, or slices (scales 1-16x).
 
     Args:
-        filename: Native project (defaulting to the active file) or external raster image (.png/.bmp/.webp, read-only).
-        frame_index: Explicit source frame, starting at 1.
-        region: Sprite-global pixel rectangle; omitted reads the whole canvas.
-        palette: Optional single-character colour mapping to keep characters stable. When omitted with before_id, existing colors keep their baseline characters.
-        layer_name: Optional RGB image layer to read as an editable cel in the same region. Use an exact layer path when names are ambiguous.
-        layer_names: RGB image layers to read in request order as cels for draw_sprite_maps.
-        preview_mode: Composite shows the visible frame. Layer shows the selected raw cels. Both starts with the composite followed by the selected cels. Layer previews require a layer selection.
-        backgrounds: Optional list of 1-6 preview backgrounds ('transparent', 'checker', presets mc_hud/mc_slot/mc_dark/dark/light, or #RRGGBB). Multiple values render as one labeled horizontal strip.
-        preview_scale: Integer scale 1-8 (default 8), or 'auto' to fit the preview image budget.
-        thumbnail_sizes: Optional thumbnail rows below the main image. Use 'native' or a longest edge in pixels; thumbnails keep aspect ratio and only shrink.
-        diagnostic_views: Optional silhouette and grayscale views of each selected preview target, in request order after the color previews.
-        tile_preview: Append a seamless 3x3 repeat of each selected preview target using the first background. Use preview_scale='auto' to fit it within the image budget.
-        show_grid: Overlay a 1px pixel grid with 0-based coordinate rulers (default False).
-        grid_mode: 'full' returns composite and cel edit grids (default), 'composite' omits cel edit grids, 'none' omits all grids for minimal payload visual/diff checks.
-        save_preview_to: Optional persistent PNG path to also save the primary rendered preview.
-        before: Inline baseline for a composite or single layer_name. Pass only filename, frame, region, map and cel from the previous data.
-        before_id: Snapshot ID from this session for the same project, frame and region. Supports composite-only, subset, or reordered reviews of recorded layers.
+        filename: Native project (defaults to active) or read-only PNG/BMP/WebP.
+        frame_index: 1-based source frame.
+        region: Canvas-coordinate rectangle; omit for the full canvas.
+        palette: Character-to-hex mapping to stabilize grid characters.
+        layer_name: Single RGB image layer (use path array if ambiguous).
+        layer_names: RGB image layers read in request order.
+        preview_mode: 'composite', 'layer' (raw selected cels), or 'both'.
+        backgrounds: 1-6 backgrounds ('transparent', 'checker', presets dark/light/mc_hud/mc_slot/mc_dark, or #RRGGBB).
+        preview_scale: Inline scale 1-8 (default 8) or 'auto'. Use review_contact_sheet for 1-16x.
+        thumbnail_sizes: Optional shrunk rows ('native' or longest edge px).
+        diagnostic_views: Optional 'silhouette' / 'grayscale' views.
+        tile_preview: Append a 3x3 repeat on the first background.
+        show_grid: Overlay pixel grid and 0-based rulers.
+        grid_mode: 'full' (default; includes cel.edit), 'composite', or 'none' (minimal diff check).
+        save_preview_to: Optional persistent PNG path.
+        before: Inline baseline snapshot (composite or single layer_name).
+        before_id: Session snapshot ID for the same file, frame, and region.
     """
     source = resolve_filename(filename)
     filename = prepare_filename(filename, anchor=not (source and is_raster_image(source)))
@@ -243,6 +241,7 @@ async def review_contact_sheet(
     backgrounds: Annotated[list[str], Field(min_length=1, max_length=4)] | None = None,
     show_grid: bool = False,
     columns: Annotated[int, Field(ge=1, le=12)] | None = None,
+    overflow_policy: SheetOverflowPolicy = "wrap",
     save_preview_to: str = "",
 ) -> Annotated[CallToolResult, ToolOutput[ContactSheetReview]]:
     """Compare sprites, frames or slices in one labeled PNG. Keeps the active project unchanged.
@@ -259,7 +258,8 @@ async def review_contact_sheet(
         panel_size: Square display area in pixels. Fit each item independently at 1-16x.
         backgrounds: 1-4 backgrounds, one aligned row per background in each group.
         show_grid: Overlay pixel grid and rulers.
-        columns: Maximum items per group across all backgrounds.
+        columns: Target items per group across all backgrounds.
+        overflow_policy: 'wrap' reduces columns to fit the budget (default); 'fit_scale' keeps columns aligned and shrinks scale if needed.
         save_preview_to: Persistent PNG path.
     """
     targets = _sheet_targets(filenames, filename, frame_index, frame_indices, slice_names)
@@ -278,7 +278,7 @@ async def review_contact_sheet(
             sizes = [image.size for image in sprites]
             layout = plan_contact_sheet(
                 sizes, titles=titles, backgrounds=parsed_bgs, show_grid=show_grid,
-                columns=columns, scale=scale, panel_size=panel_size,
+                columns=columns, scale=scale, panel_size=panel_size, overflow_policy=overflow_policy,
             )
             sheet = layout.render(sprites)
         except (OSError, Image.DecompressionBombError) as exc:
@@ -294,6 +294,16 @@ async def review_contact_sheet(
         )
     ]
     summary = f"Contact sheet rendered ({len(entries)} items)"
+    if layout.columns < layout.requested_columns:
+        summary += (
+            f". Wrapped from {layout.requested_columns} to {layout.columns} columns "
+            f"({layout.layout_adjustment_reason}); use overflow_policy='fit_scale' to keep rows aligned."
+        )
+    elif isinstance(layout.requested_scale, int) and layout.common_scale is not None and layout.common_scale < layout.requested_scale:
+        summary += (
+            f". Scaled from {layout.requested_scale}x to {layout.common_scale}x "
+            f"to keep {layout.columns} columns ({layout.layout_adjustment_reason})."
+        )
     if titles.numbered:
         summary += ". Missing title glyphs. Match entries[].display_label to label or pass label_font for the original titles."
     preview = Path(get_review_directory()) / f"contact-{uuid.uuid4().hex}.png"
@@ -306,6 +316,9 @@ async def review_contact_sheet(
             preview_png=str(preview), saved_preview_png=str(save_target) if save_target is not None else None,
             preview_scale=layout.common_scale,
             preview_width=sheet.width, preview_height=sheet.height, columns=layout.columns,
+            requested_columns=layout.requested_columns,
+            requested_scale=layout.requested_scale,
+            layout_adjustment_reason=layout.layout_adjustment_reason,
         )
         output = ToolOutput(summary=summary, data=data, next=build_next_steps("review_contact_sheet", data=data))
         return image_tool_result(output, [preview.read_bytes()])

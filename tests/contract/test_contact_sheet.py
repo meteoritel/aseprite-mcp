@@ -124,3 +124,40 @@ def test_cjk_face_coverage_and_distinct_title_pixels(sheet_session, tmp_path):
         box, = entry["content_boxes"]
         titles.add(image.crop((box["x"], 0, box["x"] + box["width"], box["y"] - 1)).tobytes())
     assert len(titles) == len(labels)
+
+
+def test_contact_sheet_wrap_reports_reason_and_fit_scale_preserves_columns(sheet_session, tmp_path):
+    render, reject = sheet_session
+    paths = []
+    for row in ("a", "b"):
+        for index in range(1, 8):
+            path = tmp_path / f"{row}{index}.png"
+            Image.new("RGBA", (16, 16), (30 * index, 80 if row == "a" else 180, 90, 255)).save(path)
+            paths.append(str(path))
+
+    # review_contact_sheet supports up to 12 filenames; reuse 14 slices logic via 12 items with columns=7 -> wraps at scale=12.
+    # Use scale=12, columns=7, backgrounds=["dark"]: width at 7 cols is 1422 > 1152, wraps to 5 cols (1018 <= 1152).
+    twelve = paths[:12]
+    with Image.new("RGBA", (16, 16), (10, 20, 30, 255)) as dummy:
+        pass
+    wrapped, wrapped_image = render(filenames=twelve, columns=7, scale=12, backgrounds=["dark"])
+    assert wrapped["columns"] == 5
+    assert wrapped["requested_columns"] == 7
+    assert wrapped["layout_adjustment_reason"] == "max_edge"
+    assert wrapped_image.width <= 1152
+
+    aligned, aligned_image = render(
+        filenames=twelve, columns=7, scale=12, backgrounds=["dark"], overflow_policy="fit_scale",
+    )
+    assert aligned["columns"] == 7
+    assert aligned["requested_columns"] == 7
+    assert aligned["requested_scale"] == 12
+    assert aligned["preview_scale"] == 9
+    assert aligned["layout_adjustment_reason"] == "max_edge"
+    assert aligned_image.width <= 1152
+    a_first, b_first = aligned["entries"][0], aligned["entries"][7]
+    assert a_first["content_boxes"][0]["x"] == b_first["content_boxes"][0]["x"]
+    assert b_first["content_boxes"][0]["y"] > a_first["content_boxes"][0]["y"]
+
+    # Confirm invalid overflow_policy is rejected cleanly at contract validation boundary.
+    assert "overflow_policy" in reject(filenames=twelve, columns=7, overflow_policy="drop")

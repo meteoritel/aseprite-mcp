@@ -737,3 +737,128 @@ def test_indexed_slice_batch_rejects_over_256_without_publishing_first_slice(tmp
     assert "272" in message and "256" in message and "losslessly" in message
     assert {path.name: digest(path) for path in output.iterdir()} == before
     assert sorted(before) == ["full.png", "full.png.mcmeta", "small.png", "small.png.mcmeta"]
+
+
+def test_export_slices_emit_mcmeta_auto_omits_empty_sidecars_and_rejects_animation_conflict(tmp_path):
+    project = str(tmp_path / "static_set.aseprite")
+    run(canvas.create_canvas(32, 16, filename=project))
+    run(sprite_map.draw_sprite_maps(filename=project, maps=[
+        {"layer_name": "Layer 1", "frame_index": 1, "x": 0, "y": 0, "rows": ["A"], "palette": {"A": "#22aa44"}},
+    ]))
+    run(slices.create_slice(filename=project, name="leaf", x=0, y=0, width=16, height=16))
+
+    output = tmp_path / "static_out"
+    deliveries = payload(run(export.export_slices_to_minecraft(
+        filename=project, output_directory=str(output), slice_names=["leaf"], emit_mcmeta="auto",
+    )))
+    assert deliveries == [{"slice_name": "leaf", "png": str(output / "leaf.png"), "mcmeta": None}]
+    assert (output / "leaf.png").is_file()
+    assert not (output / "leaf.png.mcmeta").exists()
+
+    # Conflicting existing animation sidecar must fail before publishing.
+    sidecar = output / "leaf.png.mcmeta"
+    sidecar.write_text(json.dumps({"animation": {"frametime": 2}}), encoding="utf-8")
+    before_png = digest(output / "leaf.png")
+    with pytest.raises(ToolError, match="animation metadata"):
+        run(export.export_slices_to_minecraft(
+            filename=project, output_directory=str(output), slice_names=["leaf"], emit_mcmeta="auto",
+        ))
+    assert digest(output / "leaf.png") == before_png
+
+
+def test_export_slice_project_extracts_layered_slice_preserving_padding_and_atomic_replace(tmp_path):
+    source = str(tmp_path / "purrmint_master.aseprite")
+    run(canvas.create_canvas(
+        112, 32, filename=source,
+        palette=["#2E6F40", "#55AA55", "#C77DFF", "#F4E6FF"],
+        layer_groups=[
+            {"name": "a_purrmint", "layers": ["stems", "leaves"]},
+            {"name": "b_purrmint", "layers": ["stems", "leaves", "flowers"]},
+        ],
+    ))
+    # Populate A sprout at (0, 0, 16, 16) bottom-aligned with transparent top margin.
+    run(sprite_map.draw_sprite_maps(filename=source, palette={"S": "#2E6F40", "L": "#55AA55", "F": "#C77DFF"}, maps=[
+        {"layer_name": ["a_purrmint", "stems"], "frame_index": 1, "x": 7, "y": 13, "rows": ["S", "S", "S"]},
+        {"layer_name": ["a_purrmint", "leaves"], "frame_index": 1, "x": 6, "y": 12, "rows": ["L.L"]},
+        # Populate B sprig inside (96, 16, 16, 16) plus spillover outside slice bounds.
+        {"layer_name": ["b_purrmint", "stems"], "frame_index": 1, "x": 95, "y": 24, "rows": ["SS", ".S", ".S"]},
+        {"layer_name": ["b_purrmint", "leaves"], "frame_index": 1, "x": 96, "y": 23, "rows": [".LL"]},
+        {"layer_name": ["b_purrmint", "flowers"], "frame_index": 1, "x": 97, "y": 22, "rows": ["F", "F"]},
+    ]))
+    run(slices.create_slice(filename=source, name="a_purrmint_stage_0", x=0, y=0, width=16, height=16))
+    run(slices.create_slice(filename=source, name="b_purrmint_sprig", x=96, y=16, width=16, height=16))
+    source_digest = digest(source)
+
+    with connected_server() as (send, receive):
+        def ext(name, **kwargs):
+            return call(send, receive, "call_tool", {"name": name, "arguments": kwargs})
+
+        sprig_out = tmp_path / "b_sprig.aseprite"
+        extracted = ext(
+            "export_slice_project",
+            filename=source,
+            slice_name="b_purrmint_sprig",
+            layer_group=["b_purrmint"],
+            output_filename=str(sprig_out),
+            layer_rename={"flowers": "blossoms"},
+        )
+        assert not extracted["isError"], extracted
+        receipt = extracted["structuredContent"]["data"]
+        assert (receipt["width"], receipt["height"]) == (16, 16)
+        assert receipt["palette_copied"] is True and receipt["verified_composite"] is True
+        assert receipt["renamed_layers"] == {"flowers": "blossoms"}
+        assert receipt["layer_paths"] == [["stems"], ["leaves"], ["blossoms"]]
+
+        info = call(send, receive, "get_sprite_info", {"filename": str(sprig_out)})["structuredContent"]["data"]
+        assert (info["width"], info["height"], info["frames"]) == (16, 16, 1)
+        assert [layer["path"] for layer in info["layers"]] == [["stems"], ["leaves"], ["blossoms"]]
+
+        # Hiding blossoms must reveal underlying leaves pixel at local (1, 7) (global 97, 23).
+        hidden_copy = tmp_path / "b_sprig_hidden.aseprite"
+        ext("copy_sprite", filename=str(sprig_out), output_filename=str(hidden_copy))
+        assert not call(send, receive, "set_layer_visibility", {
+            "filename": str(hidden_copy), "layer_name": ["blossoms"], "visible": False,
+        })["isError"]
+        hidden_png = frame_image(str(hidden_copy), 1, tmp_path)
+        assert hidden_png.getpixel((1, 7)) == (0x55, 0xAA, 0x55, 255)
+        sprig_png = frame_image(str(sprig_out), 1, tmp_path)
+        assert sprig_png.getpixel((1, 7)) == (0xC7, 0x7D, 0xFF, 255)
+        assert sprig_png.getpixel((0, 8)) == (0x2E, 0x6F, 0x40, 255)
+
+        # Sprout extraction keeps full 16x16 frame and top transparent padding.
+        sprout_out = tmp_path / "a_stage_0.aseprite"
+        sprout = ext(
+            "export_slice_project",
+            filename=source,
+            slice_name="a_purrmint_stage_0",
+            layer_group=["a_purrmint"],
+            output_filename=str(sprout_out),
+            preserve_group_root=True,
+        )
+        assert not sprout["isError"], sprout
+        sprout_png = frame_image(str(sprout_out), 1, tmp_path)
+        assert sprout_png.size == (16, 16)
+        assert all(sprout_png.getpixel((x, y))[3] == 0 for y in range(12) for x in range(16))
+        assert sprout_png.getpixel((7, 15)) == (0x2E, 0x6F, 0x40, 255)
+        sprout_info = call(send, receive, "get_sprite_info", {"filename": str(sprout_out)})["structuredContent"]["data"]
+        assert sprout_info["layers"][0]["path"] == ["a_purrmint"]
+
+        # Fail-fast guards preserve existing destination contents.
+        existing = digest(sprig_out)
+        for bad_kwargs, hint in [
+            ({"overwrite": False}, "already exists"),
+            ({"overwrite": True, "layer_rename": {"nonexistent": "oops"}}, "not found"),
+            ({"overwrite": True, "layer_rename": {"flowers": "leaves"}}, "Duplicate"),
+            ({"overwrite": True, "output_filename": source}, "distinct"),
+        ]:
+            params = {
+                "filename": source,
+                "slice_name": "b_purrmint_sprig",
+                "layer_group": ["b_purrmint"],
+                "output_filename": str(sprig_out),
+                **bad_kwargs,
+            }
+            failed = ext("export_slice_project", **params)
+            assert failed["isError"] and hint in failed["content"][0]["text"], failed
+        assert digest(sprig_out) == existing
+        assert digest(source) == source_digest

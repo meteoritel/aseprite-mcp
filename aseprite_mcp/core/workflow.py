@@ -130,11 +130,30 @@ def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
         steps.append(_next_step("review_frame", when="check intended alpha on contrasting backgrounds",
                                 args={**target, "backgrounds": ["dark", "light"]}))
     if report.isolated is not None and report.isolated.count:
-        steps.append(_next_step("review_frame", when="locate isolated pixels before deciding which to keep",
-                                args={**target, "show_grid": True}))
+        steps.append(_next_step(
+            "review_frame",
+            when="inspect same-color isolated opaque pixels to separate intentional highlights/tips from stray noise",
+            args={**target, "show_grid": True},
+        ))
+        if report.components is None:
+            component_args = {"filename": report.filename, "frame_index": report.frame, "region": report.region.model_dump(),
+                              "checks": ["components"]}
+            if report.layer_name is not None:
+                component_args["layer_name"] = report.layer_name
+            steps.append(_next_step(
+                "inspect_pixel_quality",
+                when="check non-transparent connected components to distinguish floating specks from attached accents",
+                args=component_args,
+            ))
         if report.source == "composite":
             steps.append(_next_step("get_sprite_info", when="identify the original cel before patching",
                                     args={"filename": report.filename}))
+    if report.components is not None and report.components.count > 1:
+        steps.append(_next_step(
+            "review_frame",
+            when="inspect disconnected non-transparent islands and single-pixel specks",
+            args={**target, "show_grid": True},
+        ))
     if report.seams is not None and (report.seams.left_right.max_delta or report.seams.top_bottom.max_delta):
         steps.append(_next_step("review_frame", when="check the appearance of these tile edges in repetition",
                                 args={**target, "tile_preview": True}))
@@ -209,6 +228,16 @@ def build_next_steps(
                 args={"filename": copied, "frame_index": 1},
             ),
             _edit_target_next(copied, 1, None),
+        ]
+
+    if tool_name == "export_slice_project":
+        return [
+            _next_step(
+                "review_frame",
+                when="inspect the extracted layered project",
+                args={"filename": data.filename, "frame_index": 1, "preview_scale": "auto", "grid_mode": "none"},
+            ),
+            _export_step(data.filename, 1),
         ]
 
     if tool_name == "review_frame":
