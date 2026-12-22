@@ -1,6 +1,6 @@
 ---
 name: aseprite-mcp-use
-description: Author, edit, inspect, and export pixel art, animations, spritesheets, GIFs, UI atlases, contact sheets, and Minecraft textures/GUI sprites via the Aseprite MCP server. Use for .aseprite/.ase projects, localized pixel patches, and Aseprite-based inspection of reference PNG/BMP/WebP files. Scope to Aseprite MCP pixel-art workflows rather than general image conversion or developing this server.
+description: Author, edit, inspect, and export pixel art, animations, spritesheets, GIFs, UI atlases, contact sheets, and Minecraft textures, GUI sprites, and 3D plant/crop blocks via the Aseprite MCP server. Use for .aseprite/.ase projects, localized pixel patches, and Aseprite-based inspection of reference PNG/BMP/WebP files. Scope to Aseprite MCP pixel-art workflows rather than general image conversion or developing this server.
 ---
 
 # Aseprite MCP Workflow
@@ -53,7 +53,7 @@ Choose character grids (`draw_sprite_maps`), geometry (`draw_geometry` / `draw_e
 
 ### External Reference Images & Draft Import
 
-- **Read-only raster inspection**: External `.png`, `.bmp`, and `.webp` files work read-only in `review_frame` (`frame_index=1`, no `layer_name`/`layer_names`), `get_sprite_map`, `get_color_stats`, `extract_palette`, `review_contact_sheet`, and `call_tool` -> `inspect_pixel_quality` without changing the active project.
+- **Read-only raster inspection**: External `.png`, `.bmp`, and `.webp` files work read-only in `review_frame` (`frame_index=1`, no `layer_name`/`layer_names`), `get_sprite_map`, `get_color_stats`, `extract_palette`, `review_contact_sheet`, and `call_tool` -> `inspect_pixel_quality` without changing the active project. Single square `.png` plant/crop textures also work read-only in `call_tool` -> `review_minecraft_plant` (export requires a native `.aseprite`/`.ase` project).
 - **Import onto a layer**: `import_image_as_layer` imports a single-frame 8-bit PNG, BMP, or WebP into an RGB project (with optional resize, `chroma_key`, `alpha_threshold`, `remove_isolated`). Check `write_status` (`"unchanged"` means nothing was published), `outcome`, target origin, and `overlap` visible counts before relying on the result.
 
 ### Core Request Templates
@@ -92,4 +92,4 @@ Open only the reference matching your current branch:
 - **[Pixel Art Craft](references/pixel-art-craft.md)**: New pixel-art scale craft, semantic layer stacks and color ramps, sequential 1× review gates, `inspect_pixel_quality` interpretation, seamless tiles, variants, and [Contact sheets](references/pixel-art-craft.md#contact-sheets) with CJK titles or `panel_size`.
 - **[Atlas & UI Migration](references/atlas-and-ui-migration.md)**: Migrating existing PNG atlases (`create_atlas_project` / `create_group_slices` / `export_atlas` / `export_group_sprites`), patching selected atlas regions without collateral edits, >62-color ROI fallbacks, and decoded RGBA / hidden-RGB fidelity checks.
 - **[Animation & Spritesheets](references/animation-and-spritesheets.md)**: Multi-frame timelines, eased tweens/oscillations, onion-skin / `compare_frames` / `audit_animation` / `animation_sanitize` QA, and exporting GIFs, tags, and spritesheets.
-- **[Minecraft Textures](references/minecraft-textures.md)**: Minecraft Java Edition item/block textures, worn armor (`layer_1`/`layer_2`), single-canvas sliced sets, `.png.mcmeta` animated strips, and [Vanilla GUI Sprite Delivery (Java Edition 1.20.2+)](references/minecraft-textures.md#vanilla-gui-sprite-delivery-java-edition-1202).
+- **[Minecraft Textures](references/minecraft-textures.md)**: Minecraft Java Edition item/block textures, worn armor (`layer_1`/`layer_2`), single-canvas sliced sets, `.png.mcmeta` animated strips, [Single-Block Plants & Crops](references/minecraft-textures.md#single-block-plants--crops-java-edition) (`cross`/`crop` 3D preview & blockstate export), and [Vanilla GUI Sprite Delivery (Java Edition 1.20.2+)](references/minecraft-textures.md#vanilla-gui-sprite-delivery-java-edition-1202).

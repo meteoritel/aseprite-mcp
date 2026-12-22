@@ -1,6 +1,6 @@
-# Minecraft Java Edition Texture & GUI Guide
+# Minecraft Java Edition Texture, Plant & GUI Guide
 
-Consult this reference when authoring Minecraft Java Edition item/block textures, armor/equipment sets, animated strips, or HUD/GUI panels. For general pixel craft, 1× defect diagnosis, and seamless tile checks, see [Pixel Art Craft](pixel-art-craft.md); for general animation authoring and QA, see [Animation & Spritesheets](animation-and-spritesheets.md).
+Consult this reference when authoring Minecraft Java Edition item/block textures, armor/equipment sets, animated strips, single-block `cross`/`crop` plants, or HUD/GUI panels. For general pixel craft, 1× defect diagnosis, and seamless tile checks, see [Pixel Art Craft](pixel-art-craft.md); for general animation authoring and QA, see [Animation & Spritesheets](animation-and-spritesheets.md).
 
 ## Disambiguate Deliverable Scope First
 
@@ -92,6 +92,7 @@ Requires an existing item `.aseprite` project with frame 1:
   - A single selected frame produces a canvas-sized `.png`; pass `emit_mcmeta="always"` to also write an empty `{}` `.png.mcmeta` sidecar.
   - Multiple selected frames produce an unpadded vertical strip with `.png.mcmeta` using 0-based strip indices and exact game ticks. Set `duration_ms` to a positive multiple of 50 using `call_tool` -> `set_frame_durations` or the core `set_frame_duration_all` tool.
   - For `png_encoding` (`default` / `auto` / `indexed`, see [SKILL.md](../SKILL.md)), animated strips choose one shared palette for the entire strip after frame layout and `.png.mcmeta` timing are fixed.
+  - Use `export_minecraft_texture` for static single textures or looping animated strips; use `export_minecraft_plant` (below) for single-block plant/crop growth stages that need block models and blockstates.
 - **Mod icons / documentation renders**: Use `export_frame` (e.g., `scale=4`) or `export_sprite` rather than `export_minecraft_texture`.
 
 ### Vanilla GUI Sprite Delivery (Java Edition 1.20.2+)
@@ -99,3 +100,37 @@ Requires an existing item `.aseprite` project with frame 1:
 Java Edition **1.20.2** introduced individual vanilla GUI sprites under `assets/<namespace>/textures/gui/sprites/` and `gui.scaling` in the adjacent `<sprite>.png.mcmeta`. Use the target version's sprite path and scaling dimensions for vanilla replacements. For older versions, follow the target version's GUI texture layout. [1.20.2 resource pack changes](https://minecraft.wiki/w/Java_Edition_1.20.2) · [Vanilla 1.20.2 button metadata](https://raw.githubusercontent.com/InventivetalentDev/minecraft-assets/1.20.2/assets/minecraft/textures/gui/sprites/widget/button.png.mcmeta)
 
 For a 1× nine-slice GUI sprite, author the slice at the target sprite's logical size and set its slice-relative center with `set_slice_center`. Discover `export_minecraft_gui_sprites` and pass the GUI sprite root as `output_directory`. Supply each exact `slice_name` and its lowercase `resource_path` such as `widget/button`. The tool writes each PNG and its adjacent `.png.mcmeta` with `gui.scaling` set to `nine_slice`. `png_encoding` works per sprite and never changes the scaling metadata. Use `export_slices_to_minecraft` for flat lowercase static textures with empty sidecars.
+
+## Single-Block Plants & Crops (Java Edition)
+
+Use this workflow for single-block `cross` and `crop` plants/crops (such as flowers, herbs, saplings, and staged crops) targeting verified Java Edition releases (default `1.21.1`).
+
+- **Authoring setup**:
+  - Use a square canvas (`16x16` or a higher square resolution such as `32x32`). Place growth stages left-to-right across timeline frames and group active stages under a named tag when keeping scratch frames elsewhere; hidden layers are excluded automatically.
+  - Anchor the plant base to the bottom pixel row (`bottom_gap > 0` makes the plant appear elevated above ground). Keep silhouettes crisp without accidental semi-transparent anti-aliasing: Minecraft cutout rendering discards `alpha < 0.1` and draws remaining pixels fully opaque.
+- **3D review loop (`call_tool` -> `review_minecraft_plant`)**:
+  - Works read-only on a native `.aseprite`/`.ase` project or a single square external `.png`, comparing `cross` and `crop` side by side by default (four views for a single stage; uniform-scale paginated `isometric` sheets for multiple stages).
+  - Pass `cluster=true` (and optional `cluster_frame_index`) to generate a separate `3x3` planting-density sheet, or `resource_root` to supply unpacked local ground textures (missing textures fail fast instead of falling back).
+  - Inspect `diagnostics` before delivering: fix `semi_transparent_pixels` or `empty_frame` warnings with `review_frame` and `draw_sprite_maps`, then follow `next` to carry `minecraft_version`, frame selection, `age_ranges`, and a single chosen `model_template` into export.
+
+Requires an existing square `.aseprite` project with a `"growth"` tag spanning four frames:
+
+**Example (`call_tool` -> `review_minecraft_plant`)**:
+
+```json
+{"name": "review_minecraft_plant", "arguments": {"filename": "D:/art/tomato.aseprite", "tag_name": "growth", "age_ranges": [[0, 1], [2, 3], [4, 6], [7, 7]], "cluster": true}}
+```
+
+- **Resource pack delivery (`call_tool` -> `export_minecraft_plant`)**:
+  - Requires a native `.aseprite`/`.ase` project (external PNGs are review-only). Atomically publishes `assets/<namespace>/{textures/block,models/block,blockstates}/` from `<namespace>:<path>` without creating or modifying `pack.mcmeta`, rendering preview images, or accepting `png_encoding`.
+  - Pass at most one of `frame_index` or `tag_name` (omitting both uses the full timeline). Stages are always read left-to-right regardless of tag playback direction or frame durations. Multiple frames—or explicit `age_ranges`—write `_stage0..N` assets and `growth_property` blockstate variants (default `"age"`); `age_ranges` must match the selected frame count with non-negative, contiguous, non-overlapping `[start, end]` spans.
+  - An existing `.png.mcmeta` sidecar containing `animation` aborts export (remove the conflicting sidecar or choose a different `block_id`). Re-exporting a multi-stage block as a single static frame replaces its blockstate with `""` while preserving earlier `_stageN` files. Semi-transparent pixels are preserved verbatim in exported PNGs and reported as non-blocking `diagnostics`.
+  - Only verified Java Edition releases in the local version map are accepted (snapshots, unverified releases, and Bedrock are rejected).
+
+Requires an existing square `.aseprite` project with a `"growth"` tag spanning four frames:
+
+**Example (`call_tool` -> `export_minecraft_plant`)**:
+
+```json
+{"name": "export_minecraft_plant", "arguments": {"filename": "D:/art/tomato.aseprite", "model_template": "crop", "block_id": "example:crops/tomato", "output_directory": "D:/mod/src/main/resources", "tag_name": "growth", "age_ranges": [[0, 1], [2, 3], [4, 6], [7, 7]], "minecraft_version": "1.21.1"}}
+```
