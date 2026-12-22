@@ -35,11 +35,7 @@ uv run --locked -m aseprite_mcp
 
 ## 验证
 
-包内 Lua 源码使用 Lua 5.4 和 Aseprite 宿主 API。通过 Lua Language Server 打开 `aseprite_mcp/lua_runtime` 工作区可以跳转和检查模块。安装 Lua Language Server 后，从仓库根目录执行静态检查。
-
-```sh
-lua-language-server --check=aseprite_mcp/lua_runtime --checklevel=Warning
-```
+包内 Lua 源码使用 Lua 5.4 和 Aseprite 宿主 API。本地开发通过 PyCharm（EmmyLua2 插件）直接检查报错与跳转；如需 Aseprite API 补全与类型检查，可在仓库根目录配置 `.emmyrc.json`（设置 `runtime.version` 为 `"Lua5.4"`、`runtime.requirePattern` 为 `["?.lua"]`、`workspace.workspaceRoots` 为 `["aseprite_mcp"]`），并将 `workspace.library` 指向本地的 Aseprite Lua 类型定义目录（如放在已忽略的 `.local/lua-defs/aseprite-type-definition/definitions`，不要放入 `aseprite_mcp/lua_runtime/`）。
 
 测试按真实边界分为四组。一个故障只放在能证明它的最低成本真实边界验证，不为测试增加生产开关或平行实现。
 
