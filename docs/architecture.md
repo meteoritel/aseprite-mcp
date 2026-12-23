@@ -19,7 +19,7 @@ flowchart LR
 
 | 模块 | 职责 | 源码 |
 | --- | --- | --- |
-| 服务装配 | 从目录装配核心工具和扩展发现入口，加载运行指令，管理会话调度、首次成功提示与退出。 | [服务入口](../aseprite_mcp/__init__.py) · [运行指令](../aseprite_mcp/instructions.md) · [工具目录](../aseprite_mcp/tool_catalog.py) · [检索排序](../aseprite_mcp/tool_search.py) · [契约视图](../aseprite_mcp/tool_discovery.py) |
+| 服务装配 | 从目录装配核心工具和扩展发现入口，加载运行指令，管理资源调度与会话退出。 | [服务入口](../aseprite_mcp/__init__.py) · [运行指令](../aseprite_mcp/instructions.md) · [工具目录](../aseprite_mcp/tool_catalog.py) · [检索排序](../aseprite_mcp/tool_search.py) · [契约视图](../aseprite_mcp/tool_discovery.py) |
 | 工具层 | 将画布、像素、动画、审阅和导出的业务意图转换为工程操作，再组织领域结果。 | [tools/](../aseprite_mcp/tools) |
 | 核心模块 | 提供输入与结果契约、工作流 `next` 路由、活跃工程、运行时请求、原生提交、进程执行和共享的图像逻辑。 | [core/](../aseprite_mcp/core) · [运行时调用](../aseprite_mcp/core/operations.py) |
 | Lua 运行时 | 将具名操作分派到静态模块，通过 Aseprite API 定位图层和 cel、执行事务、采样图像及保存暂存工程。 | [入口](../aseprite_mcp/lua_runtime/run.lua) · [Lua 模块](../aseprite_mcp/lua_runtime) |
@@ -36,16 +36,29 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 工具通过图层路径和帧号定位 cel。帧号从 1 开始，画布坐标以左上角为原点。会话记住活跃工程路径，每次批处理重新定位编辑目标。
 
-## 编辑、审阅与交付
+## 工具调用
 
-- **编辑**在暂存工程上生成结果，验证原生格式后发布。`create_canvas` 在同一次批处理中初始化图层、嵌套图层组和色板，并回显完整图层路径。外部栅格导入（含 `create_atlas_project`）先由 Python 按源图调色板与 `tRNS` 解码为 8 位 RGBA，再交给 Aseprite；目标工程须为 RGB，回执只在保存前核对重叠区的实际像素后报告落点与计数。导入存在画布重叠且目标 cel 实际存在时，`next` 推荐按重叠区执行只读图层预览；未创建目标 cel 时不发出读取 cel 的引导。`draw_sprite_maps` 聚合网格诊断后按输入顺序写入，可同步保存色板，并按补丁报告跳过、出界、相同、变化及结构变化；只有最终文件确有净变化才发布。`draw_geometry` 在一次提交中按顺序光栅化同帧的多边形与路径；UI 扩展（`draw_bevel_panel` 与 `draw_nine_slice_panel`）在本地生成像素斜角面板或按原生 `slice.center` 裁剪拉伸/平铺后，通过同一原生提交路径写入目标 cel。 [网格绘制](../aseprite_mcp/tools/sprite_map.py) · [导入解码](../aseprite_mcp/core/raster_import.py) · [几何绘制](../aseprite_mcp/core/geometry.py) · [UI 面板](../aseprite_mcp/core/ui_panel.py) · [原生提交](../aseprite_mcp/core/editing.py)
-- **审阅**在一次 Aseprite 批处理中采样可见合成和所选 cel，外部栅格图走 Pillow 只读路径。预览布局在分配图片前按整次请求求解尺寸与倍率；固定倍率在预算不足时给出只改 `preview_scale` 的只读重试参数，提交后审阅失败仍保留写入结果和可用比较基线。`EditReview` 与 `review_frame` 明确标出内联预览倍率（1–8 或 `"auto"`），并指向 `review_contact_sheet`（1–16）。`get_sprite_map` 与 `review_frame` 共用同一个区域入参。会话快照支持纯合成、图层子集与重排复审。联系表拼接多文件、多帧或多切片，支持 `overflow_policy="wrap"`（默认）或 `"fit_scale"`（保列缩倍率），并在回执与摘要中披露 `requested_columns`、`requested_scale` 和 `layout_adjustment_reason`。 [帧审阅](../aseprite_mcp/core/frame_review.py) · [预览渲染](../aseprite_mcp/core/preview_render.py) · [会话快照](../aseprite_mcp/core/review_snapshots.py) · [联系表](../aseprite_mcp/tools/review.py)
-- **像素诊断**通过有界 RGBA 样本计算透明度、同色八邻域孤立实色（附显式判定口径字段）、非透明像素连通区域（按需启用 `components`）、外轮廓、接缝与指定轴的外缘偏离。采样复用帧合成或直接读取目标 cel。剪影、灰阶和 3×3 平铺按请求生成，计入预览预算，差异与快照使用原始样本。 [像素采样](../aseprite_mcp/core/pixel_sample.py) · [像素度量](../aseprite_mcp/core/pixel_metrics.py)
-- **写后即审**在同一个 Aseprite 进程中完成网格编辑或托管 Lua，再对暂存版本采样。零改动网格采样原工程。编辑结果和采样结果分别写出，Python 在确认发布状态后生成审阅回执和预览。用户自行保存的 Lua 完成后从磁盘独立采样。 [编辑发布](../aseprite_mcp/core/editing.py) · [写后审阅](../aseprite_mcp/core/frame_review.py)
-- **交付**在发布前校验图像及元数据。发布多个文件时，发生 I/O 错误会尝试恢复已替换的目标。`export_slice_project` 按命名切片与图层组从单帧 RGB 源工程无损裁剪并平移至局部原点，保留完整切片画框、透明留白、图层属性与可选重命名/色板，在写前核对可见合成一致性并经暂存验证后原子替换目标。Minecraft Java Edition 动画的 `.png.mcmeta` 表达播放顺序与时长。单件静态纹理默认只发布 PNG，`emit_mcmeta="always"` 同时发布空 sidecar。单帧切片从同一张原生渲染快照裁切各区域，`export_slices_to_minecraft` 默认 `emit_mcmeta="always"` 为每张 PNG 写入静态空 `.png.mcmeta`，`emit_mcmeta="auto"` 仅发布静态 PNG 并校验既有 sidecar 不冲突。纯 PNG 导出共享 `png_encoding` 参数，在暂存阶段决定最终 PNG 的编码：`default` 保留原始输出，`auto` 仅在无损索引 PNG 的单文件字节数严格更小时替换，`indexed` 强制无损索引输出并在超过 256 个可区分条目时报错且不发布。索引编码将所有透明像素归并到索引 0 的 `(0, 0, 0, 0)`，按条目数选择最小合法位深，并保留源 PNG 的色彩解释元数据；`export_atlas` 在编码后计算清单 `sha256`。 [PNG 编码](../aseprite_mcp/core/png_encoding.py) · [导出](../aseprite_mcp/tools/export.py)
+[工具目录](../aseprite_mcp/tool_catalog.py) 分别声明实现模块、检索分类、参数互斥规则与资源策略。核心工具和扩展工具共用 [ContractTool](../aseprite_mcp/core/contracts.py) 校验输入。工具返回 `ToolOutput`，服务根据已验证的参数与回执生成 [next](../aseprite_mcp/core/workflow.py)，再一次性序列化结构化内容、文本和可选 PNG。初始化指令提供 Skill 入口。
 
-## 会话与失败
+## 编辑与审阅
 
-同一服务会话按规范化文件路径加异步读写锁。请求在等待锁前绑定隐式活跃工程。不同工程的调用可并行执行，受 `ASEPRITE_MAX_CONCURRENCY` 约束。同一工程的写操作串行，写后即审持锁至审阅回执生成，持久预览目标也参与锁调度。外部编辑器和其他会话各自管理进程。
+- [原生编辑](../aseprite_mcp/core/editing.py) 在工作副本上执行，验证后发布。网格绘制按输入顺序应用补丁，仅在最终状态变化时保存。网格、几何、描边和投影可按命名切片转换坐标并裁切写入。
+- [时间轴](../aseprite_mcp/lua_runtime/timeline.lua) 按图层路径合并工程或映射源帧。合并时核对每帧可见合成。复制时只修改映射范围内的目标 cel。
+- [帧审阅](../aseprite_mcp/core/frame_review.py) 从原生批处理或外部栅格读取合成与所选 cel。[像素度量](../aseprite_mcp/core/pixel_metrics.py) 和会话快照使用原始样本。[预览布局](../aseprite_mcp/core/preview_render.py) 与 Minecraft 视图共享[背景、字体和分页预算](../aseprite_mcp/core/sheets.py)。
+- 网格编辑与托管 Lua 可在同一批处理中采样暂存结果。Python 在确认发布状态后生成审阅回执。提交后预览失败时保留写入结果，按回执提示单独重试审阅。
 
-原生编辑在提交前失败时保留目标工程。Lua 默认自行保存，`auto_save=True` 在工作副本上运行并在成功后发布绑定的 sprite。提交后审阅失败时，回执同时包含写入状态与审阅错误。会话退出时清理临时预览，经 `save_preview_to` 写入的预览独立保存。 [并发调度](../aseprite_mcp/core/concurrency.py) · [进程执行](../aseprite_mcp/core/commands.py) · [会话状态](../aseprite_mcp/core/state.py)
+## Minecraft 与静态交付
+
+[Minecraft 子包](../aseprite_mcp/core/minecraft) 管理 Java Edition 资源路径、版本支持、模型几何与输出计划。[版本表](../aseprite_mcp/core/minecraft/versions.json) 按用途标明已验证的版本。方块模板定义固定切片、同名组和面到槽位的映射。植物按帧或标签顺序关联生长阶段、模型和方块状态。
+
+[原生采样](../aseprite_mcp/lua_runtime/delivery.lua) 在一次打开工程的过程中识别方块布局、检查溢出、采样各组。植物和[通用静态纹理](../aseprite_mcp/core/static_textures.py) 共用选帧与合成操作。审阅将样本投影到方块、作物或交叉平面上。导出将纹理和 JSON 计划交给[发布模块](../aseprite_mcp/core/static_delivery.py)。
+
+`export_static_textures` 只计划 PNG。方块和植物可同时发布模型与方块状态。Minecraft 动画条用 `.png.mcmeta` 表达帧序与时长，GUI 切片用它记录九宫格边界。未计划写入的相邻元数据保留原样，并检查静态纹理与动画元数据的冲突。
+
+发布模块持锁比较解码后的 RGBA 和解析后的 JSON。预演、冲突或内容全部相同时跳过交付暂存。仅对待写文件执行[编码](../aseprite_mcp/core/png_encoding.py)和[批量发布](../aseprite_mcp/core/file_publication.py)。发布失败时尝试恢复已替换的文件。强制索引输出时，即使预演也检查调色板容量。
+
+## 会话与并发
+
+[调度器](../aseprite_mcp/core/concurrency.py) 在等待前绑定活跃工程，对规范化路径加读写锁。可由参数推导的目标在采样前预留。`reserve_artifacts` 为派生文件补锁，若存在争用或需要升级，`ExpandedPlan` 触发释放并按合并后的顺序重新获取。写后审阅和持久预览在同一调用锁范围内完成。不同工程可并行，受 `ASEPRITE_MAX_CONCURRENCY` 约束。
+
+[会话](../aseprite_mcp/core/session.py) 持有审阅快照和绑定到本机回环地址的 HTTP 预览服务。退出时关闭服务并清理临时预览，`save_preview_to` 指定的文件独立保存。

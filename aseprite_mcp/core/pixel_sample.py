@@ -41,7 +41,7 @@ class CelSamples:
 
 
 async def sample_cels(
-    filename: str, layer_name: LayerRef, start_frame: int, end_frame: int, region: Region | None,
+    filename: str, layer_name: LayerRef, start_frame: int, end_frame: int | None, region: Region | None,
     *, max_pixels: int, margin: int = 0,
 ) -> CelSamples:
     if region is not None:
@@ -50,14 +50,14 @@ async def sample_cels(
         directory = Path(staging)
         metadata = await run_operation("sample_cels", {
             "directory": staging, "layer_name": layer_name, "start_frame": start_frame,
-            "end_frame": end_frame or None, "region": region.model_dump() if region is not None else None,
+            "end_frame": end_frame, "region": region.model_dump() if region is not None else None,
             "max_pixels": max_pixels, "margin": margin,
         }, _CelSampleMetadata, filename=filename)
         if region is not None and metadata.region != region:
             raise ToolError("Aseprite returned an unexpected cel region")
         if metadata.sampled_region != _with_margin(metadata.region, margin):
             raise ToolError("Aseprite returned an unexpected padded cel region")
-        if end_frame and len(metadata.present) != end_frame - start_frame + 1:
+        if end_frame is not None and len(metadata.present) != end_frame - start_frame + 1:
             raise ToolError("Aseprite returned incomplete cel sample metadata")
         frames = {
             frame: read_region_rgba(directory / f"cel-{frame}.rgba", metadata.sampled_region)

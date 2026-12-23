@@ -16,12 +16,12 @@ uv run --locked -m aseprite_mcp
 ## 维护工具契约
 
 1. 在工具层定义函数。用类型注解描述输入与输出，用 docstring 描述用途。工具目录为描述和建议提供工作流步骤。docstring 的 `Args` 和 Pydantic 字段描述进入输入 schema。 [契约实现](../aseprite_mcp/core/contracts.py)
-2. 在目录中登记通道、步骤、资源策略、副作用、意图分组与双语检索词。为每个工具提供输入示例，将最小示例放在首位。装配时校验示例，`search_tools(detail="call")` 返回首条，`detail="full"` 返回全部。 [工具目录](../aseprite_mcp/tool_catalog.py)
+2. 在目录中分别指定实现模块和检索分类，登记通道、步骤、资源策略、副作用、意图分组与双语检索词。为每个工具提供输入示例，将最小示例放在首位。装配时校验示例，`search_tools(detail="call")` 返回首条，`detail="full"` 返回全部。 [工具目录](../aseprite_mcp/tool_catalog.py)
 3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [契约测试](../tests/contract/test_discovery_and_schemas.py) · [会话协议](../tests/contract/test_session_protocol.py)
 
 核心工具、发现工具、经 `call_tool` 路由的扩展工具和目录示例共用 [`ContractTool` 入参校验](../aseprite_mcp/core/contracts.py)。入口先拒绝未知顶层字段和非有限数，再用 Pydantic 的 `model_validate_json(..., strict=True)` 校验 JSON 原值，跳过 SDK 的 `pre_parse_json`。字符串 `"null"` 保留为字面名称，数组 `["UI", "Button"]` 表示逐段匹配的图层路径。对象和数组须直接传入。整数参数拒绝数字字符串、布尔值和 `5.0` 这样的浮点数，浮点参数接受整数，布尔参数只接受 JSON 布尔值。
 
-用类型注解声明固定枚举、数值范围和非空约束。在 [工具目录](../aseprite_mcp/tool_catalog.py) 登记 `ExclusiveArguments`，由同一规则生成参数说明、发现卡的 `required_choices` 和 `exclusive_constraints`。`ContractTool` 在参数解析后、获取工程资源锁前执行这些规则。依赖工程内容或参数组合的业务条件留在工具层。例如[原生滤镜](../aseprite_mcp/tools/native_fx.py)在 `width` 和 `height` 同时为正时选择矩形区域，任一尺寸非正时处理整个 cel。
+用类型注解声明固定枚举、数值范围和非空约束。在 [工具目录](../aseprite_mcp/tool_catalog.py) 登记 `ExclusiveArguments`，由同一规则生成参数说明、发现卡的 `required_choices` 和 `exclusive_constraints`。`ContractTool` 在参数解析后、获取工程资源锁前执行这些规则。工具层直接使用解析后的模型，处理依赖工程内容的规则。原生滤镜用 `region` 指定区域，省略时作用于整个 cel。嵌套请求的互斥条件由对应的解析入口处理。
 
 发布的 Schema 内联展开模型，省去 `$defs` 和 `$ref`。输入顶层保持扁平，`LayerGroupSpec` 展示两层字段，运行时递归校验完整层级。`tools/list` 统一使用 `LISTED_OUTPUT_SCHEMA` 输出信封，详细输出契约通过 [`search_tools(detail="full")`](../aseprite_mcp/tool_discovery.py) 获取。
 

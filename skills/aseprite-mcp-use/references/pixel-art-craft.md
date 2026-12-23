@@ -37,10 +37,7 @@ Requires an existing `.aseprite` project with frame 1 and image layer `"base"` (
 
 ## Gate 2: Large Values & 1× Defects
 
-Establish large lit, middle, and shadow planes before adding surface texture. Keep review passes read-only by inspecting the current composite or viewing individual raw cels with `preview_mode="layer"` (note that a single raw cel view is not a multi-layer composite minus hidden layers).
-
-- **Read-only QA**: Never call `set_layer_visibility` on an inspected project; if multi-layer subset isolation is strictly required without mutating the source, `copy_sprite` to a temporary project first.
-- **Active authoring**: If you temporarily toggle `set_layer_visibility` on your own working `.aseprite` project to confirm base/shade volume without `highlight`, record and restore the original visibility immediately after checking.
+Establish large lit, middle, and shadow planes before adding surface texture.
 
 Requires an existing `.aseprite` project with frame 1:
 
@@ -78,7 +75,7 @@ Requires an existing `.aseprite` project or external raster image at frame 1:
   - `isolated`: Counts fully opaque (`alpha == 255`) pixels with no exact same-RGBA neighbor in the 8-neighborhood; the denominator `ratio` is the opaque pixel count, and transparent/semi-transparent pixels are excluded. Highlights, flower tips, or rivets touching other opaque colors still count as `isolated`. Reports its criteria fields directly (`pixel_filter`, `neighborhood`, `match_rule`, `denominator`, `transparent_handling`).
   - `components`: Opt-in check grouping non-transparent pixels (`alpha > 0`) into connected islands (`component_connectivity=8` by default, or `4`). Use `count`, `largest_area`, `single_pixel_count`, `single_pixel_samples`, and `components[].bounds` to tell floating specks apart from attached accents.
   - Review reported coordinates before cleaning. Keep intentional isolated pixels (eye glints, metal rivets, stars, 1px speculars). Only call `call_tool` -> `clean_isolated_pixels` with an explicit `layer_name` (and tight `region` on larger canvases) with `protect_diagonals=true` to remove genuine stray noise—note it uses a separate 4-neighbor dominant-color replacement rule rather than removing every `isolated` pixel.
-- **Localized edit boundaries**: Keep `filename`, `frame_index`, `region`, and cel selection consistent when reviewing with `before_id`. Confirm reported `changes` stay inside the requested edit area and original thickness is preserved.
+- Inspect the changed bounds and outline thickness after a local edit.
 
 ### Contact sheets
 
@@ -99,7 +96,7 @@ Requires existing source files; replace `<local_cjk_font_from_list_text_fonts>` 
 }
 ```
 
-Discover installed font names and paths with `call_tool` -> `list_text_fonts` (for example `msyh.ttc` on Windows or `NotoSansCJK-Regular.ttc` on Linux; font collections use the first face). Without `label_font`, built-in titles use uppercase bitmap glyphs: explicit `labels` with missing glyphs return an error pointing to `label_font`, whereas automatic filename titles fall back to numbered `display_label` keys that match `entries[].label`.
+Find fonts with `list_text_fonts`. Titles preserve case. For missing glyphs, set `label_font` to a compatible font such as `msyh.ttc` or `NotoSansCJK-Regular.ttc`. Automatic titles fall back to numbered `display_label` values linked to `entries[].label`.
 
 `columns` sets the target items per group; each group repeats the same items in `backgrounds` order. By default `overflow_policy="wrap"` reduces columns to fit the budget (reporting `requested_columns` and `layout_adjustment_reason` when wrapped); pass `overflow_policy="fit_scale"` to keep columns aligned and shrink scale when needed (reporting `requested_scale`, `preview_scale`, and `layout_adjustment_reason`). Read `preview_width` and `preview_height` for the PNG dimensions. Each entry reports source dimensions, `effective_scale`, and `content_boxes` in background order. Mixed scales return `preview_scale=null`. If even 1× exceeds the budget, split the sources or backgrounds.
 

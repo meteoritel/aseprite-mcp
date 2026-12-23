@@ -1,0 +1,102 @@
+{
+  "schema_version": 2,
+  "default_version": "1.21.1",
+  "min_release_version": "1.20.1",
+  "versions": {
+    "1.20.1": {
+      "resource_pack_format": 15,
+      "verified": [
+        "plant",
+        "block"
+      ]
+    },
+    "1.20.2": {
+      "resource_pack_format": 18,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.20.3": {
+      "resource_pack_format": 22,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.20.4": {
+      "resource_pack_format": 22,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.20.5": {
+      "resource_pack_format": 32,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.20.6": {
+      "resource_pack_format": 32,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.21": {
+      "resource_pack_format": 34,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.21.1": {
+      "resource_pack_format": 34,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.21.2": {
+      "resource_pack_format": 42,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.21.3": {
+      "resource_pack_format": 42,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.21.4": {
+      "resource_pack_format": 46,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    },
+    "1.21.5": {
+      "resource_pack_format": 55,
+      "verified": [
+        "plant",
+        "block",
+        "gui"
+      ]
+    }
+  }
+}

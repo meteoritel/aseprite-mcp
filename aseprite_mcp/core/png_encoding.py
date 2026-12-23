@@ -50,7 +50,7 @@ def _chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
-def _palette(rgba: Image.Image) -> tuple[list[tuple[int, int, int, int]], bool]:
+def _palette(rgba: Image.Image, encoding: PngEncoding) -> tuple[list[tuple[int, int, int, int]], bool]:
     pixels = rgba.tobytes()
     transparent = False
     visible: set[tuple[int, int, int, int]] = set()
@@ -63,7 +63,18 @@ def _palette(rgba: Image.Image) -> tuple[list[tuple[int, int, int, int]], bool]:
     entries: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)] if transparent else []
     entries.extend(sorted(pixel for pixel in visible if pixel[3] < 255))
     entries.extend(sorted(pixel for pixel in visible if pixel[3] == 255))
+    count = len(entries)
+    if encoding == "indexed" and count > MAX_PALETTE_ENTRIES:
+        raise ToolError(
+            f"Cannot encode PNG losslessly as indexed: the image has {count} distinct RGBA entries, "
+            f"exceeding the {MAX_PALETTE_ENTRIES}-entry PNG-3 palette limit. "
+            "Use png_encoding='auto' or 'default' to keep the RGBA output.",
+        )
     return entries, transparent
+
+
+def require_indexable(image: Image.Image) -> None:
+    _palette(image, "indexed")
 
 
 def _bit_depth(entries: int) -> int:
@@ -146,15 +157,9 @@ def apply_png_encoding(path: Path, encoding: PngEncoding) -> PngEncodingResult:
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise ToolError(f"Could not read staged PNG '{path}': {exc}") from exc
     metadata = _read_metadata_chunks(baseline)
-    entries, transparent = _palette(rgba)
+    entries, transparent = _palette(rgba, encoding)
     count = len(entries)
     if count > MAX_PALETTE_ENTRIES:
-        if encoding == "indexed":
-            raise ToolError(
-                f"Cannot encode PNG losslessly as indexed: the image has {count} distinct RGBA entries, "
-                f"exceeding the {MAX_PALETTE_ENTRIES}-entry PNG-3 palette limit. "
-                "Use png_encoding='auto' or 'default' to keep the RGBA output.",
-            )
         return PngEncodingResult(encoding, False, count, None, len(baseline), len(baseline), kept_reason="over-256")
     bit_depth = _bit_depth(count)
     candidate = _indexed_png(rgba, entries, transparent, bit_depth, metadata)

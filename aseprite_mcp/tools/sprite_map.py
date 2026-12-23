@@ -7,12 +7,11 @@ from typing import Annotated
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver import Context
-from mcp.types import CallToolResult
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from ..core.contracts import (
-    BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, LayerRef, NonEmptyStr, NonnegativeInt,
-    Palette, PositiveInt, Region, SpriteLayerRule, ToolOutput, image_tool_result,
+    BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, GridRows, LayerRef, NonEmptyStr, NonnegativeInt,
+    Palette, Region, SpriteLayerRule, ToolOutput,
 )
 from ..core.editing import compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path, parse_palette_colors
 from ..core.frame_review import EditReview, FrameReview, ReviewFailure, ReviewWarning, edit_and_sample, prepare_edit_review
@@ -20,10 +19,10 @@ from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget, read_region_rgba, region_pixels
 from ..core.results import EditReceipt, SpriteMap, SpriteMapReceipt, SpriteMapResult
-from ..core.review_snapshots import ReviewSnapshots
-from ..core.sprite_grid import compile_layered_sprite, compile_sprite_map, encode_sprite_map, parse_grid_palette
+from ..core.session import Session
+from ..core.sprite_grid import compile_layered_sprite, compile_sprite_map, encode_sprite_map, check_transparent_key
 from ..core.state import anchor_created_project, prepare_filename, set_active_file
-from ..core.workflow import build_next_steps
+
 
 def _ordered_sync_palette(palettes: list[Palette]) -> list[tuple[int, int, int, int]]:
     colors: list[tuple[int, int, int, int]] = []
@@ -48,8 +47,8 @@ async def draw_sprite_maps(
     palette: Palette | None = None,
     sync_palette: bool = False,
     review: EditReview | None = None,
-    ctx: Context[ReviewSnapshots] | None = None,
-) -> Annotated[CallToolResult, ToolOutput[SpriteMapReceipt | ReviewedMapEdit]]:
+    ctx: Context[Session] | None = None,
+) -> ToolOutput[SpriteMapReceipt | ReviewedMapEdit]:
     """Draw ordered character-grid maps across layers/frames in one atomic commit.
 
     Transparent cells (`.`) skip by default; set `erase_transparent=True` to erase.
@@ -64,7 +63,7 @@ async def draw_sprite_maps(
         review: Optional inline review (scale 1-8 or 'auto'). On post-write failure, retry review_frame only.
     """
     target = prepare_filename(filename, anchor=False)
-    cache = ctx.request_context.lifespan_context if ctx is not None else None
+    cache = ctx.request_context.lifespan_context.snapshots if ctx is not None else None
     prepared_review = prepare_edit_review(target, review, cache) if review is not None else None
     frame, operation = _compile_sprite_maps(maps, palette, sync_palette)
     summary = "Sprite maps processed in order"
@@ -84,35 +83,25 @@ async def draw_sprite_maps(
         receipt = SpriteMapReceipt(
             filename=target, layer_paths=execution.layer_paths, frame=frame, **result.model_dump(),
         )
-        steps = build_next_steps("draw_sprite_maps", arguments={"filename": target}, data=receipt)
-        return image_tool_result(ToolOutput(summary=summary, data=receipt, next=steps), [])
+        return ToolOutput(summary=summary, data=receipt)
 
     execution, reviewed, images = await edit_and_sample(prepared_review, edit)
     receipt = ReviewedMapEdit(
         filename=target, frame=frame, layer_paths=execution.layer_paths,
         **result.model_dump(), review=reviewed.review, warnings=reviewed.warnings,
     )
-    steps = build_next_steps("draw_sprite_maps", arguments={"review": review}, data=receipt)
-    return image_tool_result(ToolOutput(summary=summary, data=receipt, next=steps), images)
+    return ToolOutput(summary=summary, data=receipt, pngs=images)
 
 
 def _compile_sprite_maps(
     maps: list[BatchSpriteMapEdit], palette: Palette | None, sync_palette: bool,
 ) -> tuple[int, dict[str, object]]:
-    if not maps:
-        raise ToolError("maps must contain at least one map")
     compiled = []
     errors: list[str] = []
     used_palettes: list[Palette] = []
     if palette:
         used_palettes.append(palette)
-    for index, raw_map in enumerate(maps):
-        try:
-            item = BatchSpriteMapEdit.model_validate(raw_map)
-        except ValidationError as exc:
-            errors.append(f"maps[{index}]: {exc}")
-            continue
-
+    for index, item in enumerate(maps):
         effective_palette = item.palette if item.palette is not None else palette
         try:
             width, height, pixels = compile_sprite_map(item, effective_palette)
@@ -142,7 +131,7 @@ def _compile_sprite_maps(
 async def create_layered_sprite(
     *,
     filename: NonEmptyStr,
-    rows: Annotated[list[str], Field(min_length=1)],
+    rows: GridRows,
     palette: Palette,
     layers: Annotated[list[SpriteLayerRule], Field(min_length=1)],
     transparent: Character = ".",
@@ -162,12 +151,11 @@ async def create_layered_sprite(
     target = Path(filename)
     if target.exists() or target.is_symlink():
         raise ToolError(f"Project already exists: {filename}; choose a new project filename")
-    rules = [layer if isinstance(layer, SpriteLayerRule) else SpriteLayerRule.model_validate(layer) for layer in layers]
-    width, height, pixels_by_layer = compile_layered_sprite(rows, palette, rules, transparent)
-    layer_tree = compile_canvas_layers([rule.name for rule in rules], None)
+    width, height, pixels_by_layer = compile_layered_sprite(rows, palette, layers, transparent)
+    layer_tree = compile_canvas_layers([rule.name for rule in layers], None)
     compiled = [
         dict(layer=[rule.name], frame=1, create=True, pixels=pixels)
-        for rule, pixels in zip(rules, pixels_by_layer)
+        for rule, pixels in zip(layers, pixels_by_layer, strict=True)
     ]
     colors = _ordered_sync_palette([palette]) if sync_palette else []
     execution = await execute_edit_operation(
@@ -177,7 +165,7 @@ async def create_layered_sprite(
         output_filename=filename,
     )
     notice = anchor_created_project(filename)
-    return edit_output(f"Layered sprite created: {filename} ({notice})", filename, execution, frame=1, tool_name="create_layered_sprite")
+    return edit_output(f"Layered sprite created: {filename} ({notice})", filename, execution, frame=1)
 
 
 class _MapSample(ContractModel):
@@ -187,13 +175,9 @@ class _MapSample(ContractModel):
 async def get_sprite_map(
     *,
     filename: str = "",
-    layer_name: LayerRef = "",
+    layer_name: LayerRef | None = None,
     frame_index: FrameIndex = 1,
     region: Region | None = None,
-    x: int | None = None,
-    y: int | None = None,
-    width: PositiveInt | None = None,
-    height: PositiveInt | None = None,
     palette: Palette | None = None,
     max_colors: NonnegativeInt = 0,
     alpha_threshold: Byte = 1,
@@ -202,52 +186,24 @@ async def get_sprite_map(
 ) -> ToolOutput[SpriteMap]:
     """Read a rectangular region as a character-grid map (or read-only PNG/BMP/WebP).
 
-    RGB cel reads preserve RGBA by default. Omit width/height for full external images.
+    RGB cel reads preserve RGBA by default. Omit region for full external images.
     Pass previous `palette` to keep character assignments consistent across reads.
 
     Args:
         filename: Native project (defaults to active) or read-only PNG/BMP/WebP.
         layer_name: Explicit layer path; omit for composite or external images.
         frame_index: 1-based frame index.
-        region: Shared region dict matching review_frame.
-        x: Flat region left edge (default 0).
-        y: Flat region top edge (default 0).
-        width: Flat region width.
-        height: Flat region height.
+        region: Required for native projects. Reuse the region from review_frame.
         palette: Character-to-hex mapping to reuse.
-        max_colors: Quantize to at most this many colors (0 = unlimited).
+        max_colors: Quantize to this many colors. Zero keeps exact colors within the grid capacity.
         alpha_threshold: Alpha below this becomes `transparent` (default 1).
         transparent: Empty-cell character (default '.').
         composite: Read flattened visible layers instead of one cel.
     """
     external_raster = bool(filename) and is_raster_image(filename)
     filename = prepare_filename(filename, anchor=not external_raster)
-    if region is not None and not isinstance(region, Region):
-        region = Region.model_validate(region)
-    flat_region = {"x": x, "y": y, "width": width, "height": height}
-    supplied = {name: value for name, value in flat_region.items() if value is not None}
-    if region is not None and supplied:
-        conflicts = [name for name, value in supplied.items() if getattr(region, name) != value]
-        if conflicts:
-            raise ToolError(
-                "Conflicting region fields: " + ", ".join(
-                    f"region.{name}={getattr(region, name)} vs {name}={supplied[name]}" for name in conflicts
-                )
-            )
-    elif region is None:
-        if (width is None) != (height is None):
-            raise ToolError("Specify both width and height, or omit both to read the full image")
-        if width is not None and height is not None:
-            region = Region(x=x or 0, y=y or 0, width=width, height=height)
-    if max_colors < 0:
-        raise ToolError("max_colors must be >= 0")
-    if not 0 <= alpha_threshold <= 255:
-        raise ToolError("alpha_threshold must be between 0 and 255")
-    if not isinstance(transparent, str) or len(transparent) != 1:
-        raise ToolError(f"Invalid transparent: must be a single character, got {transparent!r}")
-
     if palette is not None:
-        parse_grid_palette(palette, transparent)
+        check_transparent_key(palette, transparent)
 
     if is_raster_image(filename):
         if frame_index != 1:
@@ -271,15 +227,14 @@ async def get_sprite_map(
             layer=None,
         )
         return ToolOutput(
-            summary="Read exact sprite map (read-only external image)",
+            summary="Read external image grid",
             data=result,
-            next=build_next_steps("get_sprite_map", arguments={"filename": filename}, data=result),
         )
 
     if not composite and not layer_name:
         raise ToolError("Invalid layer_name: specify an explicit layer, or composite=true")
     if region is None:
-        raise ToolError("Provide region, or both width and height, for native Aseprite projects")
+        raise ToolError("Provide region for native Aseprite projects")
     check_region_budget(region, MAX_REGION_PIXELS)
     with TemporaryDirectory(prefix="aseprite-map-") as directory:
         path = Path(directory) / "grid.rgba"
@@ -295,7 +250,6 @@ async def get_sprite_map(
                                transparent=transparent, source="composite" if composite else "cel",
                                layer=None if composite else sample.layer_path)
     return ToolOutput(
-        summary="Read exact sprite map",
+        summary="Read sprite grid",
         data=result,
-        next=build_next_steps("get_sprite_map", arguments={"filename": filename, "frame_index": frame_index}, data=result),
     )

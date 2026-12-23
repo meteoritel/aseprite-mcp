@@ -1,6 +1,4 @@
-from mcp.server.mcpserver.exceptions import ToolError
-
-from ..core.colors import parse_hex_rgb
+from ..core.colors import hex_rgb
 from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.results import EditReceipt
@@ -27,8 +25,6 @@ async def move_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
         dest_y: New top edge for the region
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
     execution = await execute_edit_operation(
         "move_region",
@@ -42,7 +38,7 @@ async def move_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     )
 
 
-async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, dest_x: int, dest_y: int, target_layer_name: LayerRef='', target_frame_index: int=0) -> ToolOutput[EditReceipt]:
+async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, dest_x: int, dest_y: int, target_layer_name: LayerRef | None = None, target_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
     """Copy a rectangular region of pixels to another position, layer, or frame.
 
     Coordinates are sprite-global. Fully transparent source pixels do not
@@ -62,10 +58,8 @@ async def copy_region(filename: str='', *, layer_name: LayerRef, frame_index: Fr
         target_frame_index: Destination frame (default: same as source)
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
-    target_frame = target_frame_index if target_frame_index >= 1 else frame_index
+    target_frame = target_frame_index or frame_index
     execution = await execute_edit_operation(
         "copy_region",
         {"layer_name": layer_name, "frame_index": frame_index, "x": x, "y": y,
@@ -94,8 +88,6 @@ async def erase_region(filename: str='', *, layer_name: LayerRef, frame_index: F
         height: Region height
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
     execution = await execute_edit_operation(
         "erase_region",
@@ -121,11 +113,7 @@ async def erase_color(filename: str='', *, layer_name: LayerRef, frame_index: Fr
     """
     filename = prepare_filename(filename)
 
-    rgb = parse_hex_rgb(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
-    if tolerance < 0 or tolerance > 255:
-        raise ToolError("Tolerance must be between 0 and 255")
+    rgb = hex_rgb(color)
 
     execution, count = await execute_edit_with_data(
         "erase_color",

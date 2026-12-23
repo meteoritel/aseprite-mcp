@@ -54,7 +54,9 @@ def test_visible_edges_and_numbered_automatic_labels(sheet_session, tmp_path):
     entry, = single["entries"]
     assert entry["label"] == "鲸鱼" and entry["display_label"] == "#1"
     assert (1, red) in image.getcolors()
-    for label in ("鲸鱼", "A!"):
+    mixed, _ = render(filenames=[str(dot)], labels=["Mixed!"])
+    assert mixed["entries"][0]["display_label"] == "Mixed!"
+    for label in ("鲸鱼", "\U0010fffd"):
         error = reject(filenames=[str(dot)], labels=[label])
         assert "glyphs" in error and "label_font" in error
 

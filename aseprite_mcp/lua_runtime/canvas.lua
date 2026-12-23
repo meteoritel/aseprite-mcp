@@ -148,7 +148,7 @@ end
 
 local function add_layer(sprite, output, name, parent_ref, new_layer)
     local parent
-    if parent_ref ~= "" then
+    if parent_ref then
         parent = layers.find(sprite, parent_ref)
         if not parent then
             error("Group '" .. layers.ref_text(parent_ref) .. "' not found. Existing layers: [" .. layers.names(sprite)

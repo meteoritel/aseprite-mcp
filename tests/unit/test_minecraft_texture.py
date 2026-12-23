@@ -5,8 +5,9 @@ import json
 from mcp.server.mcpserver.exceptions import ToolError
 import pytest
 
-from aseprite_mcp.core.minecraft_texture import (
-    build_animation_metadata, check_static_sidecar, read_strip_metadata,
+from aseprite_mcp.core.static_delivery import check_static_sidecar
+from aseprite_mcp.core.minecraft.texture import (
+    build_animation_metadata, read_strip_metadata,
 )
 
 pytestmark = pytest.mark.unit
@@ -72,7 +73,7 @@ def test_static_sidecar_rejects_unusable_existing_metadata(tmp_path, case, reaso
     with pytest.raises(ToolError) as error:
         check_static_sidecar(sidecar)
     assert reason in str(error.value)
-    assert str(sidecar) in str(error.value) and "emit_mcmeta='always'" in str(error.value)
+    assert str(sidecar) in str(error.value) and "Repair the sidecar" in str(error.value)
 
 
 @pytest.mark.parametrize(("corrupt", "reason"), [

@@ -3,7 +3,7 @@ from typing import Annotated
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.colors import parse_hex_color, parse_hex_rgb
+from ..core.colors import hex_rgba, hex_rgb
 from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, NonEmptyStr, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.results import ClippedEditReceipt, EditReceipt
@@ -38,14 +38,10 @@ async def outline_cel(
     """
     filename = prepare_filename(filename)
 
-    rgb = parse_hex_rgb(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
+    rgb = hex_rgb(color)
     notch = None
     if inner_notch_color is not None:
-        notch = parse_hex_color(inner_notch_color)
-        if notch is None:
-            raise ToolError(f"Invalid inner_notch_color: {inner_notch_color}")
+        notch = hex_rgba(inner_notch_color)
 
     execution, clipped = await execute_edit_with_data(
         "outline_cel",
@@ -77,9 +73,7 @@ async def drop_shadow(
         clip_to_layer: Optional image layer. Its cel alpha multiplies the offset source alpha; a missing mask cel produces an empty shadow.
     """
     filename = prepare_filename(filename)
-    tint = parse_hex_color(color)
-    if tint is None:
-        raise ToolError(f"Invalid shadow color: {color}")
+    tint = hex_rgba(color)
     execution, clipped = await execute_edit_with_data(
         "drop_shadow",
         {"slice_name": slice_name, "layer_name": layer_name, "frame_index": frame_index,
@@ -105,12 +99,8 @@ async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: 
     """
     filename = prepare_filename(filename)
 
-    src = parse_hex_rgb(from_color)
-    dst = parse_hex_rgb(to_color)
-    if src is None or dst is None:
-        raise ToolError("Colors must use #RRGGBB values")
-    if tolerance < 0 or tolerance > 255:
-        raise ToolError("Tolerance must be between 0 and 255")
+    src = hex_rgb(from_color)
+    dst = hex_rgb(to_color)
     execution, count = await execute_edit_with_data(
         "replace_color",
         {"layer_name": layer_name, "frame_index": frame_index,
@@ -179,13 +169,9 @@ async def apply_dither_gradient(filename: str='', *, layer_name: LayerRef, frame
             paths) and cel if they don't exist
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
-    start = parse_hex_rgb(color_start)
-    end = parse_hex_rgb(color_end)
-    if start is None or end is None:
-        raise ToolError("Colors must use #RRGGBB values")
+    start = hex_rgb(color_start)
+    end = hex_rgb(color_end)
     execution = await execute_edit_operation(
         "apply_dither_gradient",
         {"layer_name": layer_name, "frame_index": frame_index,
@@ -227,13 +213,9 @@ async def apply_dither_pattern(
             paths) and cel if they don't exist
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
-    a = parse_hex_rgb(color_a)
-    b = parse_hex_rgb(color_b)
-    if a is None or b is None:
-        raise ToolError("Colors must use #RRGGBB values")
+    a = hex_rgb(color_a)
+    b = hex_rgb(color_b)
     execution = await execute_edit_operation(
         "apply_dither_pattern",
         {"layer_name": layer_name, "frame_index": frame_index,
@@ -276,16 +258,12 @@ async def draw_dither_detail(
         density: Fraction of opaque pixels to recolor, from 0.0 to 1.0
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
     color_digits = color.strip().removeprefix("#")
     if len(color_digits) not in (3, 6):
         raise ToolError("Color must contain 3 or 6 RGB hex digits")
 
-    rgb = parse_hex_rgb(color)
-    if rgb is None:
-        raise ToolError("Color must be a valid RGB hex value")
+    rgb = hex_rgb(color)
     execution = await execute_edit_operation(
         "draw_dither_detail",
         {"layer_name": layer_name, "frame_index": frame_index,

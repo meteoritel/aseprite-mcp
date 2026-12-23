@@ -2,11 +2,10 @@
 
 from typing import Annotated, Literal, get_args
 
-from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.colors import parse_hex_rgb
-from ..core.contracts import ContractModel, FrameIndex, HexColor, LayerRef, ToolOutput
+from ..core.colors import hex_rgb
+from ..core.contracts import ContractModel, FrameIndex, HexColor, LayerRef, Region, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.image_read import is_raster_image, raster_extract_palette
 from ..core.results import EditReceipt, ExtractedPalette
@@ -30,128 +29,110 @@ ConvolutionMatrix = Literal[
 PercentAdjustment = Annotated[int, Field(ge=-100, le=100)]
 
 
-def _region(x: int, y: int, width: int, height: int):
-    return (x, y, width, height) if width > 0 and height > 0 else None
-
-
 async def outline_native(
     filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex, color: HexColor = "#000000",
     place: Literal["outside", "inside"] = "outside", matrix: Literal["circle", "square"] = "circle",
 ) -> ToolOutput[EditReceipt]:
     """Apply Aseprite's outline filter with inside/outside placement and a brush shape.
 
-    Higher quality than the 1px hand-rolled outline_cel: inside/outside
-    placement + a circle/square brush. Works best on a full-canvas cel.
-
     Args:
         filename: Aseprite file to modify (optional; defaults to the
             session's active file)
-        layer_name: layer to outline (empty = active layer)
+        layer_name: Explicit image layer name or exact path from get_sprite_info.
         frame_index: 1-based frame
         color: outline colour as #RRGGBB
         place: "outside" or "inside"
         matrix: "circle" or "square"
     """
     filename = prepare_filename(filename)
-    rgb = parse_hex_rgb(color)
-    if not rgb:
-        raise ToolError("Invalid color (expected #RRGGBB)")
+    rgb = hex_rgb(color)
     execution = await execute_edit_operation(
         "outline_native",
         {"layer_name": layer_name, "frame_index": frame_index,
          "rgba": (*rgb, 255), "place": place, "matrix": matrix},
         filename,
     )
-    return edit_output(f"Outlined ({place}, {matrix}) {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
+    return edit_output(f"Outlined ({place}, {matrix}) {layer_name} in {filename}", filename, execution, frame_index)
 
 
 async def adjust_hsl_native(
     filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
     hue: Annotated[int, Field(ge=-180, le=180)] = 0,
     saturation: PercentAdjustment = 0, lightness: PercentAdjustment = 0,
-    x: int = 0, y: int = 0, width: int = 0, height: int = 0,
+    region: Region | None = None,
 ) -> ToolOutput[EditReceipt]:
     """Apply Aseprite's native HSL filter to a cel or rectangular selection.
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
             session's active file)
-        layer_name: layer to adjust (empty = active layer)
+        layer_name: Explicit image layer name or exact path from get_sprite_info.
         frame_index: 1-based frame
         hue: -180..180 (degrees)
         saturation: -100..100
         lightness: -100..100
-        x: Left edge of the optional filter region.
-        y: Top edge of the optional filter region.
-        width: Region width. Both dimensions must be positive to restrict the filter.
-        height: Region height. Nonpositive dimensions select the entire cel.
+        region: Canvas rectangle. Omit to filter the whole cel.
     """
     filename = prepare_filename(filename)
     execution = await execute_edit_operation(
         "adjust_hsl_native",
         {"layer_name": layer_name, "frame_index": frame_index,
          "hue": hue, "saturation": saturation, "lightness": lightness,
-         "region": _region(x, y, width, height)},
+         "region": region.model_dump() if region is not None else None},
         filename,
     )
-    return edit_output(f"Adjusted HSL on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
+    return edit_output(f"Adjusted HSL on {layer_name} in {filename}", filename, execution, frame_index)
 
 
 async def adjust_brightness_contrast(
     filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
     brightness: PercentAdjustment = 0, contrast: PercentAdjustment = 0,
-    x: int = 0, y: int = 0, width: int = 0, height: int = 0,
+    region: Region | None = None,
 ) -> ToolOutput[EditReceipt]:
     """Native Brightness/Contrast filter (app.command.BrightnessContrast).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
             session's active file)
-        layer_name: layer to adjust (empty = active layer)
+        layer_name: Explicit image layer name or exact path from get_sprite_info.
         frame_index: 1-based frame
         brightness: -100..100
         contrast: -100..100
-        x: Left edge of the optional filter region.
-        y: Top edge of the optional filter region.
-        width: Region width. Both dimensions must be positive to restrict the filter.
-        height: Region height. Nonpositive dimensions select the entire cel.
+        region: Canvas rectangle. Omit to filter the whole cel.
     """
     filename = prepare_filename(filename)
     execution = await execute_edit_operation(
         "adjust_brightness_contrast",
         {"layer_name": layer_name, "frame_index": frame_index,
-         "brightness": brightness, "contrast": contrast, "region": _region(x, y, width, height)},
+         "brightness": brightness, "contrast": contrast, "region": region.model_dump() if region is not None else None},
         filename,
     )
-    return edit_output(f"Adjusted brightness/contrast on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
+    return edit_output(f"Adjusted brightness/contrast on {layer_name} in {filename}", filename, execution, frame_index)
 
 
-async def invert_colors(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, x: int=0, y: int=0, width: int=0, height: int=0) -> ToolOutput[EditReceipt]:
+async def invert_colors(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, region: Region | None = None) -> ToolOutput[EditReceipt]:
     """Native colour inversion (app.command.InvertColor).
 
     Args:
         filename: Aseprite file to modify (optional; defaults to the
             session's active file)
-        layer_name: layer to invert (empty = active layer)
+        layer_name: Explicit image layer name or exact path from get_sprite_info.
         frame_index: 1-based frame
-        x: Left edge of the optional filter region.
-        y: Top edge of the optional filter region.
-        width: Region width. Both dimensions must be positive to restrict the filter.
-        height: Region height. Nonpositive dimensions select the entire cel.
+        region: Canvas rectangle. Omit to filter the whole cel.
     """
     filename = prepare_filename(filename)
     execution = await execute_edit_operation(
         "invert_colors",
         {"layer_name": layer_name, "frame_index": frame_index,
-         "region": _region(x, y, width, height)},
+         "region": region.model_dump() if region is not None else None},
         filename,
     )
-    return edit_output(f"Inverted colours on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
+    return edit_output(f"Inverted colours on {layer_name} in {filename}", filename, execution, frame_index)
 
 
 async def apply_convolution(
     filename: str = "", *, matrix: ConvolutionMatrix, layer_name: LayerRef, frame_index: FrameIndex,
-    x: int = 0, y: int = 0, width: int = 0, height: int = 0,
+    region: Region | None = None,
 ) -> ToolOutput[EditReceipt]:
     """Native convolution filter (blur / sharpen / edge / emboss …).
 
@@ -160,21 +141,18 @@ async def apply_convolution(
             session's active file)
         matrix: a built-in matrix name (see list_convolution_matrices),
             e.g. "blur-3x3", "sharpen-3x3", "edges-find", "misc-emboss"
-        layer_name: layer to filter (empty = active layer)
+        layer_name: Explicit image layer name or exact path from get_sprite_info.
         frame_index: 1-based frame
-        x: Left edge of the optional filter region.
-        y: Top edge of the optional filter region.
-        width: Region width. Both dimensions must be positive to restrict the filter.
-        height: Region height. Nonpositive dimensions select the entire cel.
+        region: Canvas rectangle. Omit to filter the whole cel.
     """
     filename = prepare_filename(filename)
     execution = await execute_edit_operation(
         "apply_convolution",
         {"layer_name": layer_name, "frame_index": frame_index,
-         "matrix": matrix, "region": _region(x, y, width, height)},
+         "matrix": matrix, "region": region.model_dump() if region is not None else None},
         filename,
     )
-    return edit_output(f"Applied convolution '{matrix}' on {layer_name or 'active layer'} in {filename}", filename, execution, frame_index)
+    return edit_output(f"Applied convolution '{matrix}' on {layer_name} in {filename}", filename, execution, frame_index)
 
 
 async def list_convolution_matrices() -> ToolOutput[list[str]]:

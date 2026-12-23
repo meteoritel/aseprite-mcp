@@ -1,13 +1,11 @@
 """Structural and pixel diagnostics, with explicit repairs."""
 
-import math
-import re
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+from pydantic import AfterValidator, Field, field_validator
 
-from ..core.contracts import ContractModel, FrameIndex, LayerRef, Region, ToolOutput
+from ..core.contracts import ContractModel, FrameIndex, LayerRef, Region, ToolOutput, unique_items
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
@@ -23,13 +21,19 @@ from ..core.state import prepare_filename
 _DEFAULT_QUALITY_CHECKS: tuple[QualityCheck, ...] = ("alpha", "isolated", "outline")
 
 
+QualityChecks = Annotated[
+    list[QualityCheck], Field(min_length=1, max_length=6, json_schema_extra={"uniqueItems": True}),
+    AfterValidator(unique_items),
+]
+
+
 async def inspect_pixel_quality(
     filename: str = "",
     frame_index: FrameIndex = 1,
     *,
     layer_name: LayerRef | None = None,
     region: Region | None = None,
-    checks: Annotated[list[QualityCheck], Field(min_length=1, max_length=6, json_schema_extra={"uniqueItems": True})] | None = None,
+    checks: QualityChecks | None = None,
     symmetry_axis: SymmetryAxis | None = None,
     component_connectivity: Literal[4, 8] = 8,
     sample_limit: Annotated[int, Field(ge=0, le=128)] = 32,
@@ -52,14 +56,8 @@ async def inspect_pixel_quality(
         sample_limit: Maximum source-coordinate samples or components per check/direction. For outline, limits top_colors with one location per RGB. Zero keeps aggregates only.
     """
     selected_checks = _DEFAULT_QUALITY_CHECKS if checks is None else tuple(checks)
-    if not selected_checks or len(set(selected_checks)) != len(selected_checks):
-        raise ToolError("checks must contain one or more distinct pixel checks")
     if ("symmetry" in selected_checks) != (symmetry_axis is not None):
         raise ToolError("Select the symmetry check and provide symmetry_axis together")
-    if symmetry_axis is not None:
-        coordinate = symmetry_axis.coordinate
-        if not math.isfinite(coordinate) or not (coordinate % 0.5 == 0):
-            raise ToolError("symmetry_axis.coordinate must be an integer or half-integer source coordinate")
     if region is not None and layer_name is None:
         check_region_budget(region, MAX_LAYER_REVIEW_PIXELS)
 
@@ -141,51 +139,29 @@ class LayerFrameRange(ContractModel):
     layer: LayerRef
     ranges: Annotated[list[tuple[FrameIndex, FrameIndex]], Field(min_length=1)]
 
+    @field_validator("ranges")
+    @classmethod
+    def ordered_ranges(cls, ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        if any(start > end for start, end in ranges):
+            raise ValueError("A layer frame range must end at or after its start")
+        return ranges
+
 
 class OverlapPair(ContractModel):
     a: LayerRef
     b: LayerRef
 
 
-def _ranges(entries):
-    result = []
-    for entry in entries or []:
-        if isinstance(entry, str):
-            name, separator, spans = entry.rpartition(":")
-            if not separator or not name.strip():
-                raise ToolError(f"Invalid layer_frame_ranges entry {entry!r}; expected layer:1-8,17-24")
-            parsed = []
-            for span in spans.split(","):
-                match = re.fullmatch(r"\s*([1-9][0-9]*)-([1-9][0-9]*)\s*", span)
-                if not match or int(match[1]) > int(match[2]):
-                    raise ToolError(f"Invalid frame span {span!r} in {entry!r}")
-                parsed.append([int(match[1]), int(match[2])])
-            entry = {"layer": name.strip(), "ranges": parsed}
-        elif isinstance(entry, LayerFrameRange):
-            entry = entry.model_dump()
-        else:
-            entry = LayerFrameRange.model_validate(entry).model_dump()
-        if any(start > end for start, end in entry["ranges"]):
-            raise ToolError("A layer frame range must end at or after its start")
-        result.append(entry)
-    return result
-
-
-def _pairs(entries):
-    result = []
-    for entry in entries or []:
-        if isinstance(entry, str):
-            separator = "," if "," in entry else ":"
-            names = entry.split(separator)
-            if len(names) != 2 or any(not name.strip() for name in names):
-                raise ToolError(f"Invalid overlap_pairs entry {entry!r}; expected layerA,layerB")
-            entry = {"a": names[0].strip(), "b": names[1].strip()}
-        elif isinstance(entry, OverlapPair):
-            entry = entry.model_dump()
-        else:
-            entry = OverlapPair.model_validate(entry).model_dump()
-        result.append(entry)
-    return result
+def _audit_options(
+    start: int, end: int | None, layers: list[LayerRef] | None, ranges: list[LayerFrameRange] | None,
+    pairs: list[OverlapPair] | None, report_bounds: bool, max_overlaps: int,
+) -> dict:
+    return {
+        "start_frame": start, "end_frame": end, "layer_names": layers,
+        "ranges": [entry.model_dump() for entry in ranges] if ranges is not None else [],
+        "pairs": [entry.model_dump() for entry in pairs] if pairs is not None else [],
+        "report_bounds": report_bounds, "max_overlaps": max_overlaps,
+    }
 
 
 async def ensure_layers_present(filename: str = "", *, layer_names: Annotated[list[LayerRef], Field(min_length=1)], start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
@@ -198,8 +174,6 @@ async def ensure_layers_present(filename: str = "", *, layer_names: Annotated[li
         end_frame: Last frame, inclusive; omitted means the final frame.
     """
     filename = prepare_filename(filename)
-    if not layer_names:
-        raise ToolError("Layer names list cannot be empty")
     execution = await execute_edit_operation(
         "ensure_layers_present", {"layer_names": layer_names, "start_frame": start_frame, "end_frame": end_frame}, filename,
     )
@@ -216,8 +190,6 @@ async def validate_scene(filename: str = "", *, required_layers: Annotated[list[
         end_frame: Last inclusive frame, or the end of the timeline.
     """
     filename = prepare_filename(filename)
-    if not required_layers:
-        raise ToolError("Required layers list cannot be empty")
     result = await run_operation(
         "validate_scene", {"required_layers": required_layers, "start_frame": start_frame, "end_frame": end_frame},
         SceneValidation, filename=filename,
@@ -227,8 +199,8 @@ async def validate_scene(filename: str = "", *, required_layers: Annotated[list[
 
 async def audit_animation(filename: str = "", start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None,
                           layer_names: list[LayerRef] | None = None,
-                          overlap_pairs: list[str | OverlapPair] | None = None,
-                          layer_frame_ranges: list[str | LayerFrameRange] | None = None,
+                          overlap_pairs: list[OverlapPair] | None = None,
+                          layer_frame_ranges: list[LayerFrameRange] | None = None,
                           report_cels: bool = False, report_bounds: bool = False,
                           max_overlaps: Annotated[int, Field(ge=0)] = 200,
                           max_out_of_range: Annotated[int, Field(ge=0)] = 200) -> ToolOutput[AnimationAudit]:
@@ -239,25 +211,24 @@ async def audit_animation(filename: str = "", start_frame: FrameIndex = 1, end_f
         start_frame: First frame to audit.
         end_frame: Last frame to audit, inclusive. Defaults to the last project frame.
         layer_names: Exact targets; omitted selects all nested leaf layers.
-        overlap_pairs: Objects with a/b layer references, or legacy layerA,layerB strings.
-        layer_frame_ranges: Objects with layer/ranges, or legacy layer:1-8,17-24 strings.
+        overlap_pairs: Pairs of layer references in fields a and b.
+        layer_frame_ranges: Each entry names a layer and its inclusive frame ranges.
         report_cels: Include cel entries per frame.
         report_bounds: Include cel bounds; overlaps compare bounding rectangles.
         max_overlaps: Maximum overlap samples.
         max_out_of_range: Maximum out-of-range samples.
     """
     filename = prepare_filename(filename)
-    opts = dict(start_frame=start_frame, end_frame=end_frame, layer_names=layer_names,
-                ranges=_ranges(layer_frame_ranges), pairs=_pairs(overlap_pairs), report_bounds=report_bounds)
-    opts.update(report_cels=report_cels, max_overlaps=max_overlaps, max_out_of_range=max_out_of_range)
+    opts = _audit_options(start_frame, end_frame, layer_names, layer_frame_ranges, overlap_pairs, report_bounds, max_overlaps)
+    opts.update(report_cels=report_cels, max_out_of_range=max_out_of_range)
     result = await run_operation("audit_animation", opts, AnimationAudit, filename=filename)
     return ToolOutput(summary="Animation structure audited", data=result.model_dump(exclude_unset=True))
 
 
 async def animation_sanitize(filename: str = "", start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None,
                              layer_names: list[LayerRef] | None = None, layer_order: list[LayerRef] | None = None,
-                             layer_frame_ranges: list[str | LayerFrameRange] | None = None,
-                             ensure_layers: list[LayerRef] | None = None, overlap_pairs: list[str | OverlapPair] | None = None,
+                             layer_frame_ranges: list[LayerFrameRange] | None = None,
+                             ensure_layers: list[LayerRef] | None = None, overlap_pairs: list[OverlapPair] | None = None,
                              report_bounds: bool = False, max_overlaps: Annotated[int, Field(ge=0)] = 200,
                              ignore_full_canvas_overlaps: bool = True,
                              out_of_range_action: Literal["set_opacity_zero", "delete_cels", "none"] = "set_opacity_zero",
@@ -271,9 +242,9 @@ async def animation_sanitize(filename: str = "", start_frame: FrameIndex = 1, en
         end_frame: Last frame to inspect, inclusive. Defaults to the last project frame.
         layer_names: Targets; omitted selects every nested leaf layer.
         layer_order: Existing sibling leaf layers in bottom-to-top order; mixed parents fail.
-        layer_frame_ranges: Structured layer/ranges objects or legacy layer:1-8 strings.
+        layer_frame_ranges: Each entry names a layer and its inclusive frame ranges.
         ensure_layers: Existing image layers whose missing cels should be created.
-        overlap_pairs: Structured a/b references or legacy layerA,layerB strings.
+        overlap_pairs: Pairs of layer references in fields a and b.
         report_bounds: Include both cel bounding rectangles in overlap samples.
         max_overlaps: Maximum number of overlap samples in the report.
         ignore_full_canvas_overlaps: Skip comparisons involving full-canvas cels.
@@ -283,11 +254,10 @@ async def animation_sanitize(filename: str = "", start_frame: FrameIndex = 1, en
         include_stats: Include per-layer cel and frame counts in layer_stats.
     """
     filename = prepare_filename(filename)
-    opts = dict(start_frame=start_frame, end_frame=end_frame, layer_names=layer_names,
-                ranges=_ranges(layer_frame_ranges), pairs=_pairs(overlap_pairs), report_bounds=report_bounds,
-                layer_order=layer_order, ensure_layers=ensure_layers)
+    opts = _audit_options(start_frame, end_frame, layer_names, layer_frame_ranges, overlap_pairs, report_bounds, max_overlaps)
     opts.update(
-        report_only=report_only, include_stats=include_stats, max_overlaps=max_overlaps,
+        layer_order=layer_order, ensure_layers=ensure_layers,
+        report_only=report_only, include_stats=include_stats,
         ignore_full_canvas_overlaps=ignore_full_canvas_overlaps,
         out_of_range_action=out_of_range_action, out_of_range_opacity=out_of_range_opacity,
     )

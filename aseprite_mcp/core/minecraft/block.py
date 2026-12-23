@@ -9,13 +9,13 @@ from typing import Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from .contracts import ContractModel, LayerPath, Region
-from .editing import NATIVE_EXTENSIONS
-from .minecraft_geometry import FaceDirection
-from .operations import run_operation
-from .pixel_metrics import Coordinate
-from .region_read import MAX_REGION_PIXELS, check_region_budget
-from .results import SliceInfo
+from ..contracts import ContractModel, Region
+from ..editing import NATIVE_EXTENSIONS
+from ..operations import run_operation
+from ..pixel_metrics import Coordinate
+from ..region_read import MAX_REGION_PIXELS, check_region_budget
+from ..static_textures import TextureDiagnostic
+from .geometry import FaceDirection
 
 BlockTemplate = Literal["cube_all", "cube_column", "cube_bottom_top", "orientable", "orientable_with_bottom", "cube"]
 DIRECTIONS: tuple[FaceDirection, ...] = ("up", "down", "north", "south", "east", "west")
@@ -66,52 +66,10 @@ TEMPLATES: dict[BlockTemplate, Template] = {
 }
 
 
-class BlockDiagnostic(ContractModel):
-    level: Literal["warning", "info"]
-    code: str
-    slot: str
-    message: str
-    layer_path: LayerPath | None = None
-    samples: list[Coordinate] = []
-    local_samples: list[Coordinate] = []
-
-
-class _Structure(ContractModel):
-    width: int
-    height: int
-    slices: list[SliceInfo]
-    groups: list[str]
-
-    def match(self, template: BlockTemplate) -> int:
-        rule = TEMPLATES[template]
-        size, remainder = divmod(self.width, rule.columns)
-        if remainder or size == 0 or self.height != size * rule.rows:
-            raise ToolError(f"{template} requires {rule.columns}N x {rule.rows}N, got {self.width}x{self.height}")
-        for name, rect in rule.layout(size).items():
-            matches = [item for item in self.slices if item["name"] == name]
-            if len(matches) != 1 or self.groups.count(name) != 1:
-                raise ToolError(f"{template} requires one slice and one top-level group named {name!r}")
-            item = matches[0]
-            actual = Region(x=item["x"], y=item["y"], width=item["width"], height=item["height"])
-            if actual != rect:
-                raise ToolError(f"{template} slot {name}: expected {rect}, got {actual}")
-        return size
-
-    def identify(self, template: BlockTemplate | None) -> tuple[BlockTemplate, int]:
-        if template:
-            return template, self.match(template)
-        matches = []
-        errors = []
-        for name in TEMPLATES:
-            try:
-                matches.append((name, self.match(name)))
-            except ToolError as exc:
-                errors.append(str(exc))
-        if not matches:
-            raise ToolError("No matching block template. " + " / ".join(errors))
-        if len(matches) > 1:
-            raise ToolError(f"Ambiguous block layout {matches}. Specify template.")
-        return matches[0]
+class _BlockSnapshot(ContractModel):
+    template: BlockTemplate
+    size: int
+    diagnostics: list[TextureDiagnostic]
 
 
 @dataclass(slots=True)
@@ -121,7 +79,7 @@ class BlockSource:
     template: BlockTemplate
     size: int
     images: dict[str, Image.Image]
-    diagnostics: list[BlockDiagnostic]
+    diagnostics: list[TextureDiagnostic]
 
     @property
     def rule(self) -> Template:
@@ -139,16 +97,16 @@ class BlockSource:
             low, high = alpha.getextrema()
             if low < 255:
                 samples = list(islice(
-                    ((x, y) for y in range(self.size) for x in range(self.size) if alpha.getpixel((x, y)) < 255), 12,
+                    ((i % self.size, i // self.size) for i, a in enumerate(alpha.tobytes()) if a < 255), 12,
                 ))
-                self.diagnostics.append(BlockDiagnostic(
+                self.diagnostics.append(TextureDiagnostic(
                     level="warning", code="empty_slot" if high == 0 else "non_opaque", slot=name,
                     message="Empty slot" if high == 0 else "Opaque full cube expected. PNG keeps source alpha.",
                     local_samples=samples, samples=[(rect.x+x, rect.y+y) for x, y in samples],
                 ))
             pixels = image.tobytes()
             if pixels in seen:
-                self.diagnostics.append(BlockDiagnostic(
+                self.diagnostics.append(TextureDiagnostic(
                     level="info", code="duplicate_slot", slot=name, message=f"Identical to {seen[pixels]}",
                 ))
             else:
@@ -168,16 +126,21 @@ async def load_block(filename: str, template: BlockTemplate | None, *, allow_png
     else:
         if suffix not in NATIVE_EXTENSIONS:
             raise ToolError("Expected a native .aseprite or .ase block project")
-        shape = await run_operation("block_structure", {}, _Structure, filename=filename)
-        name, size = shape.identify(template)
-        check_region_budget(Region(width=size, height=size), MAX_REGION_PIXELS)
+        candidates = [template] if template is not None else list(TEMPLATES)
+        layouts = [
+            {"name": name, "columns": TEMPLATES[name].columns, "rows": TEMPLATES[name].rows,
+             "origins": TEMPLATES[name].origins}
+            for name in candidates
+        ]
         with tempfile.TemporaryDirectory(prefix="aseprite-block-") as directory:
-            targets = {slot: str(Path(directory) / f"{slot}.png") for slot in TEMPLATES[name].origins}
-            findings = await run_operation("block_snapshot", {"targets": targets}, list[BlockDiagnostic], filename=filename)
+            snapshot = await run_operation(
+                "block_snapshot", {"layouts": layouts, "directory": directory, "max_pixels": MAX_REGION_PIXELS},
+                _BlockSnapshot, filename=filename,
+            )
             images = {}
-            for slot, path in targets.items():
-                with Image.open(path) as png:
+            for slot in TEMPLATES[snapshot.template].origins:
+                with Image.open(Path(directory) / f"{slot}.png") as png:
                     images[slot] = png.convert("RGBA")
-            source = BlockSource(filename, "native", name, size, images, findings)
+            source = BlockSource(filename, "native", snapshot.template, snapshot.size, images, snapshot.diagnostics)
     source.inspect_pixels()
     return source

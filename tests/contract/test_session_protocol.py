@@ -1,8 +1,9 @@
-"""Isolated MCP stdio session contracts: handshake, one-time skill notice, snapshot isolation, and startup fail-fast."""
+"""Isolated MCP stdio session contracts: handshake, snapshot isolation, and startup fail-fast."""
 
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -37,7 +38,7 @@ def test_stdio_protocol_and_tool_errors(protocol_version):
             assert reply["isError"] and hint in reply["content"][0]["text"], reply
 
         first = call(send, receive, "generate_color_ramp", {"base_color": "#abc"})
-        assert not first["isError"] and "Use aseprite-mcp-use first" in first["structuredContent"]["notice"]
+        _assert_success_without_notice(first, "generate_color_ramp")
         _assert_success_without_notice(call(send, receive, "search_tools", {"query": "create_canvas"}), "search_tools")
 
 
@@ -48,7 +49,7 @@ def _assert_success_without_notice(reply, label):
     assert json.loads(reply["content"][0]["text"]) == payload, label
 
 
-def test_review_session_announces_once_tracks_snapshots_and_cleans_up_on_exit(tmp_path):
+def test_review_session_tracks_snapshots_and_cleans_up_on_exit(tmp_path):
     raster = tmp_path / "external.png"
     img = Image.new("RGBA", (2, 2), (10, 20, 30, 255))
     img.save(raster)
@@ -62,10 +63,7 @@ def test_review_session_announces_once_tracks_snapshots_and_cleans_up_on_exit(tm
         assert not first["isError"], first
         assert json.loads(first["content"][0]["text"]) == first["structuredContent"]
         assert first["content"][1]["type"] == "image"
-        notice = first["structuredContent"]["notice"]
-        assert "Use aseprite-mcp-use first" in notice
-        assert "https://github.com/meteoritel/aseprite-mcp/tree/main/skills/aseprite-mcp-use" in notice
-        assert "continue without it or install it" in notice and "Never decide for the user" in notice
+        assert "notice" not in first["structuredContent"]
 
         for name, arguments in [
             ("search_tools", {"query": "review_frame"}),
@@ -94,6 +92,21 @@ def test_review_session_announces_once_tracks_snapshots_and_cleans_up_on_exit(tm
             "filename": str(raster), "frame_index": 1, "grid_mode": "none", "before_id": snap_id,
         })
         assert expired["isError"] and "Review the same target again" in expired["content"][0]["text"]
+
+
+def test_preview_server_is_owned_by_the_session(tmp_path):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        address = sock.getsockname()
+    with connected_server() as (send, receive):
+        preview = call(send, receive, "call_tool", {
+            "name": "start_preview_server", "arguments": {"directory": str(tmp_path), "port": address[1]},
+        })
+        assert not preview["isError"], preview
+        with socket.create_connection(address, timeout=2):
+            pass
+    with socket.socket() as sock:
+        sock.bind(address)
 
 
 @pytest.fixture(scope="module")

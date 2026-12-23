@@ -10,10 +10,10 @@ from jsonschema import validate
 from mcp.server.mcpserver.exceptions import ToolError
 import pytest
 
-from aseprite_mcp.core import state
 from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.tools import animation, canvas, drawing, export, slices, sprite_map
 from support import (
+    layer_groups, map_edits,
     call, connected_server, decode_gif_binary, digest, frame_image, parse_png_binary, payload,
     render_gif_frames_cli, run,
 )
@@ -42,11 +42,7 @@ def test_animation_delivery_maps_physical_strip_and_reverse_playback_ticks(anima
         for index, colour in enumerate(colours):
             assert rgba.getpixel((0, index * 16)) == colour
             assert rgba.getpixel((1, index * 16)) == (0, 0, 0, 0)
-    with Image.open(result["preview_png"]) as image:
-        assert image.size == (128, 384)
-        for index, colour in enumerate(colours):
-            assert all(image.getpixel((x, y + index * 128)) == colour for x in range(8) for y in range(8))
-            assert image.getpixel((8, index * 128)) == (0, 0, 0, 0)
+    assert "preview_png" not in result
     assert digest(filename) == original
 
     indexed_output = run(export.export_minecraft_texture(
@@ -64,11 +60,11 @@ def test_animation_delivery_maps_physical_strip_and_reverse_playback_ticks(anima
     assert digest(filename) == original
 
 
-def test_static_delivery_and_review_lifetime(new_sprite, tmp_path):
+def test_static_delivery_preserves_rgba(new_sprite, tmp_path):
     filename = new_sprite(16, 16)
-    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([{
         "layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#1234567f"},
-    }]))
+    }])))
     original = digest(filename)
     result = payload(run(export.export_minecraft_texture(
         filename=filename, output_filename=str(tmp_path / "static.png"),
@@ -78,12 +74,8 @@ def test_static_delivery_and_review_lifetime(new_sprite, tmp_path):
     with Image.open(result["png"]) as image:
         assert image.size == (16, 16)
         assert image.convert("RGBA").getpixel((0, 0)) == (18, 52, 86, 127)
-    with Image.open(result["preview_png"]) as image:
-        assert image.size == (128, 128)
-        assert image.getpixel((7, 7)) == (18, 52, 86, 127)
+    assert "preview_png" not in result
     assert digest(filename) == original
-    state.cleanup_review_directory()
-    assert not Path(result["preview_png"]).exists()
     assert Path(result["png"]).exists()
 
 
@@ -106,7 +98,6 @@ def test_selected_static_delivery_and_mcmeta_policy_over_stdio(new_sprite, tmp_p
             assert not result["isError"], result
             validate(result["structuredContent"], schema["outputSchema"])
             data = result["structuredContent"]["data"]
-            assert Path(data["preview_png"]).is_file()
             return data
 
         assert deliver(tag_name="still")["mcmeta"] is None
@@ -114,7 +105,6 @@ def test_selected_static_delivery_and_mcmeta_policy_over_stdio(new_sprite, tmp_p
         always = deliver(frame_index=2, emit_mcmeta="always")
         assert Path(always["mcmeta"]) == sidecar and json.loads(sidecar.read_bytes()) == {}
         assert [frame["source_frame"] for frame in always["frames"]] == [2]
-    assert not Path(always["preview_png"]).exists()
 
 
 def test_unrepresentable_timing_preserves_existing_outputs(new_sprite, tmp_path):
@@ -205,7 +195,7 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
         definition, = discovery["structuredContent"]["data"]["tools"]
         assert definition["name"] == "export_slices_to_minecraft" and definition["invocation"] == "call_tool"
         by_export = call(send, receive, "search_tools", {"query": "切片导出", "limit": 1})
-        assert by_export["structuredContent"]["data"]["tools"][0]["name"] == definition["name"]
+        assert by_export["structuredContent"]["data"]["tools"][0]["name"] == "export_static_textures"
 
         def export_slices(names, directory, **options):
             return call(send, receive, "call_tool", {"name": definition["name"], "arguments": {
@@ -216,7 +206,7 @@ def test_named_indexed_slices_export_in_requested_order_over_stdio(tmp_path):
         assert indexed["isError"] is False, indexed
         validate(indexed["structuredContent"], definition["outputSchema"])
         assert "png_encoding=indexed" in indexed["structuredContent"]["summary"]
-        deliveries = indexed["structuredContent"]["data"]
+        deliveries = indexed["structuredContent"]["data"]["textures"]
         assert [entry["slice_name"] for entry in deliveries] == ["right", "left"]
         for entry, offset in zip(deliveries, (2, 0), strict=True):
             assert Path(entry["png"]) == tmp_path / "textures" / f"{entry['slice_name']}.png"
@@ -348,7 +338,7 @@ def test_minecraft_gui_sprites_publish_native_nine_slice_metadata(tmp_path):
         definition, = invoke("search_tools", query="export_minecraft_gui_sprites", detail="full", limit=1)["data"]["tools"]
         result = extension(definition["name"], output_directory=str(output), targets=targets)
         validate(result, definition["outputSchema"])
-        for delivery, dims, border in zip(result["data"], ((22, 22), (9, 8), (8, 8)), (
+        for delivery, dims, border in zip(result["data"]["textures"], ((22, 22), (9, 8), (8, 8)), (
             4, {"left": 1, "right": 3, "top": 2, "bottom": 3}, {"left": 0, "right": 0, "top": 0, "bottom": 0},
         ), strict=True):
             with Image.open(delivery["png"]) as image:
@@ -364,7 +354,7 @@ def test_minecraft_gui_sprites_publish_native_nine_slice_metadata(tmp_path):
         )
         validate(indexed, definition["outputSchema"])
         assert "png_encoding=indexed" in indexed["summary"]
-        for original_delivery, indexed_delivery in zip(result["data"], indexed["data"], strict=True):
+        for original_delivery, indexed_delivery in zip(result["data"]["textures"], indexed["data"]["textures"], strict=True):
             assert parse_png_binary(indexed_delivery["png"])["color_type"] == 3
             with Image.open(original_delivery["png"]) as original_image, Image.open(indexed_delivery["png"]) as indexed_image:
                 assert indexed_image.convert("RGBA").tobytes() == original_image.convert("RGBA").tobytes()
@@ -374,7 +364,7 @@ def test_minecraft_gui_sprites_publish_native_nine_slice_metadata(tmp_path):
         assert published.stat().st_size > 0
         before = digest(published)
         for invalid, message in (
-            (targets[1] | {"resource_path": "widget/button"}, "distinct paths"),
+            (targets[1] | {"resource_path": "widget/button"}, "unique"),
             (targets[1] | {"resource_path": "../escape"}, "resource path"),
             (targets[1] | {"slice_name": "UNSET"}, "UNSET"),
         ):
@@ -606,21 +596,21 @@ def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
     source = str(tmp_path / "groups.aseprite")
     run(canvas.create_canvas(
         8, 4, filename=source,
-        layer_groups=[
+        layer_groups=layer_groups([
             {"name": "top", "layers": ["paint", "hidden"]},
             {"name": "left", "groups": [{"name": "piece", "layers": ["ink"]}]},
             {"name": "right", "groups": [{"name": "piece", "layers": ["ink"]}]},
             {"name": "empty", "layers": ["ink"]},
-        ],
+        ]),
     ))
     run(animation.add_frames(filename=source, count=2, duration_ms=80))
-    run(sprite_map.draw_sprite_maps(filename=source, maps=[
+    run(sprite_map.draw_sprite_maps(filename=source, maps=map_edits([
         {"layer_name": ["top", "paint"], "frame_index": 1, "x": 1, "y": 1, "rows": ["R"]},
         {"layer_name": ["top", "paint"], "frame_index": 3, "x": 3, "y": 1, "rows": ["R"]},
         {"layer_name": ["top", "hidden"], "frame_index": 1, "x": 0, "y": 1, "rows": ["G"]},
         {"layer_name": ["left", "piece", "ink"], "frame_index": 1, "x": 1, "y": 1, "rows": ["B"]},
         {"layer_name": ["right", "piece", "ink"], "frame_index": 1, "x": 1, "y": 1, "rows": ["G"]},
-    ], palette={"R": "#ff0000", "G": "#00ff00", "B": "#0000ff"}))
+    ]), palette={"R": "#ff0000", "G": "#00ff00", "B": "#0000ff"}))
     run(animation.set_layer_visibility(filename=source, layer_name=["top", "hidden"], visible=False))
     run(slices.create_slice(filename=source, name="margin", x=0, y=0, width=4, height=3))
     top, preview, left, right, composite = [
@@ -690,10 +680,10 @@ def test_group_animation_gifs_isolate_paths_and_keep_crop_origin(tmp_path):
 
 def test_indexed_frame_export_delivers_lossless_png(new_sprite, tmp_path):
     filename = new_sprite(4, 4)
-    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([{
         "layer_name": "ink", "frame_index": 1, "x": 0, "y": 0, "rows": ["AB..", "A...", "....", "...."],
         "palette": {"A": "#ff0000ff", "B": "#00ff0080"},
-    }]))
+    }])))
     original = digest(filename)
 
     indexed = tmp_path / "frame-indexed.png"
@@ -742,16 +732,16 @@ def test_indexed_slice_batch_rejects_over_256_without_publishing_first_slice(tmp
 def test_export_slices_emit_mcmeta_auto_omits_empty_sidecars_and_rejects_animation_conflict(tmp_path):
     project = str(tmp_path / "static_set.aseprite")
     run(canvas.create_canvas(32, 16, filename=project))
-    run(sprite_map.draw_sprite_maps(filename=project, maps=[
+    run(sprite_map.draw_sprite_maps(filename=project, maps=map_edits([
         {"layer_name": "Layer 1", "frame_index": 1, "x": 0, "y": 0, "rows": ["A"], "palette": {"A": "#22aa44"}},
-    ]))
+    ])))
     run(slices.create_slice(filename=project, name="leaf", x=0, y=0, width=16, height=16))
 
     output = tmp_path / "static_out"
     deliveries = payload(run(export.export_slices_to_minecraft(
         filename=project, output_directory=str(output), slice_names=["leaf"], emit_mcmeta="auto",
     )))
-    assert deliveries == [{"slice_name": "leaf", "png": str(output / "leaf.png"), "mcmeta": None}]
+    assert deliveries["textures"] == [{"slice_name": "leaf", "png": str(output / "leaf.png"), "mcmeta": None}]
     assert (output / "leaf.png").is_file()
     assert not (output / "leaf.png.mcmeta").exists()
 
@@ -771,20 +761,20 @@ def test_export_slice_project_extracts_layered_slice_preserving_padding_and_atom
     run(canvas.create_canvas(
         112, 32, filename=source,
         palette=["#2E6F40", "#55AA55", "#C77DFF", "#F4E6FF"],
-        layer_groups=[
+        layer_groups=layer_groups([
             {"name": "a_purrmint", "layers": ["stems", "leaves"]},
             {"name": "b_purrmint", "layers": ["stems", "leaves", "flowers"]},
-        ],
+        ]),
     ))
     # Populate A sprout at (0, 0, 16, 16) bottom-aligned with transparent top margin.
-    run(sprite_map.draw_sprite_maps(filename=source, palette={"S": "#2E6F40", "L": "#55AA55", "F": "#C77DFF"}, maps=[
+    run(sprite_map.draw_sprite_maps(filename=source, palette={"S": "#2E6F40", "L": "#55AA55", "F": "#C77DFF"}, maps=map_edits([
         {"layer_name": ["a_purrmint", "stems"], "frame_index": 1, "x": 7, "y": 13, "rows": ["S", "S", "S"]},
         {"layer_name": ["a_purrmint", "leaves"], "frame_index": 1, "x": 6, "y": 12, "rows": ["L.L"]},
         # Populate B sprig inside (96, 16, 16, 16) plus spillover outside slice bounds.
         {"layer_name": ["b_purrmint", "stems"], "frame_index": 1, "x": 95, "y": 24, "rows": ["SS", ".S", ".S"]},
         {"layer_name": ["b_purrmint", "leaves"], "frame_index": 1, "x": 96, "y": 23, "rows": [".LL"]},
         {"layer_name": ["b_purrmint", "flowers"], "frame_index": 1, "x": 97, "y": 22, "rows": ["F", "F"]},
-    ]))
+    ])))
     run(slices.create_slice(filename=source, name="a_purrmint_stage_0", x=0, y=0, width=16, height=16))
     run(slices.create_slice(filename=source, name="b_purrmint_sprig", x=96, y=16, width=16, height=16))
     source_digest = digest(source)

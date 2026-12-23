@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from functools import cached_property
 import inspect
 import json
-from ntpath import isreserved
-from pathlib import Path
 import re
 from typing import Annotated, Any, Generic, Literal, TypedDict, TypeVar
 
@@ -15,7 +13,10 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError, Unexpected
 from mcp.server.mcpserver.tools import Tool
 from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, ImageContent, TextContent
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, field_validator, with_config
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, TypeAdapter, ValidationError, with_config
+from pydantic.json_schema import SkipJsonSchema
+
+from .colors import HEX_COLOR_PATTERN
 
 T = TypeVar("T")
 
@@ -34,11 +35,11 @@ class ToolOutput(BaseModel, Generic[T]):
     summary: str
     data: T
     next: list[NextStep] = Field(default_factory=list)
-    notice: str | None = Field(default=None, exclude_if=lambda text: text is None)
+    pngs: SkipJsonSchema[list[bytes]] = Field(default_factory=list, exclude=True)
 
 
-def image_tool_result(output: ToolOutput, pngs: list[bytes]) -> CallToolResult:
-    images = [ImageContent(type="image", mime_type="image/png", data=b64encode(png).decode("ascii")) for png in pngs]
+def image_tool_result(output: ToolOutput) -> CallToolResult:
+    images = [ImageContent(type="image", mime_type="image/png", data=b64encode(png).decode("ascii")) for png in output.pngs]
     return CallToolResult(
         content=[TextContent(type="text", text=output.model_dump_json()), *images],
         structured_content=output.model_dump(mode="json"),
@@ -51,7 +52,7 @@ class ContractModel(BaseModel):
 
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 Character = Annotated[str, Field(min_length=1, max_length=1)]
-HexColor = Annotated[str, Field(pattern=r"^\s*#*(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\s*$")]
+HexColor = Annotated[str, Field(pattern=HEX_COLOR_PATTERN)]
 Palette = dict[Character, HexColor]
 StoredPaletteColors = Annotated[list[HexColor], Field(min_length=1)]
 PositiveInt = Annotated[int, Field(ge=1)]
@@ -60,12 +61,11 @@ Byte = Annotated[int, Field(ge=0, le=255)]
 FrameIndex = Annotated[int, Field(ge=1, description="External frame number, starting at 1.")]
 # Literal compares by equality, so even strict JSON validation would match False and 0.0 to 0.
 STRICT_INTEGER_LITERAL = BeforeValidator(TypeAdapter(StrictInt).validate_python)
-LastFrame = FrameIndex | Annotated[Literal[0], STRICT_INTEGER_LITERAL]
 EXPORT_SCALE_MIN = 1
 EXPORT_SCALE_MAX = 64
 ExportScale = Annotated[int, Field(ge=EXPORT_SCALE_MIN, le=EXPORT_SCALE_MAX)]
 LayerPath = Annotated[list[NonEmptyStr], Field(min_length=1)]
-LayerRef = Annotated[str | LayerPath, Field(description="A name or group path, or exact path segments from get_sprite_info. Use an array to distinguish a nested layer from a name containing '/'.")]
+LayerRef = Annotated[NonEmptyStr | LayerPath, Field(description="A name or group path, or exact path segments from get_sprite_info. Use an array to distinguish a nested layer from a name containing '/'.")]
 LayerSelection = Annotated[list[LayerRef], Field(min_length=1)]
 
 
@@ -102,28 +102,13 @@ class Region(ContractModel):
     height: PositiveInt
 
 
-class GuiSpriteTarget(ContractModel):
-    slice_name: str = Field(min_length=1, description="Exact Aseprite slice name.")
-    resource_path: str = Field(description="Lowercase Minecraft GUI sprite path, with optional subdirectories and no .png suffix.")
-
-    @field_validator("resource_path")
-    @classmethod
-    def validate_resource_path(cls, resource_path: str) -> str:
-        if resource_path.endswith(".png") or any(
-            not re.fullmatch(r"[a-z0-9._-]+", segment) or segment in (".", "..") or isreserved(segment)
-            for segment in resource_path.split("/")
-        ):
-            raise ValueError("Invalid Minecraft GUI sprite resource path")
-        return resource_path
-
-    def output_paths(self, directory: Path) -> tuple[Path, Path]:
-        return directory / f"{self.resource_path}.png", directory / f"{self.resource_path}.png.mcmeta"
+GridRows = Annotated[list[str], Field(min_length=1, description="Equal-width pixel rows, top to bottom.")]
 
 
 class SpriteMapFields(ContractModel):
     layer_name: LayerRef
     frame_index: FrameIndex
-    rows: Annotated[list[str], Field(min_length=1, description="Equal-width pixel rows, top to bottom.")]
+    rows: GridRows
     x: int = Field(default=0, description="Sprite-global x of the grid origin; may be negative for clipping.")
     y: int = Field(default=0, description="Sprite-global y of the grid origin; may be negative for clipping.")
     transparent: Character = Field(default=".", description="Character for cells to skip or erase.")
@@ -159,9 +144,15 @@ class LayerGroupSpec(ContractModel):
 LayerGroupSpec.model_rebuild()
 
 
-def validate_export_scale(scale: int) -> None:
-    if not EXPORT_SCALE_MIN <= scale <= EXPORT_SCALE_MAX:
-        raise ToolError(f"scale must be between {EXPORT_SCALE_MIN} and {EXPORT_SCALE_MAX}")
+def unique_items[T](values: list[T]) -> list[T]:
+    if len(set(values)) != len(values):
+        raise ValueError("Values must be unique. Remove duplicates.")
+    return values
+
+
+SliceNames = Annotated[
+    list[NonEmptyStr], Field(min_length=1, json_schema_extra={"uniqueItems": True}), AfterValidator(unique_items),
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +180,7 @@ OFFSET_LAYER_SELECTION = ExclusiveArguments(
 )
 
 
+MAX_SHEET_ITEMS = 16
 CONTACT_SHEET_SOURCE = ExclusiveArguments(
     ("filenames", "frame_indices", "slice_names"),
     "Specify exactly one of filenames, frame_indices, or slice_names",
@@ -207,6 +199,13 @@ TEXTURE_FRAME_SELECTION = ExclusiveArguments(
 )
 STATIC_NAMES = ExclusiveArguments(
     ("filename_pattern", "filenames"), "Specify exactly one of filename_pattern or filenames", required=True,
+)
+STATIC_BLOCK_SELECTION = tuple(
+    ExclusiveArguments(
+        ("block_template", selector), f"Choose either block_template or {selector}",
+        empty_string_is_absent="tag_name",
+    )
+    for selector in ("frame_index", "frame_indices", "tag_name")
 )
 STATIC_SELECTION = ExclusiveArguments(
     ("frame_index", "frame_indices", "tag_name", "slice_names"),

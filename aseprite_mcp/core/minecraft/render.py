@@ -8,9 +8,10 @@ import math
 
 from PIL import Image
 
-from .minecraft_geometry import Quad, Vec3
+from ..sheets import BACKGROUND_PRESETS
+from .geometry import Quad, Vec3
 
-PANEL_BG = (38, 42, 50, 255)
+PANEL_BG = BACKGROUND_PRESETS["dark"]
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,13 +9,14 @@ from PIL import Image, ImageDraw, ImageFont
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field, StrictInt, ValidationError, WrapValidator
 
-from .colors import encode_srgb_channel, parse_hex_color, relative_luminance
+from .colors import encode_srgb_channel, relative_luminance
 from .contracts import Region
-from .fonts import FontError, TrueTypeFont, load_font
+from .sheets import (
+    AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS, CHROME_BG, CHROME_HEADER, CHROME_TEXT,
+    ParsedBackground, SheetText,
+)
 
 DEFAULT_PREVIEW_SCALE = 8
-AUTO_PREVIEW_MAX_EDGE = 1152
-AUTO_PREVIEW_MAX_PIXELS = 1_048_576
 _PREVIEW_PADDING = 8
 _PREVIEW_HEADER = 13
 MAX_SHEET_SCALE = 16
@@ -43,20 +44,7 @@ type DiagnosticView = Literal["silhouette", "grayscale"]
 type PreviewView = Literal["color", "silhouette", "grayscale", "tile"]
 _TILE_REPEATS = 3
 
-BACKGROUND_PRESETS: dict[str, tuple[int, int, int, int]] = {
-    "mc_hud": (0x30, 0x30, 0x34, 255),
-    "mc_slot": (0x8B, 0x8B, 0x8B, 255),
-    "mc_dark": (0x0E, 0x16, 0x1C, 255),
-    "dark": (0x18, 0x18, 0x1B, 255),
-    "light": (0xF0, 0xF0, 0xF0, 255),
-    "white": (0xFF, 0xFF, 0xFF, 255),
-    "black": (0x00, 0x00, 0x00, 255),
-}
-
-_CHROME_BG = (24, 26, 30, 255)
-_CHROME_HEADER = (34, 37, 43, 255)
 _CHROME_BORDER = (62, 67, 76, 255)
-_CHROME_TEXT = (224, 228, 234, 255)
 _CHROME_MUTED = (168, 174, 184, 255)
 
 # Compact 3x5 bitmap glyphs for dependency-free crisp labels and pixel rulers.
@@ -111,39 +99,6 @@ _GLYPHS_3X5: dict[str, tuple[str, ...]] = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class ParsedBackground:
-    label: str
-    kind: str  # "transparent" | "checker" | "solid"
-    rgba: tuple[int, int, int, int] | None = None
-
-
-def parse_background(spec: str) -> ParsedBackground:
-    key = spec.strip().lower()
-    if key == "transparent":
-        return ParsedBackground(label="transparent", kind="transparent")
-    if key == "checker":
-        return ParsedBackground(label="checker", kind="checker")
-    if key in BACKGROUND_PRESETS:
-        return ParsedBackground(label=key, kind="solid", rgba=BACKGROUND_PRESETS[key])
-    rgba = parse_hex_color(spec)
-    if rgba is not None:
-        r, g, b, a = rgba
-        label = f"#{r:02X}{g:02X}{b:02X}" if a == 255 else f"#{r:02X}{g:02X}{b:02X}{a:02X}"
-        return ParsedBackground(label=label, kind="solid", rgba=rgba)
-    presets = ", ".join(sorted(BACKGROUND_PRESETS))
-    raise ToolError(
-        f"Invalid background {spec!r}. Use 'transparent', 'checker', a preset ({presets}), "
-        "or a hex color like '#303034'."
-    )
-
-
-def parse_backgrounds(specs: list[str] | None) -> list[ParsedBackground]:
-    if not specs:
-        return [ParsedBackground(label="transparent", kind="transparent")]
-    return [parse_background(item) for item in specs]
-
-
 def _measure_bitmap_text(text: str) -> int:
     return max(0, len(text) * 4 - 1)
 
@@ -169,19 +124,6 @@ def _draw_bitmap_text(image: Image.Image, x: int, y: int, text: str, color: tupl
                     if 0 <= px < width:
                         pixels[px, py] = color
         cursor += 4
-
-
-def _checker_image(width: int, height: int, tile: int) -> Image.Image:
-    light = (204, 204, 204, 255)
-    dark = (153, 153, 153, 255)
-    bg = Image.new("RGBA", (width, height), light)
-    draw = ImageDraw.Draw(bg)
-    for y in range(0, height, tile):
-        row_parity = (y // tile) & 1
-        for x in range(0, width, tile):
-            if ((x // tile) & 1) != row_parity:
-                draw.rectangle((x, y, min(width - 1, x + tile - 1), min(height - 1, y + tile - 1)), fill=dark)
-    return bg
 
 
 def _is_dark_background(bg: ParsedBackground) -> bool:
@@ -217,7 +159,7 @@ def _apply_grid_and_ruler(canvas: Image.Image, size: tuple[int, int], scale: int
     gridded = Image.alpha_composite(canvas, overlay)
 
     left_margin, top_margin = _ruler_margins(art_h, origin[1])
-    framed = Image.new("RGBA", (left_margin + scaled_w + 1, top_margin + scaled_h + 1), _CHROME_HEADER)
+    framed = Image.new("RGBA", (left_margin + scaled_w + 1, top_margin + scaled_h + 1), CHROME_HEADER)
     framed.paste(gridded, (left_margin, top_margin))
     fdraw = ImageDraw.Draw(framed)
     fdraw.rectangle((left_margin - 1, top_margin - 1, left_margin + scaled_w, top_margin + scaled_h), outline=_CHROME_BORDER)
@@ -248,10 +190,8 @@ def _apply_grid_and_ruler(canvas: Image.Image, size: tuple[int, int], scale: int
 
 
 def _composite_background(sprite: Image.Image, bg: ParsedBackground, scale: int = 1) -> Image.Image:
-    if bg.kind == "checker":
-        return Image.alpha_composite(_checker_image(*sprite.size, max(4, scale // 2)), sprite)
-    if bg.kind == "solid":
-        return Image.alpha_composite(Image.new("RGBA", sprite.size, bg.rgba), sprite)
+    if bg.kind != "transparent":
+        return Image.alpha_composite(bg.image(*sprite.size, max(4, scale // 2)), sprite)
     return sprite
 
 
@@ -295,7 +235,7 @@ class FramePreviewLayout:
         if len(self.backgrounds) == 1 and len(self.rows) == 1:
             return self._main_panel(scaled, self.backgrounds[0])
 
-        strip = Image.new("RGBA", self.size, _CHROME_BG)
+        strip = Image.new("RGBA", self.size, CHROME_BG)
         draw = ImageDraw.Draw(strip)
         column_width = max(width for width, _ in self.rows)
         top = _PREVIEW_PADDING
@@ -305,8 +245,8 @@ class FramePreviewLayout:
                 left = _PREVIEW_PADDING + column * (column_width + _PREVIEW_PADDING)
                 panel = self._main_panel(scaled, bg) if thumb is None else _composite_background(thumb, bg)
                 label = bg.label if index == 0 else f"{width}x{height}"
-                draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER - 1), fill=_CHROME_HEADER)
-                _draw_bitmap_text(strip, left + 3, top + 4, label, _CHROME_TEXT, max_width=column_width - 6)
+                draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER - 1), fill=CHROME_HEADER)
+                _draw_bitmap_text(strip, left + 3, top + 4, label, CHROME_TEXT, max_width=column_width - 6)
                 if index == 0:
                     draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER + height - 1), outline=_CHROME_BORDER)
                 strip.paste(panel, (left + (column_width - width) // 2, top + _PREVIEW_HEADER))
@@ -425,7 +365,7 @@ def plan_frame_preview(
 @dataclass(frozen=True, slots=True)
 class SheetTitles:
     labels: list[str]
-    font: ImageFont.FreeTypeFont | None
+    font: ImageFont.FreeTypeFont
     boxes: list[tuple[int, int, int, int]]
     baseline: int
     height: int
@@ -436,48 +376,21 @@ class SheetTitles:
         label = self.labels[index]
         left, _, right, _ = self.boxes[index]
         start = x + (width - (right - left)) // 2
-        if self.font is not None:
-            ImageDraw.Draw(sheet).text(
-                (start - left, y + self.baseline), label, font=self.font, anchor="ls", fill=_CHROME_TEXT,
-            )
-        elif label:
-            title = Image.new("RGBA", (_measure_bitmap_text(label), 5), _CHROME_HEADER)
-            _draw_bitmap_text(title, 0, 0, label, _CHROME_TEXT)
-            sheet.paste(title.resize((right, 10), Image.Resampling.NEAREST), (start, y + 4))
+        ImageDraw.Draw(sheet).text(
+            (start - left, y + self.baseline), label, font=self.font, anchor="ls", fill=CHROME_TEXT,
+        )
 
 
 def measure_sheet_titles(labels: list[str], label_font: str | None, *, automatic: bool) -> SheetTitles:
     """Resolve coverage and baseline extents once, independently of sprite magnification."""
-    font = None
-    numbered = False
-    if label_font is not None:
-        try:
-            face = load_font(label_font)
-            if not isinstance(face, TrueTypeFont):
-                raise ToolError("label_font requires a TrueType or OpenType font (.ttf, .otf or .ttc)")
-            font = face.open(16)
-            missing = face.missing_characters("".join(labels))
-        except FontError as exc:
-            raise ToolError(f"Invalid label_font: {exc}") from exc
-        displayed = labels
-    else:
-        displayed = [label.upper() for label in labels]
-        missing = set("".join(displayed)).difference(_GLYPHS_3X5)
-        if missing and automatic:
-            displayed = [f"#{index}" for index in range(1, len(labels) + 1)]
-            numbered = True
-
+    text = SheetText.load(label_font, 1, labels)
+    missing = text.missing
+    numbered = bool(missing and automatic and label_font is None)
     if missing and not numbered:
-        unsupported = "".join(sorted(missing)[:12])
-        raise ToolError(
-            f"Missing label glyphs {unsupported!r}. Set label_font to a .ttf/.otf/.ttc with these characters "
-            "or provide labels using letters A-Z and digits."
-        )
-
-    if font is None:
-        boxes = [(0, -10, 2 * _measure_bitmap_text(label), 0) for label in displayed]
-    else:
-        boxes = [font.getbbox(label, anchor="ls") for label in displayed]
+        raise ToolError(f"Missing label glyphs {missing[:12]!r}. Supply label_font or use shorter ASCII labels.")
+    displayed = [f"#{n}" for n in range(1, len(labels) + 1)] if numbered else labels
+    font = text.font
+    boxes = [font.getbbox(label, anchor="ls") for label in displayed]
     top = min(box[1] for box in boxes)
     bottom = max(box[3] for box in boxes)
     width = max(right - left for left, _, right, _ in boxes)
@@ -514,12 +427,12 @@ class ContactSheetLayout:
         return self.panels[0].scale if len(scales) == 1 else None
 
     def render(self, sprites: list[Image.Image]) -> Image.Image:
-        sheet = Image.new("RGBA", self.size, _CHROME_BG)
+        sheet = Image.new("RGBA", self.size, CHROME_BG)
         draw = ImageDraw.Draw(sheet)
         for index, (sprite, placement) in enumerate(zip(sprites, self.panels, strict=True)):
             x, header_y = placement.x, placement.header_y
             top = header_y + self.titles.height + 1
-            draw.rectangle((x - 1, header_y, x + self.cell_width, top - 2), fill=_CHROME_HEADER)
+            draw.rectangle((x - 1, header_y, x + self.cell_width, top - 2), fill=CHROME_HEADER)
             self.titles.draw(sheet, index, x, header_y, self.cell_width)
 
             first = placement.content_boxes[0]
@@ -534,7 +447,7 @@ class ContactSheetLayout:
                 # PIL outlines occupy their boundary pixels. Reserve one pixel outside the full panel.
                 draw.rectangle(
                     (x - 1, y - 1, x + self.cell_width, y + self.cell_height),
-                    fill=bg.rgba if bg.kind == "solid" else _CHROME_BG, outline=_CHROME_BORDER,
+                    fill=bg.rgba if bg.kind == "solid" else CHROME_BG, outline=_CHROME_BORDER,
                 )
                 panel = _composite_background(scaled, bg, placement.scale)
                 if self.show_grid:

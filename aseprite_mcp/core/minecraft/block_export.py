@@ -4,11 +4,14 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .contracts import ContractModel
-from .minecraft_block import BlockDiagnostic, BlockSource, BlockTemplate
-from .minecraft_resources import ParsedBlockId
-from .minecraft_version import MinecraftVersionEntry
-from .static_delivery import Definition, Overwrite, Publication, Texture, deliver_static
+from ..concurrency import reserve_artifacts
+from ..contracts import ContractModel
+from ..png_encoding import PngEncoding
+from ..static_delivery import Definition, Overwrite, Publication, Texture, deliver_static
+from ..static_textures import TextureDiagnostic
+from .block import TEMPLATES, BlockTemplate, load_block
+from .resources import ParsedBlockId
+from .version import MinecraftRelease
 
 
 class SlotTexture(ContractModel):
@@ -31,42 +34,45 @@ class BlockExportReceipt(Publication):
     textures: dict[str, SlotTexture]
     faces: dict[str, str]
     particle_slot: str
-    diagnostics: list[BlockDiagnostic]
+    diagnostics: list[TextureDiagnostic]
 
 
 async def deliver_block(
-    block: BlockSource, version: MinecraftVersionEntry, resource: ParsedBlockId, root: Path,
-    *, particle_slot: str | None, dry_run: bool, overwrite: Overwrite,
+    filename: str, template: BlockTemplate, version: MinecraftRelease, resource: ParsedBlockId, root: Path,
+    *, particle_slot: str | None, dry_run: bool, overwrite: Overwrite, png_encoding: PngEncoding,
 ) -> BlockExportReceipt:
-    rule = block.rule
+    rule = TEMPLATES[template]
     particle = particle_slot if particle_slot is not None else rule.particle
     if particle not in rule.origins:
         raise ToolError(f"particle_slot must be a template slot: {', '.join(rule.origins)}")
 
-    assets = root / "assets" / resource.namespace
     name = resource.resource_path
-    parent = f"minecraft:block/{block.template}"
+    parent = f"minecraft:block/{template}"
     model = f"{resource.namespace}:block/{name}"
-    model_file = assets / "models" / "block" / f"{name}.json"
-    state_file = assets / "blockstates" / f"{name}.json"
+    model_file = resource.model(root, name)
+    state_file = resource.blockstate(root)
     textures = {}
     bindings = {}
-    items: list[Texture | Definition] = []
+    paths = {}
     for slot in rule.origins:
-        texture_name = name if block.template == "cube_all" else f"{name}_{slot}"
-        path = assets / "textures" / "block" / f"{texture_name}.png"
+        texture_name = name if template == "cube_all" else f"{name}_{slot}"
+        path = resource.texture(root, texture_name)
         reference = f"{resource.namespace}:block/{texture_name}"
         textures[slot] = SlotTexture(texture=reference, texture_file=str(path))
         bindings[slot] = reference
-        items.append(Texture(path, block.images[slot]))
-    if particle_slot is not None or block.template == "cube":
+        paths[slot] = path
+
+    await reserve_artifacts([*paths.values(), model_file, state_file], read_only=dry_run, sidecars=True)
+    block = await load_block(filename, template)
+    items: list[Texture | Definition] = [Texture(path, block.images[slot]) for slot, path in paths.items()]
+    if particle_slot is not None or template == "cube":
         bindings["particle"] = f"#{particle}"
     items.append(Definition(model_file, {"parent": parent, "textures": bindings}))
     items.append(Definition(state_file, {"variants": {"": {"model": model}}}))
 
-    publication = await deliver_static(block.filename, root, items, dry_run=dry_run, overwrite=overwrite)
+    publication = await deliver_static(block.filename, root, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding)
     return BlockExportReceipt(
-        **publication.model_dump(), filename=block.filename, template=block.template, face_size=block.size,
+        **publication.model_dump(), filename=block.filename, template=template, face_size=block.size,
         block_id=resource.full_id, minecraft_version=version.version, resource_pack_format=version.resource_pack_format,
         parent=parent, model=model, model_file=str(model_file), blockstate_file=str(state_file),
         default_variant=model, textures=textures, faces=rule.faces, particle_slot=particle,

@@ -14,14 +14,6 @@ _ENV_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", 
 dotenv.load_dotenv(dotenv_path=_ENV_PATH)
 
 
-def parse_pixel_xy(pixel: dict) -> tuple[int, int] | None:
-    """Require explicit integer coordinates for direct Python callers too."""
-    x, y = pixel.get("x"), pixel.get("y")
-    if type(x) is not int or type(y) is not int:
-        return None
-    return x, y
-
-
 def reject_traversal(path: str) -> str | None:
     """Reject parent-directory traversal in a user-supplied path.
 

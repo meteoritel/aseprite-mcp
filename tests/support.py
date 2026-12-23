@@ -20,6 +20,13 @@ import pytest
 from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult
+from pydantic import TypeAdapter
+
+from aseprite_mcp.core.contracts import BatchSpriteMapEdit, LayerGroupSpec, SpriteLayerRule
+
+map_edits = TypeAdapter(list[BatchSpriteMapEdit]).validate_python
+layer_groups = TypeAdapter(list[LayerGroupSpec]).validate_python
+sprite_rules = TypeAdapter(list[SpriteLayerRule]).validate_python
 
 REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -388,10 +395,10 @@ def call(send, receive, name, arguments, request_id=1, *, expect_error=False):
 def paint(filename, layer="ink", frame=1):
     from aseprite_mcp.tools import sprite_map
 
-    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([{
         "layer_name": layer, "frame_index": frame,
         "rows": ["A..", ".B."], "palette": {"A": "#ff0000", "B": "#00ff00"},
-    }]))
+    }])))
 
 
 def payload(output):

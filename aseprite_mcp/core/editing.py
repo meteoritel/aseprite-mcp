@@ -9,15 +9,13 @@ import struct
 import tempfile
 
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import ValidationError
 
 from collections.abc import Iterable, Mapping
-from .colors import parse_hex_color
-from .contracts import ContractModel, LayerGroupSpec, LayerPath, NextStep, ToolOutput
+from .colors import hex_rgba
+from .contracts import ContractModel, LayerGroupSpec, LayerPath, ToolOutput
 from .operations import invoke_operation
 from .results import EditReceipt
 from .state import get_configured_workspace_dir, prepare_filename
-from .workflow import build_next_steps
 
 NATIVE_EXTENSIONS = {".ase", ".aseprite"}
 ASEPRITE_MAGIC = 0xA5E0
@@ -45,17 +43,13 @@ def edit_output(
     filename: str,
     execution: EditExecution | None = None,
     frame: int | None = None,
-    *,
-    tool_name: str | None = None,
-    next_steps: list[NextStep] | None = None,
 ) -> ToolOutput[EditReceipt]:
     receipt = EditReceipt(
         filename=filename,
         layer_paths=execution.layer_paths if execution else [],
         frame=frame,
     )
-    resolved_next = next_steps if next_steps is not None else build_next_steps(tool_name, data=receipt)
-    return ToolOutput(summary=summary, data=receipt, next=resolved_next)
+    return ToolOutput(summary=summary, data=receipt)
 
 
 def native_project_path(filename: str) -> str:
@@ -80,29 +74,16 @@ def new_project_path(filename: str) -> str:
 
 def parse_palette_colors(colors: Iterable[str]) -> list[tuple[int, int, int, int]]:
     """Parse hex colors into RGBA tuples for Aseprite palettes."""
-    parsed: list[tuple[int, int, int, int]] = []
-    for color in colors:
-        rgba = parse_hex_color(color)
-        if rgba is None:
-            raise ToolError(f"Invalid color {color!r}: expected #RGB, #RGBA, #RRGGBB or #RRGGBBAA")
-        parsed.append(rgba)
-    return parsed
+    return [hex_rgba(color) for color in colors]
 
 
 def _normalize_layer_groups(
-    groups: list[LayerGroupSpec | dict],
+    groups: list[LayerGroupSpec],
     sibling_names: set[str],
     context: str,
 ) -> list[dict]:
     normalized: list[dict] = []
-    for raw_group in groups:
-        if isinstance(raw_group, LayerGroupSpec):
-            group = raw_group
-        else:
-            try:
-                group = LayerGroupSpec.model_validate(raw_group)
-            except ValidationError as exc:
-                raise ToolError(f"Invalid layer group specification {context}: {exc}") from exc
+    for group in groups:
         name = group.name
         if not name.strip():
             raise ToolError("Provide non-blank group names")
@@ -131,7 +112,7 @@ def compile_canvas_layers(
     layer_groups: list[LayerGroupSpec] | None,
 ) -> dict[str, object]:
     if layer_names is not None:
-        if not layer_names or any(not name.strip() for name in layer_names):
+        if any(not name.strip() for name in layer_names):
             raise ToolError("Provide at least one non-blank layer name")
         if len(set(layer_names)) != len(layer_names):
             raise ToolError("Layer names must be unique")

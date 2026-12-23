@@ -161,7 +161,7 @@ function palette.quantize_to_palette(args, output)
     require_frame_range(sprite, args.start_frame, last)
 
     local targets, paths = {}, {}
-    if args.layer_name ~= "" then
+    if args.layer_name then
         local target = layers.require_leaf(sprite, args.layer_name, false)
         targets[1] = target
         paths[1] = layers.path(target)

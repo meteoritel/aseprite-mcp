@@ -1,16 +1,15 @@
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 import uuid
 
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult
 
-from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, NonnegativeInt, PositiveInt, ToolOutput, image_tool_result
+from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, NonnegativeInt, PositiveInt, ToolOutput
 from ..core.frame_review import publish_preview, resolve_save_preview_path
 from ..core.image_read import is_raster_image, raster_color_stats
 from ..core.operations import run_operation
-from ..core.preview_render import AUTO_PREVIEW_MAX_PIXELS
 from ..core.results import ChangedBounds, ColorStats, ExportReceipt, FrameDifference
+from ..core.sheets import AUTO_PREVIEW_MAX_PIXELS
 from ..core.state import get_review_directory, prepare_filename
 
 
@@ -21,22 +20,22 @@ class OnionSkinReview(ExportReceipt):
 
 
 async def render_onion_skin(
-    filename: str = "", *, frame_index: FrameIndex, output_filename: str = "", before: NonnegativeInt = 1,
+    filename: str = "", *, frame_index: FrameIndex, save_preview_to: str = "", before: NonnegativeInt = 1,
     after: NonnegativeInt = 1, scale: ExportScale = 4, ghost_opacity: Byte = 100,
-) -> Annotated[CallToolResult, ToolOutput[OnionSkinReview]]:
+) -> ToolOutput[OnionSkinReview]:
     """Review a frame over translucent neighboring frames in an inline PNG.
 
     Args:
         filename: Aseprite file to read (optional; defaults to the session's active file)
         frame_index: Frame to render, starting at 1
-        output_filename: Optional persistent PNG path. The inline preview also lives for the session.
+        save_preview_to: Optional persistent PNG path. The inline preview also lives for the session.
         before: Number of previous frames to ghost (default 1)
         after: Number of following frames to ghost (default 1)
         scale: Integer nearest-neighbor scale factor (default 4)
         ghost_opacity: Opacity of ghost frames, 0-255 (default 100)
     """
     filename = prepare_filename(filename)
-    saved_preview = resolve_save_preview_path(output_filename)
+    saved_preview = resolve_save_preview_path(save_preview_to)
     preview = Path(get_review_directory()) / f"onion-{uuid.uuid4().hex}.png"
     try:
         await run_operation(
@@ -51,7 +50,7 @@ async def render_onion_skin(
         if saved_preview is not None:
             publish_preview(preview, saved_preview)
         data = OnionSkinReview(files=[str(saved_preview or preview)], preview_png=str(preview), preview_scale=scale)
-        return image_tool_result(ToolOutput(summary=f"Onion-skin review of frame {frame_index} at {scale}x", data=data), [encoded])
+        return ToolOutput(summary=f"Onion-skin review of frame {frame_index} at {scale}x", data=data, pngs=[encoded])
     except BaseException:
         preview.unlink(missing_ok=True)
         raise
@@ -117,8 +116,6 @@ async def get_color_stats(filename: str = "", frame_index: FrameIndex = 1, top: 
     """
     external_raster = bool(filename) and is_raster_image(filename)
     filename = prepare_filename(filename, anchor=not external_raster)
-    if top < 1:
-        raise ToolError("top must be >= 1")
     if is_raster_image(filename):
         if frame_index != 1:
             raise ToolError("External raster images only support frame_index=1")

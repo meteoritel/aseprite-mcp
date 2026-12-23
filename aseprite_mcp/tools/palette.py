@@ -6,8 +6,8 @@ from typing import Annotated, Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.colors import parse_hex_color, parse_hex_rgb, relative_luminance
-from ..core.contracts import ColorMapping, FrameIndex, HexColor, LastFrame, LayerRef, Region, StoredPaletteColors, ToolOutput
+from ..core.colors import hex_rgba, hex_rgb, relative_luminance
+from ..core.contracts import ColorMapping, FrameIndex, HexColor, LayerRef, Region, StoredPaletteColors, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data, parse_palette_colors
 from ..core.operations import run_operation
 from ..core.pixel_sample import sample_cels
@@ -82,8 +82,6 @@ async def set_palette(filename: str = "", *, colors: StoredPaletteColors) -> Too
         colors: List of hex colors (#RGB, #RGBA, #RRGGBB or #RRGGBBAA)
     """
     filename = prepare_filename(filename)
-    if not colors:
-        raise ToolError("Colors list cannot be empty")
 
     rgba_list = parse_palette_colors(colors)
     execution = await execute_edit_operation("set_palette", {"colors": rgba_list}, filename)
@@ -110,10 +108,8 @@ async def remap_colors_in_cel_range(
 
     parsed = []
     for m in mappings:
-        src = parse_hex_rgb(m["from"])
-        dst = parse_hex_rgb(m["to"])
-        if src is None or dst is None:
-            raise ToolError("Mappings must use #RRGGBB colors")
+        src = hex_rgb(m["from"])
+        dst = hex_rgb(m["to"])
         sr, sg, sb = src
         dr, dg, db = dst
         parsed.append((sr, sg, sb, dr, dg, db))
@@ -226,9 +222,7 @@ async def generate_color_ramp(
     Returns:
         JSON array of hex colors ordered darkest to lightest.
     """
-    rgb = parse_hex_rgb(base_color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {base_color}")
+    rgb = hex_rgb(base_color)
 
     r, g, b = (c / 255 for c in rgb)
     h, l, s = colorsys.rgb_to_hls(r, g, b)
@@ -325,7 +319,7 @@ async def recolor_by_luminance(
     layer_name: LayerRef,
     target_palette: StoredPaletteColors,
     start_frame: FrameIndex = 1,
-    end_frame: LastFrame = 0,
+    end_frame: FrameIndex | None = None,
     region: Region | None = None,
 ) -> ToolOutput[PixelEditReceipt]:
     """Recolor an RGB image layer using a consistent luminance rank across selected frames.
@@ -335,17 +329,15 @@ async def recolor_by_luminance(
         layer_name: Existing leaf image layer or exact path segments.
         target_palette: Target RGB colors, such as the list from generate_color_ramp.
         start_frame: First frame, starting at 1.
-        end_frame: Final frame inclusive. Zero means the last frame.
+        end_frame: Final frame inclusive. Omit for the final frame.
         region: Canvas-coordinate rectangle, defaulting to the canvas. Pixels and alpha outside the RGB mapping are preserved.
     """
     target = set()
     for color in target_palette:
-        rgba = parse_hex_color(color)
-        if rgba is None or rgba[3] != 255:
+        rgba = hex_rgba(color)
+        if rgba[3] != 255:
             raise ToolError(f"target_palette must contain opaque RGB colors: {color!r}")
         target.add(rgba[:3])
-    if not target:
-        raise ToolError("target_palette must contain at least one RGB color")
     filename = prepare_filename(filename)
     sampled = await sample_cels(filename, layer_name, start_frame, end_frame, region, max_pixels=MAX_REGION_PIXELS)
     mappings = _luminance_mapping(list(sampled.frames.values()), target)
@@ -353,7 +345,7 @@ async def recolor_by_luminance(
     if mappings:
         _, count = await execute_edit_with_data("recolor_by_luminance", {
             "layer_name": sampled.layer_name, "region": sampled.region.model_dump(), "mappings": mappings,
-            "start_frame": start_frame, "end_frame": end_frame or None,
+            "start_frame": start_frame, "end_frame": end_frame,
         }, int, filename=filename)
     return ToolOutput(
         summary=f"Recolored {count} pixels by luminance",
@@ -363,9 +355,9 @@ async def recolor_by_luminance(
 
 async def quantize_to_palette(
     filename: str = "",
-    layer_name: LayerRef = "",
+    layer_name: LayerRef | None = None,
     start_frame: FrameIndex = 1,
-    end_frame: LastFrame = 0,
+    end_frame: FrameIndex | None = None,
 ) -> ToolOutput[EditReceipt]:
     """Snap every pixel to the nearest color in the sprite's palette.
 
@@ -376,17 +368,14 @@ async def quantize_to_palette(
     Args:
         filename: Aseprite file to modify (optional; defaults to the
             session's active file)
-        layer_name: Layer to quantize (empty = all top-level layers)
+        layer_name: Image layer to quantize. Omit for all top-level image layers.
         start_frame: First frame to process (default 1)
-        end_frame: Last frame to process (default 0 = last frame)
+        end_frame: Last frame, inclusive. Omit for the final frame.
     """
     filename = prepare_filename(filename)
 
-    frame_range = {"start_frame": start_frame}
-    if end_frame != 0:
-        frame_range["end_frame"] = end_frame
     execution, count = await execute_edit_with_data(
-        "quantize_to_palette", {"layer_name": layer_name, **frame_range}, int, filename=filename,
+        "quantize_to_palette", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame}, int, filename=filename,
     )
     return edit_output(f"Quantized {count} pixels to the palette in {filename}", filename, execution, frame=start_frame)
 

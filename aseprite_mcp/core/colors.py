@@ -1,38 +1,25 @@
-"""Shared hex-colour parsing for tool modules.
+"""Decode hex colors and compute sRGB luminance."""
 
-Accepts #RGB, #RGBA, #RRGGBB, #RRGGBBAA (with or without the leading '#')
-and returns (r, g, b, a). Alpha defaults to 255 when not supplied. This is
-the single source of truth that replaces the per-module _parse_hex_color
-copies (which only handled #RRGGBB and hardcoded full alpha).
-"""
+import re
+
+HEX_COLOR_PATTERN = r"^\s*#*(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\s*$"
+
+
+def hex_rgba(value: str) -> tuple[int, int, int, int]:
+    """Decode a validated HexColor."""
+    digits = value.strip().lstrip("#")
+    if len(digits) in (3, 4):
+        digits = "".join(c * 2 for c in digits)
+    red, green, blue, alpha = bytes.fromhex(digits.ljust(8, "f"))
+    return red, green, blue, alpha
 
 
 def parse_hex_color(value: str) -> tuple[int, int, int, int] | None:
-    """Parse a hex colour string into an (r, g, b, a) tuple, or None."""
-    if not value:
-        return None
-    h = value.strip().lstrip("#")
-    if len(h) in (3, 4):
-        h = "".join(c * 2 for c in h)
-    if len(h) not in (6, 8):
-        return None
-    try:
-        r = int(h[0:2], 16)
-        g = int(h[2:4], 16)
-        b = int(h[4:6], 16)
-        a = int(h[6:8], 16) if len(h) == 8 else 255
-    except ValueError:
-        return None
-    return r, g, b, a
+    return hex_rgba(value) if re.fullmatch(HEX_COLOR_PATTERN, value) else None
 
 
-
-def parse_hex_rgb(value: str) -> tuple[int, int, int] | None:
-    rgba = parse_hex_color(value)
-    if rgba is not None:
-        red, green, blue, _ = rgba
-        return red, green, blue
-    return None
+def hex_rgb(value: str) -> tuple[int, int, int]:
+    return hex_rgba(value)[:3]
 
 
 def _linear_channel(value: int) -> float:

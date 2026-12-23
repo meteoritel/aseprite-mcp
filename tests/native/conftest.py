@@ -6,7 +6,7 @@ import shutil
 import pytest
 
 from aseprite_mcp.tools import animation, canvas, sprite_map
-from support import digest, run, verify_aseprite_binary
+from support import digest, map_edits, run, verify_aseprite_binary
 
 _VERIFIED_EXE: str | None = None
 
@@ -31,10 +31,10 @@ def master_animated_project(tmp_path_factory):
     run(animation.add_frames(filename=str(master_path), count=3, duration_ms=100))
     run(sprite_map.draw_sprite_maps(
         filename=str(master_path),
-        maps=[
+        maps=map_edits([
             {"layer_name": "ink", "frame_index": frame, "rows": ["A"], "palette": {"A": colour}}
             for frame, colour in enumerate(("#ff0000", "#00ff00", "#0000ff", "#ffff00"), 1)
-        ],
+        ]),
     ))
     run(animation.set_frame_durations(
         filename=str(master_path),

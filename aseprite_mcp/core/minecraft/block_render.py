@@ -2,21 +2,18 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-import math
 from typing import Literal
 
 from PIL import Image
 
-from .minecraft_block import BlockSource
-from .minecraft_geometry import FaceDirection
-from .minecraft_render import OrthoCamera, PANEL_BG, render_quad_scene, texture_bytes, translate_quad
-from .minecraft_seams import Edge, EdgeComparison, cube_faces, edge_pixel
-from .minecraft_sheets import PAD, SheetText, fits_page
-from .pixel_metrics import edge_delta
-from .preview_render import _CHROME_BG, _checker_image
+from ..pixel_metrics import edge_delta
+from ..sheets import PAD, ParsedBackground, SheetText, checker_image, sheet_pages
+from .block import BlockSource
+from .geometry import FaceDirection
+from .render import OrthoCamera, render_quad_scene, texture_bytes, translate_quad
+from .seams import Edge, EdgeComparison, cube_faces, edge_pixel
 
 WallMode = Literal["tile", "array", "mixed"]
-BlockBackground = Literal["dark", "light", "checker"]
 PageKind = Literal["overview", "views", "wall-tile", "wall-array", "wall-mixed", "seams"]
 _CAMERAS = {"south": (0, 0), "north": (180, 0), "east": (90, 0), "west": (-90, 0),
             "up": (0, 90), "down": (0, -90)}
@@ -39,18 +36,12 @@ class Panel:
     view: str
 
 
-def _background(w: int, h: int, kind: BlockBackground) -> Image.Image:
-    if kind == "checker":
-        return _checker_image(w, h, 12)
-    return Image.new("RGBA", (w, h), PANEL_BG if kind == "dark" else (230, 232, 235, 255))
-
-
 def _fit(size: int, limit: int) -> int:
     return limit if size > limit else (limit // size) * size
 
 
-def _net(block: BlockSource, edge: int, bg: BlockBackground) -> Image.Image:
-    net = _background(edge * block.rule.columns, edge * block.rule.rows, bg)
+def _net(block: BlockSource, edge: int, bg: ParsedBackground) -> Image.Image:
+    net = bg.image(edge * block.rule.columns, edge * block.rule.rows)
     for name, (x, y) in block.rule.origins.items():
         image = block.images[name].resize((edge, edge), Image.Resampling.NEAREST)
         net.alpha_composite(image, (x * edge, y * edge))
@@ -58,7 +49,7 @@ def _net(block: BlockSource, edge: int, bg: BlockBackground) -> Image.Image:
 
 
 def _project(
-    block: BlockSource, camera: OrthoCamera, edge: int, shaded: bool, bg: BlockBackground,
+    block: BlockSource, camera: OrthoCamera, edge: int, shaded: bool, bg: ParsedBackground,
     *, array: bool = False,
 ) -> tuple[Image.Image, str, float]:
     faces = cube_faces(shaded)
@@ -88,7 +79,7 @@ def _project(
         items, camera=camera, target=(width / 2, width / 2, 8), width=edge, height=edge,
         px_per_unit=px_per_unit, alpha_cutoff=0, background=(0, 0, 0, 0),
     )
-    canvas = _background(edge, edge, bg)
+    canvas = bg.image(edge, edge)
     canvas.alpha_composite(render)
     return canvas, " / ".join(visible), px_per_unit * 16 / block.size
 
@@ -100,23 +91,16 @@ def _pack(
     height = max(p.image.height for p in panels)
     line = text.height
     col_pitch, row_pitch = width + PAD, height + line + PAD
-    columns = min(columns, len(panels))
-    rows = 1
-    while fits_page(PAD + columns * col_pitch, 2 * PAD + line + (rows + 1) * row_pitch):
-        rows += 1
-    capacity = rows * columns
     pages = []
-    for start in range(0, len(panels), capacity):
-        chunk = panels[start:start+capacity]
-        page_w = PAD + columns * col_pitch
-        page_h = 2 * PAD + line + math.ceil(len(chunk) / columns) * row_pitch
-        canvas = Image.new("RGBA", (page_w, page_h), _CHROME_BG)
-        heading = title if capacity >= len(panels) else f"{title}   Page {len(pages)+1}"
-        text.draw(canvas, PAD, PAD, page_w - 2*PAD, line, heading)
+    for canvas, group, cols in sheet_pages(
+        title, text, len(panels), left=PAD, top=2 * PAD + line, col_pitch=col_pitch, row_pitch=row_pitch,
+        columns=columns, rows=len(panels),
+    ):
+        chunk = panels[group.start:group.stop]
         slots = []
         for index, panel in enumerate(chunk):
-            x = PAD + index % columns * col_pitch
-            y = 2 * PAD + line + index // columns * row_pitch
+            x = PAD + index % cols * col_pitch
+            y = 2 * PAD + line + index // cols * row_pitch
             text.draw(canvas, x, y, width, line, panel.title)
             canvas.paste(panel.image, (x + (width-panel.image.width)//2, y + line + (height-panel.image.height)//2))
             slots.extend(panel.slots)
@@ -125,13 +109,13 @@ def _pack(
 
 
 def _wall(
-    block: BlockSource, slot: str, size: int, bg: BlockBackground, *, mixed: bool = False,
+    block: BlockSource, slot: str, size: int, bg: ParsedBackground, *, mixed: bool = False,
 ) -> Image.Image:
     detail = 3 * size
     thumbnail = 3 * block.size
     include_thumb = thumbnail < detail
     width = max(detail, 304)
-    panel = _background(width, detail + (thumbnail + PAD if include_thumb else 0), bg)
+    panel = bg.image(width, detail + (thumbnail + PAD if include_thumb else 0))
     for y in range(3):
         for x in range(3):
             name = "front" if mixed and x == y == 1 else slot
@@ -156,7 +140,7 @@ def _seam_panels(block: BlockSource, seams: Sequence[EdgeComparison]) -> list[Pa
             pixels.putpixel((i, 1), (value, round(value * 0.48), 32, 255))
             pixels.putpixel((i, 2), two)
         width = _fit(n, 512)
-        image = _background(512, 60, "checker")
+        image = checker_image(512, 60, 12)
         image.alpha_composite(pixels.resize((width, 60), Image.Resampling.NEAREST), ((512-width)//2, 0))
         order = f"{n-1}..0" if reverse else f"0..{n-1}"
         title = f"{a} {first} [0..{n-1}]  /  {b} {second} [{order}]"
@@ -173,7 +157,7 @@ def _seam_panels(block: BlockSource, seams: Sequence[EdgeComparison]) -> list[Pa
 
 def render_block_pages(
     block: BlockSource, version: str, text: SheetText, views: Sequence[FaceDirection],
-    walls: Sequence[WallMode], shaded: bool, bg: BlockBackground, seams: Sequence[EdgeComparison] | None,
+    walls: Sequence[WallMode], shaded: bool, bg: ParsedBackground, seams: Sequence[EdgeComparison] | None,
 ) -> list[BlockPage]:
     name = block.template
     slots = tuple(block.images)

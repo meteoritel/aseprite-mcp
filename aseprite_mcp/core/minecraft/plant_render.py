@@ -11,7 +11,7 @@ from typing import Literal
 from PIL import Image, ImageDraw, UnidentifiedImageError
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .minecraft_plant import (
+from .plant import (
     GroundBlock,
     LoadedPlantSource,
     PlantGround,
@@ -19,10 +19,9 @@ from .minecraft_plant import (
     PlantStage,
     PlantView,
 )
-from .minecraft_geometry import Quad, build_element_quads
-from .minecraft_render import PANEL_BG, OrthoCamera, render_quad_scene, texture_bytes, translate_quad
-from .minecraft_sheets import SheetText, grid_pages
-from .preview_render import _checker_image
+from .geometry import Quad, build_element_quads
+from .render import PANEL_BG, OrthoCamera, render_quad_scene, texture_bytes, translate_quad
+from ..sheets import SheetText, checker_image, grid_pages
 
 GROUND_DEPTH = 6.0
 SINGLE_WORLD_SPAN = 32.0
@@ -360,7 +359,7 @@ def _render_source_panel(image: Image.Image, width: int, height: int) -> Image.I
         checker_tile = 4
 
     resized = image.resize((display_edge, display_edge), Image.Resampling.NEAREST)
-    composited = Image.alpha_composite(_checker_image(display_edge, display_edge, checker_tile), resized)
+    composited = Image.alpha_composite(checker_image(display_edge, display_edge, checker_tile), resized)
     left = (width - display_edge) // 2
     top = (height - display_edge) // 2
     panel.paste(composited, (left, top))
@@ -393,7 +392,7 @@ def render_plant_review_sheets(
 
     def caption(stage: PlantStage) -> str:
         name = f"Stage {stage.stage_index}"
-        if labels and not typography.missing:
+        if labels:
             name = f"{labels[stage.stage_index]}  S{stage.stage_index}"
         title = f"{name}  Frame {stage.frame_index}"
         if explicit_ages and stage.age_range is not None:

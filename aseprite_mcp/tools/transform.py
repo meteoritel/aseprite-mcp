@@ -1,6 +1,5 @@
 from typing import Annotated, Literal
 
-from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.contracts import STRICT_INTEGER_LITERAL, FrameIndex, LayerRef, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
@@ -18,8 +17,6 @@ async def flip_layer(filename: str='', *, layer_name: LayerRef, frame_index: Fra
         direction: "horizontal" or "vertical"
     """
     filename = prepare_filename(filename)
-    if direction not in ("horizontal", "vertical"):
-        raise ToolError("direction must be 'horizontal' or 'vertical'")
 
     execution = await execute_edit_operation(
         "flip_layer",
@@ -60,8 +57,6 @@ async def resize_canvas(filename: str = "", *, width: PositiveInt, height: Posit
         height: New canvas height in pixels
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
     execution = await execute_edit_operation(
         "resize_canvas",
@@ -82,8 +77,6 @@ async def crop_canvas(filename: str = "", *, x: int, y: int, width: PositiveInt,
         height: Height of the crop area
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
     execution = await execute_edit_operation(
         "crop_canvas",

@@ -21,7 +21,7 @@ end
 function edits.duplicate_layer(args, output)
     local sprite = assert(app.activeSprite, "No active sprite")
     local source = layers.require_existing(sprite, args.layer_name)
-    local parent = args.group ~= "" and layers.require_group(sprite, args.group) or nil
+    local parent = args.group and layers.require_group(sprite, args.group) or nil
     local copy
     app.transaction(function()
         copy = sprite:newLayer()

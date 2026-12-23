@@ -41,7 +41,7 @@ CHINESE_INTENTS = {
     "模糊": "apply_convolution",
     "色阶": "generate_color_ramp",
     "文字": "draw_text",
-    "补间": "tween_cel_positions",
+    "补间": "tween_cel_positions_eased",
     "物品槽": "draw_bevel_panel",
     "瓦片图信息": "get_tilemap_info",
 }
@@ -213,9 +213,9 @@ def test_call_contracts_choices_and_short_contract_fidelity(search):
 
 def test_discovery_ranking_and_slice_export_distinctions(search):
     export_slices = search("export_slices")["data"]
-    assert export_slices["tools"][0]["name"] == "export_slices_to_minecraft"
+    assert export_slices["tools"][0]["name"] == "export_static_textures"
     assert "PNG" in export_slices["tools"][0]["distinction"]
-    assert "no layers" in export_slices["tools"][0]["distinction"]
+    assert "Preserve JSON" in export_slices["tools"][0]["distinction"]
 
     crop_sprite = search("crop_sprite")["data"]
     assert any(item["name"] == "crop_canvas" for item in crop_sprite["tools"])
@@ -325,7 +325,7 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
 
     envelope = schemas["search_tools"]["outputSchema"]
     _assert_inline_schema(envelope)
-    assert set(envelope["properties"]) == {"summary", "data", "next", "notice"}
+    assert set(envelope["properties"]) == {"summary", "data", "next"}
     assert envelope["properties"]["data"] == {}
     assert all(tool["outputSchema"] == envelope for tool in schemas.values())
     for name in ("search_tools", "call_tool"):
@@ -377,7 +377,7 @@ def test_core_tools_list_byte_budget_step_tags_and_full_pagination(discovery_ses
         assert not input_schema.keys() & {"oneOf", "allOf", "not"}, name
         assert all(field.get("description", "").strip() for field in input_schema["properties"].values()), name
         _assert_inline_schema(tool["outputSchema"])
-        assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next", "notice"}, name
+        assert set(tool["outputSchema"]["properties"]) == {"summary", "data", "next"}, name
 
     # Category-filtered single-item pagination and representative exact lookups.
     text_pages, text_offset = [], 0
@@ -495,13 +495,23 @@ def test_review_preserves_literal_strings(discovery_session, tmp_path):
     ("review_frame", {"frame_index": 1, "show_grid": 1}, "show_grid"),
     ("review_frame", {"frame_index": 1, "region": '{"width":1,"height":1}'}, "region"),
     ("review_contact_sheet", {"frame_indices": "[1]"}, "frame_indices"),
+    ("get_sprite_map", {"x": 0}, "x"),
+    ("call_tool", {"name": "invert_colors", "arguments": {"layer_name": "", "frame_index": 1}}, "layer_name"),
+    ("call_tool", {"name": "copy_region", "arguments": {
+        "layer_name": "ink", "frame_index": 1, "x": 0, "y": 0, "width": 1, "height": 1,
+        "dest_x": 1, "dest_y": 1, "target_frame_index": -1,
+    }}, "target_frame_index"),
+    ("call_tool", {"name": "export_static_textures", "arguments": {
+        "output_directory": "output", "overwrite": "all",
+    }}, "overwrite"),
+    ("call_tool", {"name": "review_minecraft_block", "arguments": {"wall_modes": ["tile", "tile"]}}, "wall_modes"),
     ("search_tools", {"limit": "1"}, "limit"),
     ("call_tool", {"name": "list_palette_presets", "arguments": "{}"}, "arguments"),
     ("call_tool", {"name": "draw_pixels_at", "arguments": {
         "layer_name": "ink", "frame_index": 1, "pixels": [{"x": 0.0, "y": 0, "color": "#fff"}],
     }}, "pixels.0.x"),
     ("call_tool", {"name": "copy_frame", "arguments": {"source_frame": True}}, "source_frame"),
-    ("call_tool", {"name": "copy_frame", "arguments": {"source_frame": 1, "overwrite": 1}}, "overwrite"),
+    ("call_tool", {"name": "copy_frame", "arguments": {"source_frame": 1, "replace": 1}}, "replace"),
     ("call_tool", {"name": "quantize_to_palette", "arguments": {"end_frame": False}}, "end_frame"),
     ("call_tool", {"name": "rotate_layer", "arguments": {
         "layer_name": "ink", "frame_index": 1, "angle": 90.0,
@@ -714,6 +724,7 @@ def test_pure_png_export_tools_share_png_encoding_contract(search, discovery_ses
         "export_frame", "export_minecraft_texture", "export_slices_to_minecraft",
         "export_minecraft_gui_sprites", "export_atlas", "export_spritesheet",
         "export_layers", "export_group_sprites",
+        "export_static_textures", "export_minecraft_block", "export_minecraft_plant",
     )
     excluded = ("export_sprite", "export_tag", "export_animation_gifs", "copy_sprite", "export_slice_project")
     for name in pure_png:
@@ -737,3 +748,25 @@ def test_pure_png_export_tools_share_png_encoding_contract(search, discovery_ses
         "slice_names": ["icon"], "png_encoding": "jpeg",
     }})
     assert extended["isError"] and "png_encoding" in extended["content"][0]["text"]
+
+
+def test_optional_layers_and_quality_constraints(search, discovery_session):
+    for name, key in [
+        ("add_layer", "group"), ("add_group", "parent_group"), ("duplicate_layer", "group"),
+        ("quantize_to_palette", "layer_name"), ("get_sprite_map", "layer_name"),
+    ]:
+        definition, = search(query=name, detail="call")["data"]["tools"]
+        field = definition["inputSchema"]["properties"][key]
+        assert field["default"] is None
+        assert any(option.get("type") == "null" for option in field["anyOf"])
+
+    for name, args, key in [
+        ("inspect_pixel_quality", {"checks": ["alpha", "alpha"]}, "checks"),
+        ("inspect_pixel_quality", {"checks": ["symmetry"], "symmetry_axis": {
+            "orientation": "vertical", "coordinate": 1.25,
+        }}, "coordinate"),
+        ("export_static_textures", {"output_directory": "out", "filenames": ["../escape.png"]}, "filenames"),
+    ]:
+        reply = call(*discovery_session, "call_tool", {"name": name, "arguments": args})
+        assert reply["isError"] and key in reply["content"][0]["text"]
+        assert reply["structuredContent"]["write_status"] == "not_started"

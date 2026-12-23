@@ -1,6 +1,5 @@
 from typing import Annotated, Literal
 
-from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..core.contracts import Byte, ContractModel, FrameIndex, LayerRef, LayerSelection, NonEmptyStr, PositiveInt, ToolOutput
@@ -8,7 +7,6 @@ from ..core.editing import edit_output, execute_edit_operation, execute_edit_wit
 from ..core.inspection import read_sprite_info
 from ..core.results import EditReceipt, SpriteInfo
 from ..core.state import prepare_filename
-from ..core.workflow import build_next_steps
 
 Easing = Literal["linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"]
 ScaleFactor = Annotated[float, Field(gt=0)]
@@ -24,9 +22,6 @@ async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: Pos
     """
     filename = prepare_filename(filename)
 
-    if count < 1:
-        raise ToolError("Count must be >= 1")
-
     execution, first_added = await execute_edit_with_data(
         "add_frames", {"count": count, "duration_ms": duration_ms}, int, filename=filename,
     )
@@ -40,8 +35,6 @@ async def set_frame_duration_all(filename: str = "", *, duration_ms: PositiveInt
         duration_ms: Duration in milliseconds
     """
     filename = prepare_filename(filename)
-    if duration_ms <= 0:
-        raise ToolError("Duration must be > 0")
 
     execution = await execute_edit_operation(
         "set_frame_duration_all", {"duration_ms": duration_ms,}, filename,
@@ -94,8 +87,6 @@ async def set_layer_opacity(filename: str = "", *, layer_name: LayerRef, opacity
         opacity: Opacity value 0-255
     """
     filename = prepare_filename(filename)
-    if opacity < 0 or opacity > 255:
-        raise ToolError("Opacity must be between 0 and 255")
 
     execution = await execute_edit_operation(
         "set_layer_opacity", {"layer_name": layer_name, "opacity": opacity,}, filename,
@@ -110,7 +101,7 @@ async def get_sprite_info(filename: str = "") -> ToolOutput[SpriteInfo]:
     """
     filename = prepare_filename(filename)
     info = await read_sprite_info(filename)
-    return ToolOutput(summary='Get sprite info completed', data=info, next=build_next_steps("get_sprite_info", arguments={"filename": filename}, data=info))
+    return ToolOutput(summary='Get sprite info completed', data=info)
 
 
 async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, end_frame: FrameIndex, times: PositiveInt = 1) -> ToolOutput[EditReceipt]:
@@ -123,8 +114,6 @@ async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, 
         times: Number of times to append the range (default: 1)
     """
     filename = prepare_filename(filename)
-    if times < 1:
-        raise ToolError("Times must be >= 1")
 
     execution, first_added = await execute_edit_with_data(
         "duplicate_frame_range", {"start_frame": start_frame, "end_frame": end_frame, "times": times}, int, filename=filename,
@@ -145,37 +134,11 @@ async def set_cel_position(filename: str='', *, layer_name: LayerRef, frame_inde
     """
     filename = prepare_filename(filename)
 
-
     execution = await execute_edit_operation(
         "set_cel_position", {"source_frame_index": source_frame_index, "layer_name": layer_name, "frame_index": frame_index,
          "create_if_missing": create_if_missing, "x": x, "y": y,}, filename,
     )
     return edit_output(f"Cel position set to ({x}, {y}) on '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
-
-async def tween_cel_positions(filename: str = "", *, layer_name: LayerRef, start_frame: FrameIndex, end_frame: FrameIndex, start_x: int, start_y: int, end_x: int, end_y: int, create_missing_cels: bool = False, source_frame_index: FrameIndex | None = None) -> ToolOutput[EditReceipt]:
-    """Tween cel positions linearly across a frame range.
-
-    Args:
-        filename: Aseprite file to modify (optional; defaults to the session's active file)
-        layer_name: Layer name to target
-        start_frame: Starting frame index (1-based)
-        end_frame: Ending frame index (1-based, inclusive)
-        start_x: Starting X position in pixels
-        start_y: Starting Y position in pixels
-        end_x: Ending X position in pixels
-        end_y: Ending Y position in pixels
-        create_missing_cels: Create missing cels during tween
-        source_frame_index: Optional frame to copy the cel image from
-    """
-    filename = prepare_filename(filename)
-
-
-    execution = await execute_edit_operation(
-        "tween_cel_positions", {"source_frame_index": source_frame_index, "layer_name": layer_name, "start_frame": start_frame,
-         "end_frame": end_frame, "start_x": start_x, "end_x": end_x, "start_y": start_y, "end_y": end_y,
-         "create_missing_cels": create_missing_cels,}, filename,
-    )
-    return edit_output(f"Tweened cel positions on '{layer_name}' frames {start_frame}-{end_frame} in {filename}", filename, execution, frame=start_frame)
 
 async def offset_cel_positions(
     filename: str = "", *, layer_name: LayerRef | None = None,
@@ -255,7 +218,7 @@ async def copy_cel(filename: str = "", *, layer_name: LayerRef, source_frame: Fr
     note = f" ({added} frame(s) auto-created)" if added else ""
     return edit_output(f"Cel copied on '{layer_name}' from frame {source_frame} to frame {target_frame}{note} in {filename}", filename, execution, target_frame)
 
-async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_frame: FrameIndex | None = None, overwrite: bool = True) -> ToolOutput[EditReceipt]:
+async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_frame: FrameIndex | None = None, replace: bool = True) -> ToolOutput[EditReceipt]:
     """Copy all grouped and hidden cels; append when target_frame is omitted.
 
     Existing target durations and tags are preserved. An appended frame uses
@@ -265,15 +228,15 @@ async def copy_frame(filename: str = "", *, source_frame: FrameIndex, target_fra
         filename: Project to edit. Defaults to the active project.
         source_frame: Existing frame to copy.
         target_frame: Existing destination frame. Omit to append a frame.
-        overwrite: Replace occupied target cels when true. False fills only missing cels in an existing frame.
+        replace: Replace occupied target cels when true. False fills only missing cels in an existing frame.
     """
     filename = prepare_filename(filename)
     execution, destination_frame = await execute_edit_with_data(
-        "copy_frame", {"source_frame": source_frame, "target_frame": target_frame, "overwrite": overwrite,}, int, filename=filename,
+        "copy_frame", {"source_frame": source_frame, "target_frame": target_frame, "replace": replace,}, int, filename=filename,
     )
     return edit_output(f"Frame {source_frame} copied to {destination_frame} in {filename}", filename, execution, destination_frame)
 
-async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, overwrite: bool = True) -> ToolOutput[EditReceipt]:
+async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameIndex, start_frame: FrameIndex, end_frame: FrameIndex, replace: bool = True) -> ToolOutput[EditReceipt]:
     """Copy source cels throughout an inclusive frame range, preserving durations.
 
     Args:
@@ -281,12 +244,12 @@ async def propagate_frame_to_range(filename: str = "", *, source_frame: FrameInd
         source_frame: Existing frame to copy. It is skipped if included in the range.
         start_frame: First destination frame.
         end_frame: Last destination frame, inclusive.
-        overwrite: Replace occupied destination cels when true. False fills only missing cels.
+        replace: Replace occupied destination cels when true. False fills only missing cels.
     """
     filename = prepare_filename(filename)
     execution = await execute_edit_operation(
         "propagate_frame_to_range", {"source_frame": source_frame, "start_frame": start_frame, "end_frame": end_frame,
-         "overwrite": overwrite,}, filename,
+         "replace": replace,}, filename,
     )
     return edit_output(f"Propagated frame {source_frame} to frames {start_frame}-{end_frame} in {filename}", filename, execution, frame=start_frame)
 
@@ -315,11 +278,8 @@ async def set_tag(
     execution = await execute_edit_operation(
         "set_tag", {"from_frame": from_frame, "to_frame": to_frame, "name": name, "direction": ani_dirs[direction],}, filename,
     )
-    next_steps = build_next_steps("set_tag", arguments={
-        "filename": filename, "from_frame": from_frame, "to_frame": to_frame,
-    })
     return edit_output(f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}",
-                       filename, execution, next_steps=next_steps)
+                       filename, execution)
 
 async def propagate_cels(
     filename: str = "", *, layer_names: LayerSelection, source_frame: FrameIndex,
@@ -394,7 +354,6 @@ async def oscillate_cel_positions(filename: str = "", *, layer_name: LayerRef, s
         source_frame_index: Frame to copy from when filling missing cels. Defaults to start_frame.
     """
     filename = prepare_filename(filename)
-
 
     execution = await execute_edit_operation(
         "oscillate_cel_positions", {"layer_name": layer_name, "start_frame": start_frame, "end_frame": end_frame,
@@ -485,7 +444,7 @@ async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOu
         "delete_frame", {"frame_index": frame_index,}, filename,
     )
     return edit_output(
-        f"Frame {frame_index} deleted from {filename}", filename, execution, frame_index, tool_name="delete_frame",
+        f"Frame {frame_index} deleted from {filename}", filename, execution, frame_index,
     )
 
 
@@ -514,8 +473,6 @@ async def set_cel_opacity(filename: str='', *, layer_name: LayerRef, frame_index
         opacity: Opacity 0 (transparent) to 255 (opaque)
     """
     filename = prepare_filename(filename)
-    if not (0 <= opacity <= 255):
-        raise ToolError("Opacity must be between 0 and 255")
 
     execution = await execute_edit_operation(
         "set_cel_opacity", {"frame_index": frame_index, "layer_name": layer_name, "opacity": opacity,}, filename,

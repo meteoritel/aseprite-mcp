@@ -13,7 +13,7 @@ from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 import pytest
 
-from aseprite_mcp.core.minecraft_plant import (
+from aseprite_mcp.core.minecraft.plant import (
     LoadedPlantSource,
     PlantStage,
     analyze_stage_pixels,
@@ -21,22 +21,20 @@ from aseprite_mcp.core.minecraft_plant import (
     build_stage_diagnostics,
     resolve_age_ranges,
 )
-from aseprite_mcp.core.minecraft_plant_export import plan_plant_export
-from aseprite_mcp.core.minecraft_resources import parse_block_id
+from aseprite_mcp.core.minecraft.plant_export import plan_plant_export
+from aseprite_mcp.core.minecraft.resources import parse_block_id
 from aseprite_mcp.core.static_delivery import deliver_static
 from aseprite_mcp.core.concurrency import ResourceLockManager, scheduled_resources, ExpandedPlan
-from aseprite_mcp.core.minecraft_plant_render import (
+from aseprite_mcp.core.minecraft.plant_render import (
     render_plant_review_sheets,
     render_single_plant_view,
 )
-from aseprite_mcp.core.minecraft_version import (
+from aseprite_mcp.core.minecraft.version import (
     DEFAULT_MINECRAFT_VERSION,
-    list_supported_minecraft_versions,
     load_version_map,
     resolve_minecraft_version,
-    resolve_block_version,
 )
-from aseprite_mcp.core.preview_render import AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS
+from aseprite_mcp.core.sheets import AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS
 from aseprite_mcp.tool_catalog import TOOL_CATALOG
 
 pytestmark = pytest.mark.unit
@@ -76,34 +74,35 @@ def _asymmetric_plant_texture(
 
 
 def test_version_map_resolution_and_maintenance_script_offline(tmp_path):
-    default_ver = resolve_minecraft_version()
+    default_ver = resolve_minecraft_version(feature="plant")
     assert default_ver.version == DEFAULT_MINECRAFT_VERSION == "1.21.1"
     assert default_ver.resource_pack_format == 34
-    assert default_ver.profile.parent_models["cross"] == "minecraft:block/cross"
-    assert default_ver.profile.parent_models["crop"] == "minecraft:block/crop"
+    assert build_plant_model("cross").parent_model == "minecraft:block/cross"
+    assert build_plant_model("crop").parent_model == "minecraft:block/crop"
 
-    assert resolve_block_version("1.21.1").block_profile == resolve_block_version("1.20.1").block_profile
-    supported = list_supported_minecraft_versions()
+    assert resolve_minecraft_version("1.20.1", feature="block").resource_pack_format == 15
+    with pytest.raises(ToolError, match="for gui"):
+        resolve_minecraft_version("1.20.1", feature="gui")
+    supported = load_version_map().supported_versions("plant")
     assert "1.20.1" in supported and "1.21.1" in supported and "1.21.4" in supported
-    v1201 = resolve_minecraft_version("1.20.1")
-    v1214 = resolve_minecraft_version("1.21.4")
+    v1201 = resolve_minecraft_version("1.20.1", feature="plant")
+    v1214 = resolve_minecraft_version("1.21.4", feature="plant")
     assert v1201.resource_pack_format == 15 and v1214.resource_pack_format == 46
-    assert v1201.profile == v1214.profile == default_ver.profile
 
     for bad_version in ("1.19.4", "24w33a", "1.21.1-rc1", "bedrock-1.21"):
         with pytest.raises(ToolError) as exc:
-            resolve_minecraft_version(bad_version)
+            resolve_minecraft_version(bad_version, feature="plant")
         assert "1.21.1" in str(exc.value) and "1.20.1" in str(exc.value)
 
     updater = _load_update_script_module()
     existing_path = tmp_path / "minecraft_versions.json"
     existing_path.write_text(
         json.dumps({
-            "schema_version": 1,
+            "schema_version": 2,
             "default_version": "1.21.1",
             "min_release_version": "1.20.1",
             "versions": {
-                "1.21.1": {"resource_pack_format": 34, "plant_profile": "java_1_20_1", "block_profile": "java_1_21_1"},
+                "1.21.1": {"resource_pack_format": 34, "verified": ["plant", "block"]},
             },
         }),
         encoding="utf-8",
@@ -125,24 +124,22 @@ def test_version_map_resolution_and_maintenance_script_offline(tmp_path):
 
     assert updater.main(["--input", str(input_path), "--output", str(existing_path)]) == 0
     loaded_map = load_version_map(existing_path)
-    assert set(loaded_map.entries) == {"1.21.1", "1.21.4", "1.21.6"}
-    assert loaded_map.entries["1.21.1"].plant_profile == "java_1_20_1"
-    assert loaded_map.entries["1.21.1"].block_profile == "java_1_21_1"
-    assert loaded_map.entries["1.21.4"].block_profile is None
-    assert loaded_map.entries["1.21.4"].resource_pack_format == 46
-    assert loaded_map.entries["1.21.4"].plant_profile is None
-    assert loaded_map.entries["1.21.6"].resource_pack_format == 63
-    assert loaded_map.supported_versions() == ("1.21.1",)
+    assert set(loaded_map.versions) == {"1.21.1", "1.21.4", "1.21.6"}
+    assert loaded_map.versions["1.21.1"].verified == {"plant", "block"}
+    assert not loaded_map.versions["1.21.4"].verified
+    assert loaded_map.versions["1.21.4"].resource_pack_format == 46
+    assert loaded_map.versions["1.21.6"].resource_pack_format == 63
+    assert loaded_map.supported_versions("plant") == ("1.21.1",)
 
     # Unverified release versions recorded by the script remain blocked until explicitly verified.
-    with pytest.raises(ToolError, match="not yet verified"):
-        resolve_minecraft_version("1.21.6", version_map=loaded_map)
+    with pytest.raises(ToolError, match="Unsupported"):
+        resolve_minecraft_version("1.21.6", feature="plant", version_map=loaded_map)
 
 
 def test_renderer_distinguishes_uv_cutout_occlusion_ground_pagination_and_cluster(tmp_path):
-    version = resolve_minecraft_version("1.21.1")
-    cross = build_plant_model("cross", version)
-    crop = build_plant_model("crop", version)
+    version = resolve_minecraft_version("1.21.1", feature="plant")
+    cross = build_plant_model("cross")
+    crop = build_plant_model("crop")
 
     # Asymmetric texture with cutout hole and semi-transparent pixels.
     texture = _asymmetric_plant_texture(with_hole=True, with_semi=True)
@@ -241,9 +238,7 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
     with pytest.raises(ToolError, match="growth_property"):
         resolve_age_ranges([1, 2], None, "Age!")
 
-    # Sidecar conflict stops export with plant-specific advice (never mentions emit_mcmeta='always').
-    version = resolve_minecraft_version("1.21.1")
-    model = build_plant_model("cross", version)
+    model = build_plant_model("cross")
     img = _asymmetric_plant_texture()
     rgba, metrics = analyze_stage_pixels(img)
     stage = PlantStage(1, 0, None, img, rgba, metrics)
@@ -257,7 +252,7 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
     sidecar = tex_dir / "poppy.png.mcmeta"
     sidecar.write_text('{"animation": {"frametime": 2}}\n', encoding="utf-8")
 
-    plan = plan_plant_export(source, block_id="example:poppy", output_root=out_root, version=version, model=model)
+    plan = plan_plant_export(source, block_id=parse_block_id("example:poppy"), output_root=out_root, model=model)
 
     def publish(current_plan):
         return asyncio.run(deliver_static(
@@ -268,7 +263,7 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
         publish(plan)
     assert "conflicts with existing animation metadata" in str(exc.value)
     assert "emit_mcmeta" not in str(exc.value)
-    assert "block_id" in str(exc.value)
+    assert "Repair the sidecar" in str(exc.value)
 
     # Non-animation sidecar is allowed and preserved; rollback restores previous files on publish error.
     sidecar.write_text('{"texture": {"blur": false}}\n', encoding="utf-8")
@@ -298,7 +293,7 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
     new_rgba, new_metrics = analyze_stage_pixels(new_img)
     new_source = LoadedPlantSource(str(source_path), "native", 16, None, (PlantStage(1, 0, None, new_img, new_rgba, new_metrics),), ())
     with pytest.raises(ToolError, match="Could not publish export"):
-        publish(plan_plant_export(new_source, block_id="example:poppy", output_root=out_root, version=version, model=model))
+        publish(plan_plant_export(new_source, block_id=parse_block_id("example:poppy"), output_root=out_root, model=model))
 
     assert plan.stages[0].texture_file.read_bytes() == original_png
     assert plan.stages[0].model_file.read_bytes() == original_model
@@ -336,6 +331,7 @@ def test_plant_tool_concurrency_lock_plans(tmp_path):
     async def simultaneous_exports():
         manager = ResourceLockManager()
         other = TOOL_CATALOG["export_minecraft_texture"].resources({
+            "dry_run": False,
             "filename": str(tmp_path / "second.aseprite"), "output_filename": str(png),
         })
         async with manager.acquire(other):

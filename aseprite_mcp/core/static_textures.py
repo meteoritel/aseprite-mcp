@@ -6,15 +6,26 @@ from pathlib import Path
 import re
 from string import Formatter
 import tempfile
-from typing import Literal
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
+from pydantic import AfterValidator, Field
 
-from .contracts import ContractModel
-from .minecraft_block import BlockDiagnostic
+from .contracts import ContractModel, FrameIndex, LayerPath, PositiveInt
+from .pixel_metrics import Coordinate
 from .operations import run_operation
-from .static_delivery import Publication
+from .static_delivery import Publication, TextureOverwrite
+
+
+class TextureDiagnostic(ContractModel):
+    level: Literal["warning", "info"]
+    code: str
+    slot: str
+    message: str
+    layer_path: LayerPath | None = None
+    samples: list[Coordinate] = []
+    local_samples: list[Coordinate] = []
 
 
 class TextureSource(ContractModel):
@@ -28,9 +39,20 @@ class TextureMapping(TextureSource):
 
 
 class StaticReceipt(Publication):
+    overwrite: TextureOverwrite
     filename: str
     textures: list[TextureMapping]
-    diagnostics: list[BlockDiagnostic]
+    diagnostics: list[TextureDiagnostic]
+
+
+def _png_name(name: str) -> str:
+    if (Path(name).name != name or "/" in name or "\\" in name or isreserved(name)
+            or ":" in name or Path(name).suffix.lower() != ".png"):
+        raise ValueError(f"Expected a single PNG filename, got {name!r}")
+    return name
+
+
+PngNames = Annotated[list[Annotated[str, AfterValidator(_png_name)]], Field(min_length=1)]
 
 
 def texture_targets(
@@ -53,13 +75,10 @@ def texture_targets(
                         raise ToolError(f"Unsupported filename field {field!r} for {source}")
                     if spec and (not isinstance(fields[field], int) or not re.fullmatch(r"0?[1-9]\d?d", spec)):
                         raise ToolError(f"Use an integer format such as 02d for {field}")
-                name = pattern.format_map(fields)
+                name = _png_name(pattern.format_map(fields))
             except ValueError as exc:
                 raise ToolError(f"Invalid filename_pattern: {exc}") from exc
 
-        if (Path(name).name != name or "/" in name or "\\" in name or isreserved(name)
-                or ":" in name or Path(name).suffix.lower() != ".png"):
-            raise ToolError(f"Expected a single PNG filename for {source}: {name!r}")
         target = root / name
         key = os.path.normcase(str(target.resolve()))
         if key in seen:
@@ -69,20 +88,34 @@ def texture_targets(
     return targets
 
 
-async def composite_frames(filename: str, frames: list[int], size: tuple[int, int]) -> list[Image.Image]:
+def frame_sources(frames: list[int]) -> list[TextureSource]:
+    return [TextureSource(frame_index=frame, stage_index=i) for i, frame in enumerate(frames)]
+
+
+class _FrameSnapshot(ContractModel):
+    size: tuple[PositiveInt, PositiveInt]
+    frames: list[FrameIndex]
+
+
+async def composite_frames(
+    filename: str, *, frame_index: int | None = None, frame_indices: list[int] | None = None,
+    tag_name: str = "", square_max_pixels: int | None = None,
+) -> tuple[list[int], list[Image.Image]]:
+    """Select frames in timeline order for tags and preserve explicit ordering."""
     with tempfile.TemporaryDirectory(prefix="aseprite-frames-") as directory:
-        targets = [
-            {"source": filename, "frame": frame, "path": str(Path(directory) / f"{index}.png")}
-            for index, frame in enumerate(frames)
-        ]
-        await run_operation("render_contact_frames", {"targets": targets}, Literal[True])
+        snapshot = await run_operation(
+            "snapshot_frames", {
+                "directory": directory, "frames": [frame_index] if frame_index is not None else frame_indices,
+                "tag": tag_name, "square_max_pixels": square_max_pixels,
+            }, _FrameSnapshot, filename=filename,
+        )
         images = []
-        for target in targets:
+        for index, frame in enumerate(snapshot.frames, start=1):
             try:
-                with Image.open(target["path"]) as raw:
-                    if raw.size != size:
-                        raise ToolError(f"Frame {target['frame']} dimensions {raw.size} do not match {size}")
+                with Image.open(Path(directory) / f"{index}.png") as raw:
+                    if raw.size != snapshot.size:
+                        raise ToolError(f"Frame {frame} dimensions {raw.size} do not match {snapshot.size}")
                     images.append(raw.convert("RGBA"))
             except (OSError, Image.DecompressionBombError) as exc:
-                raise ToolError(f"Could not read rendered frame {target['frame']}: {exc}") from exc
-        return images
+                raise ToolError(f"Could not read rendered frame {frame}: {exc}") from exc
+        return snapshot.frames, images

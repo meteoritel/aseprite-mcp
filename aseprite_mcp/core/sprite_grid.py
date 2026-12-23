@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 from typing import Any, Dict, List
 from mcp.server.mcpserver.exceptions import ToolError
-from .colors import parse_hex_color
+from .colors import hex_rgba
 from .contracts import BatchSpriteMapEdit, Region, SpriteLayerRule
 from .results import PixelChanges
 
@@ -65,20 +65,9 @@ class ParsedSpriteMap:
     cells: list[tuple[int, int, RGBA]]
 
 
-def parse_grid_palette(palette: dict[str, str], transparent: str) -> dict[str, RGBA]:
-    if len(transparent) != 1:
-        raise ToolError(f"transparent must be a single character, got {transparent!r}")
-    colors = {}
-    for char, value in palette.items():
-        if len(char) != 1:
-            raise ToolError(f"palette keys must be single characters, got {char!r}")
-        if char == transparent:
-            raise ToolError(f"palette must not contain the transparent character {transparent!r} reserved for empty cells")
-        rgba = parse_hex_color(value)
-        if rgba is None:
-            raise ToolError(f"Invalid colour for palette[{char!r}]: {value!r}")
-        colors[char] = rgba
-    return colors
+def check_transparent_key(palette: dict[str, str], transparent: str) -> None:
+    if transparent in palette:
+        raise ToolError(f"palette must not contain the transparent character {transparent!r} reserved for empty cells")
 
 
 def _width_errors(rows: list[str]) -> list[str]:
@@ -117,8 +106,6 @@ def _width_errors(rows: list[str]) -> list[str]:
 
 def parse_sprite_map(rows: list[str], palette: dict[str, str] | None, transparent: str) -> ParsedSpriteMap:
     """Diagnose independent grid errors before applying any mirror or erase semantics."""
-    if not rows:
-        raise ToolError("rows must contain at least one row")
     errors = _width_errors(rows)
     if palette is None:
         symbols = dict.fromkeys(char for row in rows for char in row if char != transparent)
@@ -132,10 +119,11 @@ def parse_sprite_map(rows: list[str], palette: dict[str, str] | None, transparen
         raise ToolError("\n".join(errors))
 
     try:
-        colors = parse_grid_palette(palette, transparent)
+        check_transparent_key(palette, transparent)
     except ToolError as exc:
         raise ToolError("\n".join([*errors, str(exc)])) from exc
 
+    colors = {char: hex_rgba(value) for char, value in palette.items()}
     cells = []
     unknown: Counter[str] = Counter()
     positions: dict[str, list[str]] = {}
@@ -254,12 +242,10 @@ def encode_sprite_map(cells, *, frame_index, x, y, width, height, palette=None,
                       alpha_threshold=1, max_colors=0, transparent=".", source="composite", layer=None):
     char_to_rgba, rgba_to_char = {}, {}
     for char, value in (palette or {}).items():
-        if len(char) != 1 or char == transparent:
-            raise ToolError("Palette keys must be single characters distinct from transparent")
-        rgba = parse_hex_color(value)
-        if rgba is None: raise ToolError(f"Invalid colour for palette[{char!r}]: {value!r}")
+        rgba = hex_rgba(value)
         if rgba not in rgba_to_char:
-            rgba_to_char[rgba]=char; char_to_rgba[char]=rgba
+            rgba_to_char[rgba] = char
+            char_to_rgba[char] = rgba
     is_lossy = any(0 < rgba[3] < alpha_threshold for rgba in cells.values())
 
     counts: Dict[tuple[int, int, int, int], int] = {}

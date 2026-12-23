@@ -2,9 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from mcp.server.mcpserver.exceptions import ToolError
-
-from ..core.contracts import FrameIndex, LayerPath, LayerRef, NonEmptyStr, PositiveInt, Region, ToolOutput
+from ..core.contracts import FrameIndex, LayerRef, Region, ToolOutput
 from ..core.operations import run_operation
 from ..core.region_read import check_region_budget, read_region_rgba
 from ..core.results import PixelColor
@@ -20,12 +18,6 @@ MAX_RECT_PIXELS = 1_000_000
 def _pixel(x: int, y: int, rgba: RGBA) -> PixelColor:
     red, green, blue, alpha = rgba
     return {"x": x, "y": y, "hex": f"#{red:02x}{green:02x}{blue:02x}", "r": red, "g": green, "b": blue, "a": alpha}
-
-
-def _requested_region(x: int, y: int, width: int, height: int) -> Region:
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
-    return Region(x=x, y=y, width=width, height=height)
 
 
 async def _read_rectangle(
@@ -49,7 +41,7 @@ async def _read_rectangle(
 
 
 async def get_pixel_color(
-    filename: str = "", *, x: int, y: int, layer_name: NonEmptyStr | LayerPath, frame_index: FrameIndex,
+    filename: str = "", *, x: int, y: int, layer_name: LayerRef, frame_index: FrameIndex,
 ) -> ToolOutput[PixelColor]:
     """Read the RGBA color of a single pixel from one layer's cel.
 
@@ -74,8 +66,8 @@ async def get_pixel_color(
 
 
 async def get_pixels_rect(
-    filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt,
-    layer_name: NonEmptyStr | LayerPath, frame_index: FrameIndex,
+    filename: str = "", *, region: Region,
+    layer_name: LayerRef, frame_index: FrameIndex,
 ) -> ToolOutput[list[PixelColor]]:
     """Read all pixel colors in a rectangular region from one layer's cel.
 
@@ -85,10 +77,7 @@ async def get_pixels_rect(
 
     Args:
         filename: Aseprite file to read (optional; defaults to the session's active file)
-        x: Top-left x coordinate (sprite-global)
-        y: Top-left y coordinate (sprite-global)
-        width: Width of the region
-        height: Height of the region
+        region: Rectangle in canvas coordinates.
         layer_name: Explicit layer name or group path
         frame_index: Frame index starting at 1
 
@@ -96,7 +85,6 @@ async def get_pixels_rect(
         JSON array of {x, y, hex, r, g, b, a} objects
     """
     filename = prepare_filename(filename)
-    region = _requested_region(x, y, width, height)
     pixels = await _read_rectangle("get_pixels_rect", filename, region, frame_index, layer_name)
     return ToolOutput(summary="Get pixels rect completed", data=pixels)
 
@@ -121,7 +109,7 @@ async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index
     return ToolOutput(summary="Get composite pixel completed", data=_pixel(x, y, rgba))
 
 
-async def get_composite_rect(filename: str = "", *, x: int, y: int, width: PositiveInt, height: PositiveInt, frame_index: FrameIndex = 1) -> ToolOutput[list[PixelColor]]:
+async def get_composite_rect(filename: str = "", *, region: Region, frame_index: FrameIndex = 1) -> ToolOutput[list[PixelColor]]:
     """Read VISIBLE RGBA over a rectangle (flattened composite of all layers).
 
     The rectangular counterpart of get_composite_pixel — reads the composited
@@ -129,16 +117,12 @@ async def get_composite_rect(filename: str = "", *, x: int, y: int, width: Posit
 
     Args:
         filename: Aseprite file to read (optional; defaults to the session's active file)
-        x: Top-left x (sprite-global)
-        y: Top-left y (sprite-global)
-        width: Region width
-        height: Region height
+        region: Rectangle in canvas coordinates.
         frame_index: Frame index starting at 1
 
     Returns:
         JSON array of {x, y, hex, r, g, b, a} objects
     """
     filename = prepare_filename(filename)
-    region = _requested_region(x, y, width, height)
     pixels = await _read_rectangle("get_composite_rect", filename, region, frame_index)
     return ToolOutput(summary="Get composite rect completed", data=pixels)

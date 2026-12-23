@@ -5,7 +5,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..core.contracts import ContractModel, FrameIndex, LayerPath, LayerSelection, NonEmptyStr, ToolOutput
-from ..core.editing import edit_output, execute_edit_with_data, native_project_path, new_project_path
+from ..core.editing import execute_edit_with_data, native_project_path, new_project_path
 from ..core.results import EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
 
@@ -39,55 +39,40 @@ async def copy_layers_between_sprites(
     replace: bool = True,
     create_missing_frames: bool = True,
     source_frame_indices: Annotated[list[FrameIndex], Field(min_length=1)] | None = None,
-    target_start_frame: FrameIndex | None = None,
+    target_start_frame: FrameIndex = 1,
     missing_layer: MissingPolicy = "preserve",
     missing_cel: MissingPolicy = "preserve",
-) -> ToolOutput[EditReceipt | TimelineReceipt]:
-    """Copy layers by name from a source sprite to a target sprite.
+) -> ToolOutput[TimelineReceipt]:
+    """Copy selected image layers into consecutive frames of an existing project.
 
     Args:
-        source_filename: Source .aseprite file (optional; defaults to the session's active file)
-        target_filename: Target .aseprite file (must already exist)
-        layer_names: Source leaf image layers, by legacy name or exact path array. Exact destination parents must already exist.
-        source_frame_indices: Ordered source frames, defaults to all. Pass this or target_start_frame for range copying.
-        target_start_frame: First destination (1-based, default 1 in mapped mode). Omit both selectors for same-number whole layers.
-        missing_layer: In mapped mode preserve, clear or reject corresponding target cels if the source layer is absent.
-        missing_cel: As for missing_layer, applied when the layer exists but its cel is absent.
-        replace: Without frame selectors true clears entire matching layers. With selectors it replaces mapped cels only.
-        create_missing_frames: Add frames to target if needed
+        source_filename: Native source project. Defaults to the active file.
+        target_filename: Existing native destination with the same color mode.
+        layer_names: Leaf layers by name or exact path. Destination parent groups must exist.
+        source_frame_indices: Source frames in copy order. Omit to copy the whole timeline.
+        target_start_frame: First destination frame, starting at 1.
+        missing_layer: Preserve, clear or reject mapped cels for an absent source layer.
+        missing_cel: Preserve, clear or reject mapped cels for an absent source cel.
+        replace: Replace occupied mapped cels. Set false to fill only empty cels.
+        create_missing_frames: Extend the destination with empty frames when needed.
     """
+    if not replace and "clear" in (missing_layer, missing_cel):
+        raise ToolError("clear requires replace=true")
     source_filename = prepare_filename(source_filename)
     target_filename = prepare_filename(target_filename, anchor=False)
 
-    if source_frame_indices is not None or target_start_frame is not None:
-        if not replace and "clear" in (missing_layer, missing_cel):
-            raise ToolError("clear requires replace=true")
-        request = {
-            "source": source_filename, "target": target_filename, "layer_names": layer_names,
-            "replace": replace, "extend": create_missing_frames, "start": target_start_frame or 1,
-            "missing_layer": missing_layer, "missing_cel": missing_cel,
-        }
-        if source_frame_indices is not None:
-            request["frames"] = source_frame_indices
-        execution, transfers = await execute_edit_with_data(
-            "copy_mapped_frames", request, list[FrameTransfer], filename=source_filename, output_filename=target_filename,
-        )
-        receipt = TimelineReceipt(filename=target_filename, layer_paths=execution.layer_paths, transfers=transfers)
-        return ToolOutput(summary=f"Mapped frames to {target_filename}", data=receipt)
-
-    if missing_layer != "preserve" or missing_cel != "preserve":
-        raise ToolError("Select source_frame_indices or target_start_frame for missing-data policies")
-    execution, missing_layers = await execute_edit_with_data(
-        "copy_layers_between_sprites",
-        {"target": target_filename, "layer_names": layer_names,
-         "replace": replace, "create_missing_frames": create_missing_frames},
-        list[str], filename=source_filename, output_filename=target_filename,
+    request = {
+        "source": source_filename, "target": target_filename, "layer_names": layer_names,
+        "replace": replace, "extend": create_missing_frames, "start": target_start_frame,
+        "missing_layer": missing_layer, "missing_cel": missing_cel,
+        "frames": source_frame_indices,
+    }
+    execution, transfers = await execute_edit_with_data(
+        "copy_mapped_frames", request, list[FrameTransfer], filename=source_filename, output_filename=target_filename,
     )
-    missing = ", ".join(missing_layers)
-    msg = f"Layers copied from {source_filename} to {target_filename}"
-    if missing:
-        msg += f" (skipped missing layers: {missing})"
-    return edit_output(msg, target_filename, execution, None)
+    receipt = TimelineReceipt(filename=target_filename, layer_paths=execution.layer_paths, transfers=transfers)
+    return ToolOutput(summary=f"Mapped frames to {target_filename}", data=receipt)
+
 
 async def merge_sprites_as_frames(
     *, sources: Annotated[list[FrameSource], Field(min_length=1)], filename: NonEmptyStr,

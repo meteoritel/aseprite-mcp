@@ -7,12 +7,12 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from ..tool_catalog import TOOL_CATALOG, sprite_map_example
-from .contracts import LayerPath, NextStep
+from .contracts import MAX_SHEET_ITEMS, LayerPath, NextStep
 from .gif import is_gif
 from .image_read import is_raster_image
 from .pixel_metrics import PixelQualityReport
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS
-from .state import resolve_filename
+from .state import resolve_filename, resolve_path
 
 if TYPE_CHECKING:
     from .frame_review import EditReview, FrameReview, ReviewFailure
@@ -30,7 +30,7 @@ def _next_step(
 
 def _edit_target_next(
     filename: str, frame: int, layer_path: LayerPath | None, *, review: FrameReview | None = None,
-    stored_colors: list[str] | None = None,
+    stored_colors: list[str] | None = None, slice_name: str | None = None,
 ) -> NextStep:
     if layer_path is None:
         return _next_step("get_sprite_info", when="choose a drawable layer in the project",
@@ -46,10 +46,10 @@ def _edit_target_next(
         when = "supply maps with modified copies of the selected cels' non-null edit grids and palettes"
     else:
         example = sprite_map_example(layer_path, frame, stored_colors)
-        when = (
-            "Template only. Set rows and character colors before calling. A map palette replaces the shared "
-            "mapping. The stored project palette supplies no characters.\n"
-            + json.dumps({**args, **example}, ensure_ascii=False)
+        if slice_name is not None:
+            example["maps"][0]["slice_name"] = slice_name
+        when = "Template only. Supply your own rows and character palette.\n" + json.dumps(
+            {**args, **example}, ensure_ascii=False,
         )
     return _next_step("draw_sprite_maps", when=when, args=args, missing=("maps",))
 
@@ -164,14 +164,10 @@ def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
 
 
 def build_next_steps(
-    tool_name: str | None,
-    *,
-    arguments: Mapping[str, Any] | None = None,
-    data: Any = None,
-    initialized_layer: LayerPath | None = None,
+    tool_name: str, *, arguments: Mapping[str, Any], data: Any,
 ) -> list[NextStep]:
-    """Return machine-readable follow-up actions for a completed tool call."""
-    role = TOOL_CATALOG[tool_name].role if tool_name is not None else "default"
+    """Suggest actions from the validated call and its completed receipt."""
+    role = TOOL_CATALOG[tool_name].role
     if role == "terminal":
         return []
 
@@ -179,23 +175,22 @@ def build_next_steps(
         return _pixel_quality_next(data)
 
     target_filename = getattr(data, "filename", None)
-    if target_filename is None and arguments and "filename" in arguments:
-        target_filename = resolve_filename(arguments["filename"])
+    if target_filename is None and "filename" in arguments:
+        source = resolve_filename(arguments["filename"])
+        if source:
+            target_filename = resolve_path(source)
 
     if tool_name == "create_minecraft_block":
         slot = next(iter(data.slots))
-        example = sprite_map_example([slot, "base"], 1, arguments["palette"])
-        example["maps"][0]["slice_name"] = slot
         return [
-            _next_step("draw_sprite_maps", when="replace the example pixels and draw in slot-local coordinates",
-                       args={"filename": data.filename, **example}),
+            _edit_target_next(data.filename, 1, [slot, "base"], stored_colors=arguments.get("palette"), slice_name=slot),
             _next_step("review_minecraft_block", when="compare the texture net and both cube corners",
                        args={"filename": data.filename, "template": data.template}),
         ]
 
     if tool_name == "create_canvas":
         return [
-            _edit_target_next(data.filename, 1, initialized_layer, stored_colors=arguments["palette"]),
+            _edit_target_next(data.filename, 1, data.first_image_layer, stored_colors=arguments.get("palette")),
             _next_step(
                 "add_frames",
                 when="choose how many frames to add for animation",
@@ -354,13 +349,9 @@ def build_next_steps(
                 "filename": data.filename,
                 "minecraft_version": data.minecraft_version,
             }
-            if arguments:
-                if arguments.get("frame_index") is not None:
-                    export_args["frame_index"] = arguments["frame_index"]
-                if arguments.get("tag_name"):
-                    export_args["tag_name"] = arguments["tag_name"]
-                if arguments.get("age_ranges") is not None:
-                    export_args["age_ranges"] = arguments["age_ranges"]
+            for field in ("frame_index", "tag_name", "age_ranges"):
+                if arguments[field] is not None and arguments[field] != "":
+                    export_args[field] = arguments[field]
             if data.growth_property is not None and data.growth_property != "age":
                 export_args["growth_property"] = data.growth_property
 
@@ -395,6 +386,14 @@ def build_next_steps(
             ))
         return steps
 
+    if tool_name in ("merge_sprites_as_frames", "copy_layers_between_sprites"):
+        frames = list(dict.fromkeys(transfer.target_frame for transfer in data.transfers))
+        return [
+            _next_step("review_contact_sheet", when="compare the destination frames",
+                       args={"filename": data.filename, "frame_indices": frames[start:start + MAX_SHEET_ITEMS]})
+            for start in range(0, len(frames), MAX_SHEET_ITEMS)
+        ]
+
     if tool_name == "set_tag":
         frames = list(dict.fromkeys([arguments["from_frame"], arguments["to_frame"]]))
         return [
@@ -404,7 +403,7 @@ def build_next_steps(
                      args={"query": "export_animation_gifs", "detail": "call", "limit": 1}),
         ]
 
-    if tool_name in ("run_lua_script", "draw_sprite_maps") and arguments and "review" in arguments:
+    if tool_name in ("run_lua_script", "draw_sprite_maps") and arguments["review"] is not None:
         edited_layer = next(iter(data.layer_paths), None) if tool_name == "draw_sprite_maps" else None
         return _inline_review_next(data.review, arguments["review"], data.filename, edited_layer)
 
@@ -479,7 +478,7 @@ def build_next_steps(
         return [_edit_target_next(data.filename, 1, data.layer_paths[0])]
 
     frame = getattr(data, "frame", None)
-    if frame is None and arguments:
+    if frame is None:
         frame = arguments.get("frame_index", arguments.get("start_frame"))
     if frame is None or tool_name == "delete_frame":
         return [_next_step("get_sprite_info", when="choose a frame to review", args={"filename": target_filename})]

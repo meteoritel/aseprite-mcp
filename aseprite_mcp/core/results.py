@@ -4,7 +4,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from pydantic import Field
 
-from .contracts import ContractModel, LayerPath, Region
+from .contracts import Character, ContractModel, GridRows, LayerPath, Palette, Region
 
 
 class EditReceipt(ContractModel):
@@ -23,6 +23,7 @@ class PixelEditReceipt(EditReceipt):
 
 
 class CreateCanvasReceipt(EditReceipt):
+    first_image_layer: LayerPath | None
     palette_size: int | None = Field(default=None, description="Stored palette slots when an initial palette was requested.")
 
 
@@ -142,9 +143,9 @@ class SpriteMap(TypedDict):
     y: int
     width: int
     height: int
-    transparent: str
-    palette: dict[str, str]
-    rows: list[str]
+    transparent: Character
+    palette: Palette
+    rows: GridRows
     lossy: bool
     columns: NotRequired[str]
 
@@ -222,15 +223,6 @@ class TextureFrame(TypedDict):
     source_frame: int
     index: int
     duration_ms: int
-
-
-class TextureDelivery(TypedDict):
-    png: str
-    mcmeta: str | None
-    preview_png: str
-    preview_scale: int
-    preview_lifetime: Literal["session"]
-    frames: list[TextureFrame]
 
 
 class SliceTextureDelivery(TypedDict):

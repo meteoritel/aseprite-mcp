@@ -1,6 +1,5 @@
 """Preview budget planning on external rasters and session snapshot eviction."""
 
-from base64 import b64decode
 from io import BytesIO
 
 from PIL import Image
@@ -37,7 +36,7 @@ def test_preview_budget_returns_one_scale_retry_and_preserves_3x_layout_on_exter
     retried = payload(retried_call)
     assert retried["preview_scale"] == 3
     assert [item["view"] for item in retried["previews"]] == ["color", "grayscale"]
-    image_blocks = [b64decode(part.data) for part in retried_call.content if part.type == "image"]
+    image_blocks = retried_call.pngs
     assert len(image_blocks) == 2
     with Image.open(BytesIO(image_blocks[0])) as color_strip:
         # 2 columns of (144*3)=432px panels + 3*8px padding = 888px wide; 8+13+162+8 = 191px tall.
@@ -80,7 +79,7 @@ def test_tile_diagnostic_auto_scale_and_thumbnail_strip_on_external_png(tmp_path
         thumbnail_sizes=[32],
         region=Region(x=4, y=2, width=48, height=24),
     ))
-    raw_png = next(b64decode(part.data) for part in called.content if part.type == "image")
+    raw_png = called.pngs[0]
     with Image.open(BytesIO(raw_png)) as strip:
         assert strip.size == (64, 90)
         assert strip.getpixel((16, 66)) == (18, 52, 86, 128)

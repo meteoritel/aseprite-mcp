@@ -1,6 +1,5 @@
 from typing import Annotated
 
-from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..core.contracts import ContractModel, LayerPath, NonEmptyStr, PositiveInt, ToolOutput
@@ -50,8 +49,6 @@ async def create_slice(filename: str = "", *, name: NonEmptyStr, x: int, y: int,
         height: Slice height
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
     execution = await execute_edit_operation(
         "create_slice", {"name": name, "x": x, "y": y, "width": width, "height": height}, filename,
@@ -75,8 +72,6 @@ async def set_slice_center(filename: str = "", *, name: NonEmptyStr, x: int, y: 
         height: Center-rect height
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
     execution = await execute_edit_operation(
         "set_slice_center", {"name": name, "x": x, "y": y, "width": width, "height": height}, filename,

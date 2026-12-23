@@ -9,7 +9,7 @@ Aseprite MCP 将绘制、审阅和导出请求转换为本机 Aseprite 批处理
 
 ## 工具契约
 
-`tools/list` 返回固定的核心工具和发现入口，附输入 Schema 与公共输出信封。每次会话首次成功调用会在 `notice` 提示加载 [aseprite-mcp-use](../skills/aseprite-mcp-use/SKILL.md)。如未安装，由用户选择继续或安装。JSON 文本与 `structuredContent` 内容一致。
+`tools/list` 返回固定的核心工具和发现入口，附输入 Schema 与公共输出信封。初始化时通过 `instructions` 提示加载 [aseprite-mcp-use](../skills/aseprite-mcp-use/SKILL.md)。成功回执使用 `summary`、`data` 和 `next`。JSON 文本与 `structuredContent` 内容一致。
 
 - 用 `search_tools` 按中英文意图检索，`category` 可限定类别。默认 `brief` 给出调用入口、必填字段、副作用和选择依据。`required_choices` 每组必选一项，`exclusive_constraints` 每组至多选一项。
 - `match_kind` 区分精确名称、意图命中、歧义、模糊建议与浏览。用 `search_tools(query="review_frame", detail="call", limit=1)` 取得完整输入 Schema 和一条示例。遇到歧义、模糊建议或浏览时，先从摘要中选定工具名。需要输出 Schema 或全部示例时再用 `detail="full"`。

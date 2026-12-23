@@ -16,21 +16,22 @@ from pydantic import AfterValidator, Field
 
 from .colors import parse_hex_color
 from .contracts import (
-    REVIEW_BASELINE, REVIEW_BATCH_BASELINE, REVIEW_LAYER_SELECTION,
+    REVIEW_LAYER_SELECTION,
     ContractModel, FrameIndex, LayerPath, LayerRef, Palette, Region, SpriteMapEdit,
 )
 from .image_read import is_raster_image, read_raster_rgba
 from .editing import EditExecution
 from .operations import read_operation_result
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS, LayerSample, ReviewSample, read_frame_sample, review_sample_arguments, sample_frame
+from .sheets import ParsedBackground, parse_backgrounds
 from .preview_render import (
-    DiagnosticView, ParsedBackground, PreviewBudgetError, PreviewScale, PreviewView, ThumbnailSize,
-    parse_backgrounds, plan_frame_preview,
+    DiagnosticView, PreviewBudgetError, PreviewScale, PreviewView, ThumbnailSize,
+    plan_frame_preview,
 )
 from .region_read import region_pixels
 from .results import PixelChanges, SpriteMap
 from .review_snapshots import ReviewBaseline, ReviewSnapshots
-from .sprite_grid import SpriteMapCapacityError, compare_region_pixels, decode_sprite_map, encode_sprite_map, parse_grid_palette
+from .sprite_grid import SpriteMapCapacityError, compare_region_pixels, decode_sprite_map, encode_sprite_map, check_transparent_key
 from .state import get_review_directory, prepare_filename, preview_png_path
 
 
@@ -231,9 +232,6 @@ def prepare_frame_review(
 ) -> PreparedFrameReview:
     """Validate what can be known before sampling or editing the resolved project."""
     layer_names, layer_name = options.layer_names, options.layer_name
-    REVIEW_LAYER_SELECTION.select({"layer_name": layer_name, "layer_names": layer_names})
-    REVIEW_BASELINE.select({"before": options.before, "before_id": options.before_id})
-    REVIEW_BATCH_BASELINE.select({"before": options.before, "layer_names": layer_names})
     refs = layer_names if layer_names is not None else [layer_name] if layer_name is not None else []
     if options.preview_mode != "composite" and not refs:
         raise ToolError("Layer previews require layer_name or layer_names")
@@ -244,7 +242,7 @@ def prepare_frame_review(
             raise ToolError("External raster images only support frame_index=1")
 
     if options.palette is not None:
-        parse_grid_palette(options.palette, ".")
+        check_transparent_key(options.palette, ".")
     baseline: FrameReviewSnapshot | ReviewBaseline | None = options.before
     if options.before_id is not None:
         if cache is None:
@@ -268,6 +266,7 @@ def prepare_frame_review(
 
 
 def prepare_edit_review(filename: str, options: EditReview, cache: ReviewSnapshots | None) -> PreparedFrameReview:
+    REVIEW_LAYER_SELECTION.select(dict(options))
     return prepare_frame_review(filename, FrameReviewOptions(**dict(options)), cache)
 
 

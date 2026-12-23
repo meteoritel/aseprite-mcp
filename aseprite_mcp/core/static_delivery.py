@@ -1,4 +1,4 @@
-"""Compare and publish static textures and their optional Minecraft resource definitions."""
+"""Compare and publish textures and their optional JSON definitions."""
 
 from dataclasses import dataclass
 import json
@@ -9,11 +9,12 @@ from typing import Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from .concurrency import artifact_locks
+from .concurrency import reserve_artifacts
 from .contracts import ContractModel
 from .file_publication import FileReplacement, publish_files, require_distinct_paths
-from .minecraft_texture import check_static_sidecar
+from .png_encoding import PngEncoding, apply_png_encoding, require_indexable
 
+TextureOverwrite = Literal["none", "textures"]
 Overwrite = Literal["none", "textures", "all"]
 
 
@@ -39,6 +40,7 @@ class FileChange(ContractModel):
 class Publication(ContractModel):
     dry_run: bool
     overwrite: Overwrite
+    png_encoding: PngEncoding
     changes: list[FileChange]
     files: list[str]
 
@@ -46,7 +48,28 @@ class Publication(ContractModel):
         conflicts = sum(change.status == "conflict" for change in self.changes)
         if self.dry_run:
             return f"Previewed {len(self.changes)} target(s), {conflicts} conflict(s), no files written"
-        return f"Published {len(self.files)} changed file(s)"
+        note = f" (png_encoding={self.png_encoding})" if self.png_encoding != "default" else ""
+        return f"Published {len(self.files)} changed file(s){note}"
+
+
+def check_static_sidecar(sidecar: Path) -> None:
+    advice = "Repair the sidecar or choose a different target."
+    try:
+        content = sidecar.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        if not sidecar.is_symlink():
+            return
+        raise ToolError(f"Could not read existing metadata '{sidecar}'. {advice}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ToolError(f"Could not read existing metadata '{sidecar}': {exc}. {advice}") from exc
+    try:
+        metadata = json.loads(content)
+    except ValueError as exc:
+        raise ToolError(f"Invalid JSON metadata in '{sidecar}': {exc}. {advice}") from exc
+    if not isinstance(metadata, dict):
+        raise ToolError(f"Expected a JSON object in '{sidecar}'. {advice}")
+    if "animation" in metadata:
+        raise ToolError(f"Static PNG conflicts with existing animation metadata in '{sidecar}'. {advice}")
 
 
 def _same_contents(item: Texture | Definition) -> bool:
@@ -60,7 +83,7 @@ def _same_contents(item: Texture | Definition) -> bool:
         )
 
 
-def _compare(item: Texture | Definition, overwrite: Overwrite) -> FileChange:
+def _compare(item: Texture | Definition, overwrite: Overwrite, destinations: set[Path]) -> FileChange:
     path = item.target
     exists = path.exists()
 
@@ -71,12 +94,10 @@ def _compare(item: Texture | Definition, overwrite: Overwrite) -> FileChange:
         return conflict("A parent path is a file")
     if path.is_symlink() or (exists and not path.is_file()):
         return conflict("Expected a regular target file")
-    if isinstance(item, Texture):
+    sidecar = Path(str(path) + ".mcmeta")
+    if isinstance(item, Texture) and sidecar not in destinations:
         try:
-            check_static_sidecar(
-                Path(str(path) + ".mcmeta"),
-                advice="Repair the sidecar or select a different output filename or block_id.",
-            )
+            check_static_sidecar(sidecar)
         except ToolError as exc:
             return conflict(str(exc))
     if not exists:
@@ -88,7 +109,7 @@ def _compare(item: Texture | Definition, overwrite: Overwrite) -> FileChange:
     if same:
         return FileChange(path=str(path), exists=True, status="unchanged", reason="Same content")
     if isinstance(item, Definition) and overwrite != "all":
-        return conflict("Existing JSON differs. Inspect the model or variants before authorizing overwrite='all'.")
+        return conflict("Existing JSON differs. Review it before using overwrite='all'.")
     if overwrite == "none":
         return conflict("Existing pixels differ. Use overwrite='textures' to update the PNG.")
     reason = "Replace existing JSON definition" if isinstance(item, Definition) else "Update pixels"
@@ -97,6 +118,7 @@ def _compare(item: Texture | Definition, overwrite: Overwrite) -> FileChange:
 
 async def deliver_static(
     source: str, root: Path, items: list[Texture | Definition], *, dry_run: bool, overwrite: Overwrite,
+    png_encoding: PngEncoding = "default",
 ) -> Publication:
     targets = [item.target for item in items]
     require_distinct_paths([Path(source), *targets])
@@ -106,29 +128,44 @@ async def deliver_static(
         if not path.resolve().is_relative_to(resolved_root) or any(p in destinations for p in path.parents):
             raise ToolError(f"Invalid destination under output_directory: {path}")
 
-    with tempfile.TemporaryDirectory(prefix="aseprite-static-") as work:
-        staged = []
-        for index, item in enumerate(items):
-            output = Path(work) / f"{index}{item.target.suffix}"
-            if isinstance(item, Texture):
-                item.image.save(output, format="PNG")
-                with Image.open(output) as png:
-                    if png.size != item.image.size:
-                        raise ToolError(f"Invalid staged dimensions for {item.target}")
-                    png.verify()
-            else:
-                output.write_text(json.dumps(item.document, indent=2) + "\n", encoding="utf-8")
-            staged.append(FileReplacement(output, item.target))
+    await reserve_artifacts(targets, read_only=dry_run, sidecars=True)
+    changes = [_compare(item, overwrite, destinations) for item in items]
+    receipt = Publication(dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding, changes=changes, files=[])
+    conflicts = [f"{c.path}: {c.reason}" for c in changes if c.status == "conflict"]
+    if conflicts and not dry_run:
+        raise ToolError("No files written. " + "\n".join(conflicts))
 
-        async with artifact_locks(targets, read_only=dry_run, sidecars=True):
-            changes = [_compare(item, overwrite) for item in items]
-            receipt = Publication(dry_run=dry_run, overwrite=overwrite, changes=changes, files=[])
-            if dry_run:
-                return receipt
-            conflicts = [f"{c.path}: {c.reason}" for c in changes if c.status == "conflict"]
-            if conflicts:
-                raise ToolError("No files written. " + "\n".join(conflicts))
-            changed = [file for file, change in zip(staged, changes, strict=True) if change.status != "unchanged"]
-            publish_files(changed)
-            receipt.files = [str(file.target) for file in changed]
-            return receipt
+    pending = []
+    for item, change in zip(items, changes, strict=True):
+        if dry_run or change.status == "unchanged":
+            if png_encoding == "indexed" and isinstance(item, Texture):
+                require_indexable(item.image)
+        else:
+            pending.append(item)
+
+    if pending:
+        _publish_changes(pending, png_encoding)
+        receipt.files = [str(item.target) for item in pending]
+    return receipt
+
+
+def _publish_changes(items: list[Texture | Definition], encoding: PngEncoding) -> None:
+    try:
+        with tempfile.TemporaryDirectory(prefix="aseprite-static-") as work:
+            staged = []
+            for index, item in enumerate(items):
+                output = Path(work) / f"{index}{item.target.suffix}"
+                if isinstance(item, Texture):
+                    item.image.save(output, format="PNG")
+                    if encoding != "default":
+                        apply_png_encoding(output, encoding)
+                    with Image.open(output) as png:
+                        if png.size != item.image.size:
+                            raise ToolError(f"Invalid staged dimensions for {item.target}")
+                        png.verify()
+                else:
+                    output.write_text(json.dumps(item.document, indent=2) + "\n", encoding="utf-8")
+                staged.append(FileReplacement(output, item.target))
+            publish_files(staged)
+    except OSError as exc:
+        raise ToolError(f"Could not stage export: {exc}") from exc

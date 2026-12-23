@@ -1,10 +1,8 @@
 from typing import Annotated
 
-from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.colors import parse_hex_color
-from ..core.commands import parse_pixel_xy
+from ..core.colors import hex_rgba
 from ..core.contracts import FrameIndex, LayerRef, NonEmptyStr, Pixels, PositiveInt, TilePlacement, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
 from ..core.operations import run_operation
@@ -27,8 +25,6 @@ async def create_tilemap_layer(filename: str = "", *, layer_name: NonEmptyStr, t
         tile_height: Tile height in pixels
     """
     filename = prepare_filename(filename)
-    if tile_width <= 0 or tile_height <= 0:
-        raise ToolError("Tile dimensions must be > 0")
 
     execution = await execute_edit_operation(
         "create_tilemap_layer", {"layer_name": layer_name, "tile_width": tile_width, "tile_height": tile_height}, filename,
@@ -54,22 +50,10 @@ async def draw_on_tile(filename: str = "", *, layer_name: LayerRef, tile_index: 
         pixels: Tile-local x/y and RGB or RGBA hex colour for each pixel.
     """
     filename = prepare_filename(filename)
-    if tile_index < 1:
-        raise ToolError("tile_index must be >= 1 (tile 0 is the reserved empty tile)")
 
-    prepared_pixels = []
-    for pixel in pixels:
-        rgba = parse_hex_color(pixel.get("color", ""))
-        if rgba is None:
-            raise ToolError(f"Invalid color value: {pixel.get('color')}")
-        r, g, b, a = rgba
-        xy = parse_pixel_xy(pixel)
-        if xy is None:
-            raise ToolError(f"Invalid pixel coordinates: x={pixel.get('x')!r}, "
-                f"y={pixel.get('y')!r} — must be integers")
-        x, y = xy
-        prepared_pixels.append({"x": x, "y": y, "rgba": (r, g, b, a)})
-
+    prepared_pixels = [
+        {"x": pixel["x"], "y": pixel["y"], "rgba": hex_rgba(pixel["color"])} for pixel in pixels
+    ]
     execution = await execute_edit_operation(
         "draw_on_tile", {"layer_name": layer_name, "tile_index": tile_index, "pixels": prepared_pixels}, filename,
     )

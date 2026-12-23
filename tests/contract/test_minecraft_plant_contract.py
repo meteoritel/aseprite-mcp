@@ -29,6 +29,11 @@ def _search(session, query: str, **options):
 
 def test_discovery_contracts_distinctions_and_exclusive_frame_selectors(plant_session, tmp_path):
     for query, expected in [
+        ("预览植物", "review_minecraft_plant"),
+        ("审阅作物", "review_minecraft_plant"),
+        ("仅更新贴图", "export_static_textures"),
+        ("更新单个槽位", "export_static_textures"),
+        ("更新贴图", "export_static_textures"),
         ("审阅植株", "review_minecraft_plant"),
         ("merge projects as frames", "merge_sprites_as_frames"),
         ("merge sprites", "merge_sprites_as_frames"),
@@ -46,6 +51,16 @@ def test_discovery_contracts_distinctions_and_exclusive_frame_selectors(plant_se
         page = _search(plant_session, query)["data"]
         assert page["tools"][0]["name"] == expected, (query, page)
 
+    for query in ("minecraft", "minecraft block", "minecraft 方块", "export minecraft", "方块贴图",
+                  "3D预览", "立体预览", "3d preview"):
+        page = _search(plant_session, query)["data"]
+        assert page["match_kind"] == "ambiguous", (query, page)
+        tools = {item["name"] for item in page["tools"]}
+        if "预览" in query or "preview" in query:
+            assert {"review_minecraft_block", "review_minecraft_plant"} <= tools
+        else:
+            assert "export_minecraft_block" in tools
+
     family = _search(plant_session, "minecraft 作物")["data"]
     assert family["match_kind"] == "ambiguous"
     names = {item["name"] for item in family["tools"]}
@@ -59,9 +74,9 @@ def test_discovery_contracts_distinctions_and_exclusive_frame_selectors(plant_se
     assert export_def["invocation"] == "call_tool" and export_def["effect"] == "write_artifact"
     assert review_def["exclusive_constraints"] == [["frame_index", "tag_name"]]
     assert export_def["exclusive_constraints"] == [["frame_index", "tag_name"]]
-    assert "png_encoding" not in export_def["inputSchema"]["properties"]
+    assert "png_encoding" in export_def["inputSchema"]["properties"]
     assert set(export_def["inputSchema"]["required"]) == {"model_template", "block_id", "output_directory"}
-    assert "not" in export_def["distinction"].lower() and "not" in texture_def["distinction"].lower()
+    assert "growth stages" in export_def["distinction"] and "looping" in texture_def["distinction"]
 
     # Exclusive frame selectors fail before project lookup on both tools.
     missing = str(tmp_path / "missing.aseprite")
@@ -196,3 +211,17 @@ def test_square_png_wall_review_reports_projection_scale_and_no_native_delivery(
     projected_span = 3 * (3 ** 0.5 / 2) + 4 * (2 ** 0.5 / 4)
     assert wall["scale"] == pytest.approx(624 / (32 * projected_span))
     assert all("export" not in step["args"].get("name", "") for step in result["next"])
+
+
+def test_block_selectors_and_review_effect(plant_session):
+    block, = _search(plant_session, "review_minecraft_block", detail="full")["data"]["tools"]
+    assert block["category"] == "minecraft" and "save_preview_to" in block["effect_note"]
+    static, = _search(plant_session, "export_static_textures", detail="full")["data"]["tools"]
+    for key, value in (("frame_index", 1), ("frame_indices", [1]), ("tag_name", "growth")):
+        assert any(set(group) == {"block_template", key} for group in static["exclusive_constraints"])
+        reply = call(*plant_session, "call_tool", {
+            "name": "export_static_textures", "arguments": {
+                "block_template": "cube_all", key: value, "output_directory": "output", "filename_pattern": "test.png",
+            },
+        })
+        assert reply["isError"] and "block_template" in reply["content"][0]["text"]

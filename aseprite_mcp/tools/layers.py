@@ -1,6 +1,5 @@
 from typing import Literal
 
-from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.contracts import LayerRef, NonEmptyStr, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
@@ -70,7 +69,7 @@ async def rename_layer(filename: str = "", *, layer_name: LayerRef, new_name: No
     return edit_output(f"Layer '{layer_name}' renamed to '{new_name}' in {filename}", filename, execution, None)
 
 
-async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name: str = "", group: LayerRef = "") -> ToolOutput[EditReceipt]:
+async def duplicate_layer(filename: str = "", *, layer_name: LayerRef, new_name: str = "", group: LayerRef | None = None) -> ToolOutput[EditReceipt]:
     """Duplicate a layer with all its cels across every frame.
 
     The copy inherits the source's opacity and blend mode. By default it is
@@ -108,8 +107,6 @@ async def reorder_layer(filename: str = "", *, layer_name: LayerRef, position: P
         position: Target stack position, 1-based where 1 is the bottom layer
     """
     filename = prepare_filename(filename)
-    if position < 1:
-        raise ToolError("Position must be >= 1")
 
     execution = await execute_edit_operation(
         "reorder_layer",

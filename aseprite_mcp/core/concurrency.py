@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 import os
 from pathlib import Path
@@ -157,10 +157,6 @@ def lock_frame_review(args: Mapping[str, Any]) -> ResourceLocks:
     ])
 
 
-def lock_onion_skin(args: Mapping[str, Any]) -> ResourceLocks:
-    return _merge_locks([(_canonical_key(args["filename"]), False), _preview_lock(args["output_filename"])])
-
-
 def lock_contact_sheet(args: Mapping[str, Any]) -> ResourceLocks:
     filenames = args["filenames"]
     if filenames:
@@ -214,12 +210,9 @@ def lock_export(args: Mapping[str, Any]) -> ResourceLocks:
 
 
 def lock_gui_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
-    locks = lock_export(args)
-    root = _canonical_key(args["output_directory"], allow_active=False)
-    if root and root != _INVALID_KEY:
-        for target in args["targets"]:
-            locks.extend((os.path.normcase(str(path.resolve())), True) for path in target.output_paths(Path(root)))
-    return _merge_locks(locks)
+    root = Path(resolve_path(args["output_directory"]))
+    outputs = [path for target in args["targets"] for path in target.output_paths(root)]
+    return _merge_locks(lock_read(args) + _artifact_keys(outputs, read_only=args["dry_run"]))
 
 
 def lock_plant_review(args: Mapping[str, Any]) -> ResourceLocks:
@@ -228,7 +221,7 @@ def lock_plant_review(args: Mapping[str, Any]) -> ResourceLocks:
         _preview_lock(args["save_preview_to"]),
     ]
     resource_root = args.get("resource_root")
-    if isinstance(resource_root, str) and resource_root:
+    if resource_root:
         locks.append((_canonical_key(resource_root, allow_active=False), False))
     return _merge_locks(locks)
 
@@ -237,16 +230,16 @@ def lock_minecraft_texture(args: Mapping[str, Any]) -> ResourceLocks:
     target = _canonical_key(args["output_filename"], allow_active=False)
     if not target.endswith(".png"):
         target += ".png"
-    return _merge_locks([*lock_read(args), (target, True), (target + ".mcmeta", True)])
+    write = not args["dry_run"]
+    return _merge_locks([*lock_read(args), (target, write), (target + ".mcmeta", write)])
 
 
 def lock_slice_textures(args: Mapping[str, Any]) -> ResourceLocks:
-    root = Path(_canonical_key(args["output_directory"], allow_active=False))
-    targets = [*lock_read(args)]
-    for name in args["slice_names"]:
-        png = os.path.normcase(str((root / f"{name}.png").resolve()))
-        targets.extend(((png, True), (png + ".mcmeta", True)))
-    return _merge_locks(targets)
+    root = Path(resolve_path(args["output_directory"]))
+    targets = [root / f"{name}.png" for name in args["slice_names"]]
+    if args["emit_mcmeta"] == "always":
+        targets += [path.with_suffix(".png.mcmeta") for path in targets]
+    return _merge_locks(lock_read(args) + _artifact_keys(targets, read_only=args["dry_run"], sidecars=True))
 
 
 def lock_group_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
@@ -321,6 +314,7 @@ class ResourceLockManager:
                 lock.release(is_write)
                 self._return(key)
 
+
 class ExpandedPlan(Exception):
     """Retry a read-only preparation when more resources must be acquired in order."""
 
@@ -328,35 +322,41 @@ class ExpandedPlan(Exception):
         self.plan = plan
 
 
-_schedule = ContextVar[tuple[ResourceLockManager, ResourceLocks] | None]("schedule", default=None)
+_schedule = ContextVar[tuple[ResourceLockManager, ResourceLocks, AsyncExitStack] | None]("schedule", default=None)
 
 
 @asynccontextmanager
 async def scheduled_resources(manager: ResourceLockManager, plan: ResourceLocks):
-    async with manager.acquire(plan):
-        token = _schedule.set((manager, plan))
+    async with manager.acquire(plan), AsyncExitStack() as additions:
+        token = _schedule.set((manager, plan, additions))
         try:
             yield
         finally:
             _schedule.reset(token)
 
 
-@asynccontextmanager
-async def artifact_locks(paths: list[Path], *, read_only: bool = False, sidecars: bool = False):
-    """Resolve dynamic outputs before the first write. Never wait out of order."""
-    schedule = _schedule.get()
-    if schedule is None:
-        yield
-        return
-
-    manager, current = schedule
+def _artifact_keys(paths: list[Path], *, read_only: bool, sidecars: bool = False) -> ResourceLocks:
     requested = [(os.path.normcase(str(path.resolve())), not read_only) for path in paths]
     if sidecars:
         requested.extend(
             (os.path.normcase(str(Path(str(path) + ".mcmeta").resolve())), False)
             for path in paths if path.suffix.lower() == ".png"
         )
+    return requested
+
+
+async def reserve_artifacts(paths: list[Path], *, read_only: bool = False, sidecars: bool = False) -> None:
+    """Extend the current call's locks before sampling or publication, without waiting out of order."""
+    schedule = _schedule.get()
+    if schedule is None:
+        return
+
+    manager, current, additions = schedule
+    requested = _artifact_keys(paths, read_only=read_only, sidecars=sidecars)
     complete = _merge_locks(current + requested)
+    if complete == current:
+        return
+
     held = dict(current)
     additional = [(key, write) for key, write in complete if key not in held]
     upgrade = any(write and held.get(key) is False for key, write in complete)
@@ -364,5 +364,5 @@ async def artifact_locks(paths: list[Path], *, read_only: bool = False, sidecars
         raise ExpandedPlan(complete)
 
     # No competing owner or waiter. Acquiring uncontended locks does not suspend the task.
-    async with manager.acquire(additional):
-        yield
+    await additions.enter_async_context(manager.acquire(additional))
+    _schedule.set((manager, complete, additions))

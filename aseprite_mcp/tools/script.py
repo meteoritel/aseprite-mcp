@@ -1,19 +1,16 @@
 from asyncio import to_thread
 from hashlib import file_digest
-from typing import Annotated
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult
 
 from ..core.commands import AsepriteCommand
-from ..core.contracts import NonEmptyStr, ToolOutput, image_tool_result
+from ..core.contracts import NonEmptyStr, ToolOutput
 from ..core.editing import execute_managed_script, native_project_path
-from ..core.frame_review import EditReview, EditReviewResult, ReviewWarning, WriteStatus, edit_and_sample, prepare_edit_review, review_after_write
+from ..core.frame_review import EditReview, EditReviewResult, ReviewWarning, edit_and_sample, prepare_edit_review, review_after_write
 from ..core.results import ScriptOutput
-from ..core.review_snapshots import ReviewSnapshots
+from ..core.session import Session
 from ..core.state import get_active_file, prepare_filename
-from ..core.workflow import build_next_steps
 
 
 class ReviewedScriptOutput(ScriptOutput, EditReviewResult):
@@ -31,8 +28,8 @@ async def run_lua_script(
     *,
     auto_save: bool = False,
     review: EditReview | None = None,
-    ctx: Context[ReviewSnapshots] | None = None,
-) -> Annotated[CallToolResult, ToolOutput[ScriptOutput | ReviewedScriptOutput]]:
+    ctx: Context[Session] | None = None,
+) -> ToolOutput[ScriptOutput | ReviewedScriptOutput]:
     """Execute Aseprite Lua in batch mode when no dedicated MCP tool fits (check `search_tools` first).
 
     API reference: https://www.aseprite.org/api/.
@@ -56,14 +53,14 @@ async def run_lua_script(
     else:
         target = prepare_filename(filename) if filename else get_active_file()
 
-    cache = ctx.request_context.lifespan_context if ctx is not None else None
+    cache = ctx.request_context.lifespan_context.snapshots if ctx is not None else None
     prepared_review = prepare_edit_review(target, review, cache) if review is not None else None
     summary = "Run lua script completed"
     if auto_save and prepared_review is not None:
         execution, reviewed, images = await edit_and_sample(
             prepared_review, lambda options: execute_managed_script(script, target, review=options),
         )
-        return _reviewed_output(target, review, summary, execution.stdout, reviewed, images)
+        return _reviewed_output(target, summary, execution.stdout, reviewed, images)
     if auto_save:
         stdout = (await execute_managed_script(script, target)).stdout
     elif prepared_review is not None:
@@ -84,30 +81,15 @@ async def run_lua_script(
             raise
 
     if prepared_review is None:
-        script_data = ScriptOutput(stdout=stdout)
-        return image_tool_result(
-            ToolOutput(
-                summary=summary,
-                data=script_data,
-                next=build_next_steps("run_lua_script", arguments={"filename": target}, data=script_data),
-            ),
-            [],
-        )
+        return ToolOutput(summary=summary, data=ScriptOutput(stdout=stdout))
     reviewed, images = await review_after_write(prepared_review, status)
     if status == "unchanged":
         reviewed.warnings.append(ReviewWarning(
             code="unchanged_on_disk", message="The target file has identical contents after execution. Check the script's save call if you expected an edit.",
         ))
-    return _reviewed_output(target, review, summary, stdout, reviewed, images)
+    return _reviewed_output(target, summary, stdout, reviewed, images)
 
 
-def _reviewed_output(target, review, summary, stdout, reviewed, images):
+def _reviewed_output(target, summary, stdout, reviewed, images):
     reviewed_data = ReviewedScriptOutput(filename=target, stdout=stdout, **dict(reviewed))
-    return image_tool_result(
-        ToolOutput(
-            summary=summary,
-            data=reviewed_data,
-            next=build_next_steps("run_lua_script", arguments={"filename": target, "review": review}, data=reviewed_data),
-        ),
-        images,
-    )
+    return ToolOutput(summary=summary, data=reviewed_data, pngs=images)

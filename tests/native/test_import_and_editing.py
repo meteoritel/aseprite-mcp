@@ -15,7 +15,9 @@ from aseprite_mcp.tools import (
     animation, canvas, drawing, export, fx, layers, native_fx, palette, pixel_read, quality, scene,
     selection, slices, sprite_map, text, tilemap,
 )
+from aseprite_mcp.core.contracts import Region
 from support import (
+    layer_groups, map_edits, sprite_rules,
     FIXTURE_GLYPHS, call, connected_server, digest, failure, frame_image, paint, payload, run,
     write_indexed_png,
 )
@@ -278,12 +280,12 @@ def test_batch_maps_report_each_patch_and_only_publish_net_changes(tmp_path):
     project = str(tmp_path / "maps.aseprite")
     run(canvas.create_canvas(6, 2, filename=project, initial_layers=["Parchment", "Lock"]))
     pal = {"A": "#112233"}
-    result = payload(run(sprite_map.draw_sprite_maps(filename=project, palette=pal, maps=[
+    result = payload(run(sprite_map.draw_sprite_maps(filename=project, palette=pal, maps=map_edits([
         {"layer_name": "Parchment", "frame_index": 1, "rows": ["..."]},
         {"layer_name": "Lock", "frame_index": 1, "x": 1, "y": 0, "rows": ["A"]},
         {"layer_name": "Lock", "frame_index": 1, "x": 1, "y": 0, "rows": ["A"]},
         {"layer_name": "Lock", "frame_index": 1, "x": 9, "y": 0, "rows": ["A"]},
-    ])))
+    ]))))
     assert result["write_status"] == "committed"
     assert [patch["status"] for patch in result["patches"]] == [
         "transparent_skipped", "changed", "identical", "outside_canvas",
@@ -294,28 +296,28 @@ def test_batch_maps_report_each_patch_and_only_publish_net_changes(tmp_path):
     assert result["patches"][3]["outside_canvas"] == 1 and not result["patches"][3]["structural_changes"]
 
     before = digest(project)
-    repeated = payload(run(sprite_map.draw_sprite_maps(filename=project, palette=pal, maps=[
+    repeated = payload(run(sprite_map.draw_sprite_maps(filename=project, palette=pal, maps=map_edits([
         {"layer_name": "Parchment", "frame_index": 1, "rows": ["..."]},
         {"layer_name": "Lock", "frame_index": 1, "x": 1, "y": 0, "rows": ["A"]},
-    ])))
+    ]))))
     assert repeated["write_status"] == "unchanged"
     assert [patch["status"] for patch in repeated["patches"]] == ["transparent_skipped", "identical"]
     assert digest(project) == before
 
-    erased = payload(run(sprite_map.draw_sprite_maps(filename=project, palette=pal, maps=[
+    erased = payload(run(sprite_map.draw_sprite_maps(filename=project, palette=pal, maps=map_edits([
         {"layer_name": "Lock", "frame_index": 1, "x": 1, "y": 0, "rows": ["."], "erase_transparent": True},
-    ])))
+    ]))))
     assert erased["patches"][0]["status"] == "changed" and erased["patches"][0]["changed_pixels"] == 1
     readback = payload(run(sprite_map.get_sprite_map(
-        filename=project, layer_name="Lock", frame_index=1, x=1, y=0, width=1, height=1,
+        filename=project, layer_name="Lock", frame_index=1, region=Region(x=1, y=0, width=1, height=1),
     )))
     assert readback["rows"] == ["."]
 
     before = digest(project)
-    cancelled = payload(run(sprite_map.draw_sprite_maps(filename=project, palette={"B": "#ABCDEF"}, maps=[
+    cancelled = payload(run(sprite_map.draw_sprite_maps(filename=project, palette={"B": "#ABCDEF"}, maps=map_edits([
         {"layer_name": "Lock", "frame_index": 1, "x": 2, "y": 0, "rows": ["B"]},
         {"layer_name": "Lock", "frame_index": 1, "x": 2, "y": 0, "rows": ["."], "erase_transparent": True},
-    ])))
+    ]))))
     assert [patch["status"] for patch in cancelled["patches"]] == ["changed", "changed"]
     assert cancelled["write_status"] == "unchanged"
     assert digest(project) == before
@@ -327,7 +329,7 @@ def test_batch_palette_only_change_persists_new_palette_on_disk_without_changing
     run(sprite_map.draw_sprite_maps(
         filename=project,
         palette={"P": "#405060"},
-        maps=[{"layer_name": "ink", "frame_index": 1, "x": 1, "y": 2, "rows": ["P"]}],
+        maps=map_edits([{"layer_name": "ink", "frame_index": 1, "x": 1, "y": 2, "rows": ["P"]}]),
     ))
     pixels_before = frame_image(project, 1, tmp_path).tobytes()
     digest_before = digest(project)
@@ -336,7 +338,7 @@ def test_batch_palette_only_change_persists_new_palette_on_disk_without_changing
         filename=project,
         palette={"A": "#AABBCC", "B": "#112233"},
         sync_palette=True,
-        maps=[{"layer_name": "ink", "frame_index": 1, "rows": ["."]}],
+        maps=map_edits([{"layer_name": "ink", "frame_index": 1, "rows": ["."]}]),
     )))
     assert result["write_status"] == "committed" and result["palette_changed"] is True
     assert result["patches"][0]["status"] == "transparent_skipped"
@@ -363,10 +365,10 @@ def test_palette_merge_workspace_creation_and_layer_groups_in_single_process(tmp
         filename=str(project),
         palette={"A": "#112233", "B": "#44556680"},
         sync_palette=True,
-        maps=[
+        maps=map_edits([
             {"layer_name": "back", "frame_index": 1, "rows": ["AB"]},
             {"layer_name": "front", "frame_index": 1, "rows": [".C"], "palette": {"C": "#778899"}},
-        ],
+        ]),
     ))
     assert observed == {"processes": 1, "commits": 1}
     assert payload(run(palette.get_palette(filename=str(project)))) == ["#112233", "#445566", "#778899"]
@@ -377,10 +379,10 @@ def test_palette_merge_workspace_creation_and_layer_groups_in_single_process(tmp
         filename=str(layered),
         rows=["AB"],
         palette={"A": "#AA1122", "B": "#33BB44"},
-        layers=[
+        layers=sprite_rules([
             {"name": "base", "mapping": {"A": "A", "B": "A"}},
             {"name": "top", "mapping": {"B": "B"}},
-        ],
+        ]),
         sync_palette=True,
     ))
     assert observed["processes"] == 1
@@ -391,10 +393,10 @@ def test_palette_merge_workspace_creation_and_layer_groups_in_single_process(tmp
     grouped = payload(run(canvas.create_canvas(
         16, 32, filename=str(armor),
         initial_layers=["bg"],
-        layer_groups=[
+        layer_groups=layer_groups([
             {"name": "helmet", "layers": ["base", "outline"]},
             {"name": "armor", "layers": ["trim"], "groups": [{"name": "chest", "layers": ["base"]}]},
-        ],
+        ]),
     )))
     assert observed == {"processes": 1, "commits": 1}
     assert grouped["layer_paths"] == [
@@ -404,10 +406,10 @@ def test_palette_merge_workspace_creation_and_layer_groups_in_single_process(tmp
     run(sprite_map.draw_sprite_maps(
         filename=str(armor),
         palette={"A": "#f4e6d6", "B": "#6dc2ca"},
-        maps=[
+        maps=map_edits([
             {"layer_name": ["helmet", "base"], "frame_index": 1, "x": 4, "y": 4, "rows": ["AA"]},
             {"layer_name": ["armor", "chest", "base"], "frame_index": 1, "x": 4, "y": 20, "rows": ["BB"]},
-        ],
+        ]),
     ))
     run(fx.outline_cel(filename=str(armor), layer_name=["helmet", "base"], frame_index=1, color="#554455"))
     img = frame_image(str(armor), 1, tmp_path)
@@ -477,7 +479,7 @@ def test_initialized_canvas_request_palette_and_create_layered_sprite_over_stdio
         assert receipt["layer_paths"] == [[rule["name"]] for rule in rules]
         assert Path(receipt["filename"]) == target
 
-        base = invoke("get_sprite_map", layer_name=["base"], x=0, y=0, width=3, height=2, palette=layered_palette)
+        base = invoke("get_sprite_map", layer_name=["base"], region=dict(x=0, y=0, width=3, height=2), palette=layered_palette)
         assert base["rows"] == ["AA.", "..."]
         expected = (
             (170, 68, 17, 255), (255, 204, 136, 255), (0, 0, 0, 0),
@@ -514,7 +516,7 @@ def test_ordered_batch_uses_one_process_and_commit_and_preserves_on_failure(new_
         {"layer_name": "top", "frame_index": 2, "rows": ["BB"], "palette": {"B": "#00ff00"}},
         {"layer_name": ["base"], "frame_index": 1, "rows": [".C"], "palette": {"C": "#0000ff"}, "erase_transparent": True, "create_if_missing": False},
     ]
-    receipt = payload(run(sprite_map.draw_sprite_maps(filename=filename, maps=maps)))
+    receipt = payload(run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits(maps))))
     assert observed == {"processes": 1, "commits": 1}
     assert receipt["layer_paths"] == [["base"], ["top"]]
     image = frame_image(filename, 1, tmp_path)
@@ -526,7 +528,7 @@ def test_ordered_batch_uses_one_process_and_commit_and_preserves_on_failure(new_
         ([{"layer_name": "empty", "frame_index": 1, "rows": ["."], "palette": {}},
           {"layer_name": "empty", "frame_index": 1, "rows": ["A"], "palette": {"A": "#fff"}, "create_if_missing": False}], "maps[1]"),
     ]:
-        assert diagnostic in failure(sprite_map.draw_sprite_maps(filename=filename, maps=invalid))
+        assert diagnostic in failure(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits(invalid)))
         assert digest(filename) == before
     assert not list(tmp_path.glob(".aseprite-edit-*"))
 
@@ -537,16 +539,16 @@ def test_literal_layer_names_and_nested_path_read_distinct_pixels(tmp_path):
     path = ["UI", "Button"]
     run(canvas.create_canvas(
         2, 2, filename=str(project), initial_layers=[literal, "null"],
-        layer_groups=[{"name": "UI", "layers": ["Button"]}],
+        layer_groups=layer_groups([{"name": "UI", "layers": ["Button"]}]),
     ))
     # Seed by exact paths so the lookup under test cannot also choose where to write.
     run(sprite_map.draw_sprite_maps(
         filename=str(project), palette={"R": "#ff0000", "G": "#00ff00", "B": "#0000ff"},
-        maps=[
+        maps=map_edits([
             {"layer_name": [literal], "frame_index": 1, "rows": ["R"]},
             {"layer_name": ["null"], "frame_index": 1, "rows": ["G"]},
             {"layer_name": path, "frame_index": 1, "rows": ["B"]},
-        ],
+        ]),
     ))
     original = digest(project)
     with connected_server() as (send, receive):
@@ -569,46 +571,46 @@ def test_batch_keeps_preflight_targets_when_a_new_name_shadows_a_nested_layer(ne
     filename = new_sprite()
     run(canvas.add_group(filename=filename, group_name="art"))
     run(canvas.add_layer(filename=filename, layer_name="ink", group=["art"]))
-    result = payload(run(sprite_map.draw_sprite_maps(filename=filename, maps=[
+    result = payload(run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([
         {"layer_name": ["ink"], "frame_index": 1, "rows": ["A"], "palette": {"A": "#f00"}},
         {"layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#0f0"}},
-    ])))
+    ]))))
     assert result["layer_paths"] == [["ink"], ["art", "ink"]]
     for ref, expected in [(["ink"], "#ff0000"), (["art", "ink"], "#00ff00")]:
-        grid = payload(run(sprite_map.get_sprite_map(filename=filename, layer_name=ref, x=0, y=0, width=1, height=1)))
+        grid = payload(run(sprite_map.get_sprite_map(filename=filename, layer_name=ref, region=Region(x=0, y=0, width=1, height=1))))
         assert list(grid["palette"].values()) == [expected]
 
 
 def test_mirror_erase_and_exact_grid_alpha_round_trip(new_sprite, tmp_path):
     filename = new_sprite(16, 16)
-    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([{
         "layer_name": "ink", "frame_index": 1,
         "rows": ["A..."], "palette": {"A": "#ff0000"}, "mirror_x": True, "erase_transparent": True,
-    }]))
+    }])))
     image = frame_image(filename, 1, tmp_path)
     assert [image.getpixel((x, 0)) for x in range(4)] == [
         (255, 0, 0, 255), (0, 0, 0, 0), (0, 0, 0, 0), (255, 0, 0, 255),
     ]
-    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([{
         "layer_name": "ink", "frame_index": 1, "x": 1, "y": 2,
         "rows": ["ABCD"],
         "palette": {"A": "#ff000001", "B": "#ff00007f", "C": "#ff000080", "D": "#ff0000ff"},
-    }]))
+    }])))
     run(drawing.draw_pixels_at(
         filename=filename, layer_name="ink", frame_index=1,
         pixels=[{"x": 15, "y": 15, "color": "#123456"}],
     ))
     read = payload(run(sprite_map.get_sprite_map(
         filename=filename, layer_name="ink", frame_index=1,
-        x=1, y=2, width=4, height=1, transparent="0",
+        region=Region(x=1, y=2, width=4, height=1), transparent="0",
     )))
     assert read["lossy"] is False and "0" not in read["palette"]
     read["palette"] = {char: colour.replace("ff0000", "00ff00") for char, colour in read["palette"].items()}
-    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([{
         "layer_name": "ink", "frame_index": 1, "x": 1, "y": 2,
         "rows": read["rows"], "palette": read["palette"], "transparent": read["transparent"],
         "erase_transparent": True,
-    }]))
+    }])))
     image = frame_image(filename, 1, tmp_path)
     assert [image.getpixel((x, 2)) for x in range(1, 5)] == [
         (0, 255, 0, 1), (0, 255, 0, 127), (0, 255, 0, 128), (0, 255, 0, 255),
@@ -619,14 +621,14 @@ def test_mirror_erase_and_exact_grid_alpha_round_trip(new_sprite, tmp_path):
 def test_batch_timeline_edits_validate_all_frames_and_layer_paths(tmp_path):
     source = str(tmp_path / "variants.aseprite")
     paths = [["calico", "head"], ["tabby", "head"]]
-    run(canvas.create_canvas(8, 8, filename=source, layer_groups=[
+    run(canvas.create_canvas(8, 8, filename=source, layer_groups=layer_groups([
         {"name": name, "layers": ["head"]} for name, _ in paths
-    ]))
+    ])))
     run(animation.add_frames(filename=source, count=7, duration_ms=100))
-    run(sprite_map.draw_sprite_maps(filename=source, maps=[
+    run(sprite_map.draw_sprite_maps(filename=source, maps=map_edits([
         {"layer_name": path, "frame_index": frame, "x": x, "y": 1, "rows": ["X"]}
         for x, path in zip((1, 4), paths, strict=True) for frame in (3, 4, 6)
-    ], palette={"X": "#ff0000"}))
+    ]), palette={"X": "#ff0000"}))
     durations = [240, 100, 90, 170, 210, 100, 100, 150]
     with connected_server() as (send, receive):
         def extension(name, **arguments):
@@ -677,7 +679,7 @@ def test_frame_copies_cel_isolation_regions_and_create_overwrite(new_sprite, spr
         filename=filename, layer_name="ink", frame_index=2,
         pixels=[{"x": 0, "y": 0, "color": "#0000ff"}],
     ))
-    result = payload(run(animation.copy_frame(filename=filename, source_frame=1, overwrite=False)))
+    result = payload(run(animation.copy_frame(filename=filename, source_frame=1, replace=False)))
     assert result["frame"] == 3
     assert frame_image(filename, 3, tmp_path).tobytes() == frame_image(filename, 1, tmp_path).tobytes()
 
@@ -748,12 +750,12 @@ def test_grouped_copies_ambiguous_paths_quality_repairs_and_cross_project_copy(n
     group = '组/带斜杠:"'
     assert payload(run(canvas.add_group(filename=second, group_name=group)))["layer_paths"] == [[group]]
     for parent in ([group], None):
-        receipt = payload(run(canvas.add_layer(filename=second, layer_name="ink", group=parent or "")))
+        receipt = payload(run(canvas.add_layer(filename=second, layer_name="ink", group=parent)))
         assert receipt["layer_paths"] == ([[group, "ink"]] if parent else [["ink"]])
     run(canvas.add_layer(filename=second, layer_name="literal/ink"))
     maps = [{"layer_name": ref, "frame_index": 1, "rows": ["A"], "palette": {"A": color}}
             for ref, color in [([group, "ink"], "#f00"), (["ink"], "#0f0"), (["literal/ink"], "#00f")]]
-    run(sprite_map.draw_sprite_maps(filename=second, maps=maps))
+    run(sprite_map.draw_sprite_maps(filename=second, maps=map_edits(maps)))
     run(canvas.add_layer(filename=second, layer_name="empty", group=[group]))
     validation = payload(run(quality.validate_scene(filename=second, required_layers=[[group, "empty"], [group, "absent"]])))
     assert validation["missing_layers"] == [[group, "absent"]]
@@ -763,7 +765,7 @@ def test_grouped_copies_ambiguous_paths_quality_repairs_and_cross_project_copy(n
     options = dict(
         filename=second,
         layer_names=[[group, "ink"]],
-        layer_frame_ranges=[{"layer": [group, "ink"], "ranges": [[1, 1]]}],
+        layer_frame_ranges=[quality.LayerFrameRange(layer=[group, "ink"], ranges=[(1, 1)])],
         layer_order=[[group, "empty"], [group, "ink"]],
         out_of_range_action="delete_cels",
     )
@@ -781,7 +783,7 @@ def test_grouped_copies_ambiguous_paths_quality_repairs_and_cross_project_copy(n
     duplicate = payload(run(layers.duplicate_layer(filename=target, layer_name=[group, "final"])))
     assert duplicate["layer_paths"] == [[group, "final copy"]]
     run(canvas.add_layer(filename=target, layer_name="final", group=[group]))
-    assert "Ambiguous" in failure(sprite_map.get_sprite_map(filename=target, layer_name=[group, "final"], x=0, y=0, width=1, height=1))
+    assert "Ambiguous" in failure(sprite_map.get_sprite_map(filename=target, layer_name=[group, "final"], region=Region(x=0, y=0, width=1, height=1)))
 
 
 def test_commit_and_operation_faults_preserve_source_and_clean_staging(new_sprite, tmp_path, monkeypatch):
@@ -886,12 +888,12 @@ def test_packaged_runtime_error_recovery_and_special_paths_over_stdio(tmp_path):
 def test_fx_dither_shadow_outline_geometry_recolor_quantize_and_text(new_sprite, tmp_path, bitmap_font):
     # Dither detail (including offset cel), outline notch/hole, text stamp.
     dither_proj = new_sprite(12, 12)
-    run(sprite_map.draw_sprite_maps(filename=dither_proj, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=dither_proj, maps=map_edits([{
         "layer_name": "ink", "frame_index": 1, "x": 5, "y": 5,
         "rows": ["A..A", "ABAA", "AAAA", "A..A"], "palette": {"A": "#123456", "B": "#00FF0080"},
-    }]))
+    }])))
     run(fx.draw_dither_detail(filename=dither_proj, layer_name="ink", frame_index=1, x=5, y=5, width=4, height=4, color="#FF0000", density=0.5))
-    pixels = payload(run(pixel_read.get_pixels_rect(filename=dither_proj, layer_name="ink", frame_index=1, x=5, y=5, width=4, height=2)))
+    pixels = payload(run(pixel_read.get_pixels_rect(filename=dither_proj, layer_name="ink", frame_index=1, region=Region(x=5, y=5, width=4, height=2))))
     assert [(p["r"], p["g"], p["b"], p["a"]) for p in pixels] == [
         (255, 0, 0, 255), (0, 0, 0, 0), (0, 0, 0, 0), (18, 52, 86, 255),
         (18, 52, 86, 255), (255, 0, 0, 128), (18, 52, 86, 255), (255, 0, 0, 255),
@@ -904,7 +906,7 @@ def test_fx_dither_shadow_outline_geometry_recolor_quantize_and_text(new_sprite,
 
     notch_proj = new_sprite(7, 7)
     rows = [".X.X...", ".XXX...", ".......", ".....X.", "....X.X", ".....X."]
-    run(sprite_map.draw_sprite_maps(filename=notch_proj, maps=[{"layer_name": "soft", "frame_index": 1, "rows": rows, "palette": {"X": "#ffffff"}}]))
+    run(sprite_map.draw_sprite_maps(filename=notch_proj, maps=map_edits([{"layer_name": "soft", "frame_index": 1, "rows": rows, "palette": {"X": "#ffffff"}}])))
     run(fx.outline_cel(notch_proj, layer_name="soft", frame_index=1, inner_notch_color="#78889880"))
     soft_px = payload(run(pixel_read.get_pixel_color(filename=notch_proj, layer_name="soft", frame_index=1, x=2, y=0)))
     assert (soft_px["hex"].lower(), soft_px["a"]) == ("#788898", 128)
@@ -928,7 +930,7 @@ def test_fx_dither_shadow_outline_geometry_recolor_quantize_and_text(new_sprite,
     run(drawing.draw_pixels_at(filename=colour_proj, layer_name="ink", frame_index=1, pixels=[{"x": x, "y": 0, "color": c} for x, c in enumerate(colours)]))
     extracted = payload(run(native_fx.extract_palette(filename=colour_proj, max_colors=8)))
     assert sorted(extracted["colors"]) == ["#000000", "#0000FF", "#00FF00", "#FF0000", "#FFFF00"]
-    run(native_fx.invert_colors(filename=colour_proj, layer_name="ink", frame_index=1, width=-1, height=1))
+    run(native_fx.invert_colors(filename=colour_proj, layer_name="ink", frame_index=1))
     run(fx.replace_color(filename=colour_proj, layer_name="ink", frame_index=1, from_color="#00ffff", to_color="#123456", tolerance=0))
     assert frame_image(colour_proj, 1, tmp_path).getpixel((1, 0)) == (18, 52, 86, 255)
 
@@ -1012,7 +1014,7 @@ def test_geometry_shadow_recolor_quantize_cleanup_and_import_transforms_over_std
                frame_index=1, x=1, y=5, target_width=6, target_height=2, chroma_key="#0AC80A",
                alpha_threshold=100, preserve_alpha=False)
         rect = invoke("call_tool", name="get_pixels_rect", arguments={
-            "filename": str(variants), "layer_name": "import", "frame_index": 1, "x": 1, "y": 5, "width": 6, "height": 1,
+            "filename": str(variants), "layer_name": "import", "frame_index": 1, "region": {"x": 1, "y": 5, "width": 6, "height": 1},
         })
         assert [(p["r"], p["g"], p["b"], p["a"]) for p in rect] == [
             (10, 200, 10, 0), (10, 200, 10, 0), (255, 20, 30, 255), (255, 20, 30, 255), (2, 20, 240, 0), (2, 20, 240, 0),
@@ -1043,7 +1045,7 @@ def test_tilemap_slices_and_ui_bevel_nine_slice_tile_and_stretch(new_sprite, spr
     }
     assert payload(run(tilemap.get_tile_at(filename=terrain_file, layer_name="terrain", frame_index=1, col=1, row=0)))["tile_index"] == 2
     original_terrain = digest(terrain_file)
-    assert "get_tile_at" in failure(pixel_read.get_pixels_rect(filename=terrain_file, layer_name="terrain", frame_index=1, x=0, y=0, width=1, height=1))
+    assert "get_tile_at" in failure(pixel_read.get_pixels_rect(filename=terrain_file, layer_name="terrain", frame_index=1, region=Region(x=0, y=0, width=1, height=1)))
     assert "out of range" in failure(tilemap.set_tiles(filename=terrain_file, layer_name="terrain", frame_index=1, tiles=[{"col": 0, "row": 0, "tile_index": 99}]))
     assert digest(terrain_file) == original_terrain
 
@@ -1093,3 +1095,19 @@ def test_tilemap_slices_and_ui_bevel_nine_slice_tile_and_stretch(new_sprite, spr
         filename=str(target), layer_name="window", frame_index=1,
         x=0, y=0, width=4, height=4, slice_name="box", source_filename=str(template),
     ))
+
+
+def test_linear_tween_and_reordered_static_frames(animated_project, tmp_path):
+    run(animation.tween_cel_positions_eased(
+        filename=animated_project, layer_name="ink", start_frame=1, end_frame=4,
+        start_x=0, start_y=3, end_x=6, end_y=0, easing="linear",
+    ))
+    output = tmp_path / "timing"
+    result = payload(run(export.export_static_textures(
+        filename=animated_project, output_directory=str(output), frame_indices=[3, 2],
+        filenames=["blue.png", "green.png"],
+    )))
+    assert [entry["frame_index"] for entry in result["textures"]] == [3, 2]
+    for name, pos, color in [("blue", (4, 1), (0, 0, 255, 255)), ("green", (2, 2), (0, 255, 0, 255))]:
+        with Image.open(output / f"{name}.png") as png:
+            assert png.getpixel(pos) == color

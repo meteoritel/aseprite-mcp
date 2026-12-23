@@ -11,6 +11,15 @@ from .tool_catalog import TOOL_CATALOG, Effect, ToolSpec
 from .tool_search import MatchKind, SearchEntry, rank_tools
 
 
+CATEGORY_EXAMPLES = (
+    "create_atlas_project", "draw_geometry", "create_layered_sprite", "duplicate_layer",
+    "set_frame_durations", "merge_sprites_as_frames", "apply_palette_preset", "get_pixels_rect",
+    "compare_frames", "render_onion_skin", "inspect_pixel_quality", "crop_canvas", "copy_region",
+    "apply_dither_pattern", "outline_native", "create_slice", "set_tiles", "draw_text",
+    "export_spritesheet", "review_minecraft_block", "start_preview_server",
+)
+
+
 type Detail = Literal["brief", "call", "full"]
 
 
@@ -96,11 +105,11 @@ def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]
         kind, matches = rank_tools(index, query, category)
         confident = kind in ("exact", "intent") and offset == 0
         view = detail
-        summary = "Check match_kind and distinction before picking a tool. Call direct tools by name and extensions via call_tool(name=..., arguments=...)."
+        summary = "Use invocation to choose direct or call_tool."
         if kind == "fallback":
-            summary = "No confident match (match_kind='fallback'). Check distinction, output format, and layer preservation before calling."
+            summary = "No confident match. Check distinction or refine the query."
         elif kind == "ambiguous":
-            summary = "Multiple candidates match (match_kind='ambiguous'). Compare distinction, output format, and layer preservation before picking."
+            summary = "Compare distinction and effect, then choose an exact tool name."
         if detail == "call":
             if confident:
                 matches = matches[:1]
@@ -143,12 +152,8 @@ def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]
             )
         return await tools[name].run(arguments, ctx, convert_result=True)
 
-    category_examples = {}
-    for spec in TOOL_CATALOG.values():
-        if spec.tier == "extension":
-            category_examples.setdefault(spec.category, spec.name)
     categories_hint = "Extension categories: " + ", ".join(
-        f"{category} ({tool_name})" for category, tool_name in category_examples.items()
+        f"{TOOL_CATALOG[name].category} ({name})" for name in CATEGORY_EXAMPLES
     ) + "."
     summary, rest = search_tools.__doc__.split("\n", 1)
     search_description = f"{summary}\n\n        {categories_hint}\n{rest}"

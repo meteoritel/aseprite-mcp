@@ -14,7 +14,7 @@ pytestmark = pytest.mark.native
 @pytest.fixture(scope="module")
 def invoke():
     with connected_server() as session:
-        def request(name, *, error=None, **args):
+        def request(name, *, error=None, envelope=False, **args):
             if name in ("draw_sprite_maps", "create_canvas", "review_frame", "get_sprite_info"):
                 reply = call(*session, name, args)
             else:
@@ -23,7 +23,8 @@ def invoke():
                 assert reply["isError"] and error in reply["content"][0]["text"], reply
                 return
             assert not reply["isError"], reply["content"][0]["text"]
-            return reply["structuredContent"]["data"]
+            payload = reply["structuredContent"]
+            return payload if envelope else payload["data"]
         yield request
 
 
@@ -39,7 +40,11 @@ def test_default_variant_resolves_to_each_marked_face(invoke, tmp_path, template
     filename = str(tmp_path / "press.aseprite")
     root = tmp_path / "pack"
     resource = root / "assets" / "mod"
-    created = invoke("create_minecraft_block", template=template, filename=filename, face_size=4)
+    response = invoke("create_minecraft_block", template=template, filename=filename, face_size=4, envelope=True)
+    created = response["data"]
+    edit = response["next"][0]
+    assert edit["missing_args"] == ["maps"] and "Template only" in edit["when"]
+    assert edit["args"] == {"filename": filename}
     expected = dict(zip(("up", "down", "north", "south", "east", "west"), slots.split(), strict=True))
     assert set(created["slots"]) == set(expected.values())
     colors = {name: 40 + i*25 for i, name in enumerate(created["slots"])}
@@ -77,9 +82,12 @@ def test_default_variant_resolves_to_each_marked_face(invoke, tmp_path, template
             assert all(image.getpixel((x + i*size, y + j*size)) == marker for i in range(3) for j in range(3))
             assert image.getpixel((x + size - 1, y))[0] == colors["up"]
     if template == "orientable_with_bottom":
-        review = invoke("review_minecraft_block", filename=filename, wall_modes=["mixed"])
+        review = invoke("review_minecraft_block", filename=filename, wall_modes=["mixed"],
+                        backgrounds=["light", "#141318"], save_preview_to=str(tmp_path / "views.png"))
         assert "North" in review["previews"][0]["views"][1]
         assert review["previews"][1]["kind"] == "wall-mixed"
+        assert [page["background"] for page in review["previews"]] == ["light", "light", "#141318", "#141318"]
+        assert len({page["saved_preview_png"] for page in review["previews"]}) == 4
 
     args = dict(filename=filename, template=template, block_id="mod:machines/press", output_directory=str(root))
     if template == "orientable_with_bottom":
@@ -112,8 +120,10 @@ def test_default_variant_resolves_to_each_marked_face(invoke, tmp_path, template
         }])
         updated = invoke("export_static_textures", filename=filename, block_template=template,
                          slice_names=["east"], output_directory=str(resource / "textures/block/machines"),
-                         filename_pattern="press_{slice_name}.png", overwrite="textures")
+                         filename_pattern="press_{slice_name}.png", overwrite="textures", png_encoding="indexed")
         assert updated["files"] == [saved["textures"]["east"]["texture_file"]]
+        with Image.open(updated["files"][0]) as image:
+            assert image.mode == "P" and image.convert("RGBA").getpixel((0, 0)) == (171, 205, 239, 255)
         assert digest(model_path) == model_before
 
 
@@ -149,12 +159,18 @@ def test_editable_merge_and_mapped_missing_layers(invoke, tmp_path):
         ])
         sources.append({"filename": project})
     merged = str(tmp_path / "plants.aseprite")
-    result = invoke("merge_sprites_as_frames", sources=sources, filename=merged, tag_name="growth")
+    merged_response = invoke("merge_sprites_as_frames", sources=sources, filename=merged, tag_name="growth", envelope=True)
+    result = merged_response["data"]
+    assert merged_response["next"][0]["tool"] == "review_contact_sheet"
+    assert merged_response["next"][0]["args"] == {"filename": merged, "frame_indices": [1, 2]}
     assert [t["reason"] for t in result["transfers"]] == ["source_cel", "missing_layer", "source_cel", "source_cel"]
     args = dict(source_filename=sources[1]["filename"], target_filename=merged, layer_names=[["plant", "flower"]],
                 source_frame_indices=[1], target_start_frame=3)
     invoke("copy_layers_between_sprites", **args, create_missing_frames=False, error="Target timeline")
-    created = invoke("copy_layers_between_sprites", **args)
+    args.pop("source_frame_indices")
+    copied = invoke("copy_layers_between_sprites", **args, envelope=True)
+    assert copied["next"][0]["args"] == {"filename": merged, "frame_indices": [3]}
+    created = copied["data"]
     assert created["transfers"][0]["action"] == "created"
     args["source_filename"] = sources[0]["filename"]
     assert invoke("copy_layers_between_sprites", **args)["transfers"][0]["action"] == "skipped"

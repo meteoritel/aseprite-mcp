@@ -14,11 +14,10 @@ from ..core.editing import (
     compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path,
     parse_palette_colors,
 )
-from ..core.minecraft_block import BlockTemplate, TEMPLATES
+from ..core.minecraft.block import BlockTemplate, TEMPLATES
 from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
-from ..core.workflow import build_next_steps
 
 
 class _CanvasCreation(ContractModel):
@@ -61,8 +60,6 @@ async def create_atlas_project(
         raise ToolError("Atlas source must be a PNG")
     if Path(filename).resolve() == Path(image_path).resolve():
         raise ToolError("Atlas source and new project must be distinct files")
-    if not regions:
-        raise ToolError("Specify at least one atlas region")
 
     for index, region in enumerate(regions, start=1):
         if any(not segment.strip() for segment in region.layer_path):
@@ -122,6 +119,7 @@ async def create_minecraft_block(
     receipt = BlockCanvas(
         filename=target, template=template, width=width, height=height, face_size=face_size, slots=slots,
         layer_paths=execution.layer_paths, palette_size=created.palette_size if palette else None,
+        first_image_layer=created.first_image_layer,
     )
     notice = anchor_created_project(target)
     return ToolOutput(summary=f"Created {template} at {target} ({notice})", data=receipt)
@@ -154,13 +152,9 @@ async def create_canvas(
         layer_groups: Optional top-level layer groups with nested child layers or subgroups, listed bottom to top (e.g. [{"name": "helmet", "layers": ["base", "shade", "outline"]}]).
         palette: Optional ordered list of hex colors (#RGB, #RGBA, #RRGGBB or #RRGGBBAA) stored as the project palette.
     """
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
     filename = new_project_path(filename)
     if os.path.exists(filename) and not overwrite:
         raise ToolError(f"Project already exists: {filename}; pass overwrite=true to replace it")
-    if palette is not None and not palette:
-        raise ToolError("palette must contain at least one color")
     colors = parse_palette_colors(palette) if palette is not None else None
     layer_tree = compile_canvas_layers(initial_layers, layer_groups)
     execution, creation = await execute_edit_with_data(
@@ -172,17 +166,15 @@ async def create_canvas(
     receipt = CreateCanvasReceipt(
         filename=filename,
         layer_paths=execution.layer_paths,
+        first_image_layer=creation.first_image_layer,
         palette_size=creation.palette_size if palette is not None else None,
     )
     return ToolOutput(
         summary=f"Canvas created: {filename} ({notice}).",
         data=receipt,
-        next=build_next_steps(
-            "create_canvas", arguments={"palette": palette}, data=receipt, initialized_layer=creation.first_image_layer,
-        ),
     )
 
-async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: LayerRef = "") -> ToolOutput[EditReceipt]:
+async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: LayerRef | None = None) -> ToolOutput[EditReceipt]:
     """Add a new layer to the Aseprite file.
 
     Args:
@@ -196,9 +188,9 @@ async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: Layer
     execution = await execute_edit_operation("add_layer", {"layer_name": layer_name, "group": group}, filename)
 
     location = f" inside group '{group}'" if group else ""
-    return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None, tool_name="add_layer")
+    return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None)
 
-async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group: LayerRef = "") -> ToolOutput[EditReceipt]:
+async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group: LayerRef | None = None) -> ToolOutput[EditReceipt]:
     """Add a new, empty group layer.
 
     Combine with add_layer(group=...) / duplicate_layer(group=...) to build a
@@ -215,4 +207,4 @@ async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group
     execution = await execute_edit_operation("add_group", {"group_name": group_name, "parent_group": parent_group}, filename)
 
     location = f" inside '{parent_group}'" if parent_group else ""
-    return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None, tool_name="add_group")
+    return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None)

@@ -13,7 +13,7 @@ from aseprite_mcp.core.pixel_metrics import (
 )
 from aseprite_mcp.core.sprite_grid import compile_layered_sprite, encode_sprite_map
 from aseprite_mcp.tools import palette, sprite_map
-from support import failure, payload, run, verify_aseprite_binary
+from support import failure, map_edits, payload, run, verify_aseprite_binary
 
 pytestmark = pytest.mark.unit
 
@@ -25,10 +25,10 @@ def test_batch_grid_diagnostics_aggregate_errors_majority_width_and_long_excerpt
     err = failure(sprite_map.draw_sprite_maps(
         filename=str(dummy_project),
         palette={"A": "#ff0000", "B": "#00ff00"},
-        maps=[
+        maps=map_edits([
             {"layer_name": "base", "frame_index": 1, "rows": ["AAA", "AAAA", "AAAA", "AAAA"]},
             {"layer_name": "top", "frame_index": 1, "rows": ["AZB", "ABQ"]},
-        ],
+        ]),
     ))
     assert "2 error(s)" in err
     assert 'maps[0] (layer_name="base")' in err
@@ -41,14 +41,14 @@ def test_batch_grid_diagnostics_aggregate_errors_majority_width_and_long_excerpt
     long_err = failure(sprite_map.draw_sprite_maps(
         filename=str(dummy_project),
         palette={"A": "#ff0000"},
-        maps=[{"layer_name": ["base"], "frame_index": 1, "rows": ["A" * 100, "A" * 99]}],
+        maps=map_edits([{"layer_name": ["base"], "frame_index": 1, "rows": ["A" * 100, "A" * 99]}]),
     ))
     assert 'rows[1][75:99] = "' + "A" * 24 + '"' in long_err
     assert "column 99 (first missing cell" in long_err
 
     mirror_err = failure(sprite_map.draw_sprite_maps(
         filename=str(dummy_project),
-        maps=[{"layer_name": "ink", "frame_index": 1, "rows": ["AB"], "palette": {"A": "#f00", "B": "#0f0"}, "mirror_x": True}],
+        maps=map_edits([{"layer_name": "ink", "frame_index": 1, "rows": ["AB"], "palette": {"A": "#f00", "B": "#0f0"}, "mirror_x": True}]),
     ))
     assert "conflicting mirrored colours" in mirror_err.lower()
 
@@ -70,7 +70,7 @@ def test_grid_diagnostics_distinguish_missing_and_replaced_palettes_and_bound_sa
     project = tmp_path / "dummy.aseprite"
     project.touch()
     patch = {"layer_name": ["art", "base"], "frame_index": 3, "rows": ["XY", "X.."]}
-    missing = failure(sprite_map.draw_sprite_maps(filename=str(project), maps=[patch]))
+    missing = failure(sprite_map.draw_sprite_maps(filename=str(project), maps=map_edits([patch])))
     assert 'maps[0] (layer_name=["art", "base"]) frame_index=3' in missing
     assert "rows[0] as reference" in missing and "rows[1] has 3" in missing
     assert "shared top-level palette" in missing and '{"palette": {"X": "#8B5A2B", "Y": "#F2C48D"}}' in missing
@@ -78,7 +78,7 @@ def test_grid_diagnostics_distinguish_missing_and_replaced_palettes_and_bound_sa
 
     many = failure(sprite_map.draw_sprite_maps(
         filename=str(project), palette={"X": "#abc"},
-        maps=[patch | {"palette": {}, "rows": ["XXXXXXYZABC"]}],
+        maps=map_edits([patch | {"palette": {}, "rows": ["XXXXXXYZABC"]}]),
     ))
     assert many.count("Unknown character 'X'") == 1 and "(6 occurrence(s))" in many
     assert "column 4" in many and "column 5" not in many
@@ -192,9 +192,6 @@ def test_path_traversal_pixel_xy_workspace_precedence_and_native_binary_guard(tm
     assert commands.reject_traversal("../escape.aseprite") is not None
     assert commands.reject_traversal(r"sub\..\escape.aseprite") is not None
     assert commands.reject_traversal("foo..bar.aseprite") is None
-    assert commands.parse_pixel_xy({"x": 2, "y": 3}) == (2, 3)
-    assert commands.parse_pixel_xy({"x": True, "y": 3}) is None
-    assert commands.parse_pixel_xy({"x": "2", "y": 3}) is None
 
     preferred, legacy = tmp_path / "preferred", tmp_path / "legacy"
     preferred.mkdir()
@@ -220,10 +217,10 @@ def test_cross_rectangle_readbacks_preserve_distinct_colors_via_local_or_extende
     assert red_map["palette"]["0"] != blue_map["palette"]["0"]
 
     _, local_op = sprite_map._compile_sprite_maps(
-        [
+        map_edits([
             {"layer_name": "base", "frame_index": 1, "x": 0, "y": 0, "rows": red_map["rows"], "palette": red_map["palette"]},
             {"layer_name": "base", "frame_index": 1, "x": 2, "y": 0, "rows": blue_map["rows"], "palette": blue_map["palette"]},
-        ],
+        ]),
         palette=None,
         sync_palette=False,
     )
@@ -235,10 +232,10 @@ def test_cross_rectangle_readbacks_preserve_distinct_colors_via_local_or_extende
     )
     assert extended["rows"] != red_map["rows"]
     _, shared_op = sprite_map._compile_sprite_maps(
-        [
+        map_edits([
             {"layer_name": "base", "frame_index": 1, "x": 0, "y": 0, "rows": red_map["rows"]},
             {"layer_name": "base", "frame_index": 1, "x": 2, "y": 0, "rows": extended["rows"]},
-        ],
+        ]),
         palette=extended["palette"],
         sync_palette=False,
     )
@@ -292,6 +289,8 @@ def test_companion_skill_entrypoint_and_reference_links():
         "references/atlas-and-ui-migration.md",
         "references/animation-and-spritesheets.md",
         "references/minecraft-textures.md",
+        "references/minecraft-blocks.md",
+        "references/static-textures.md",
     }
     actual_references = {f"references/{path.name}" for path in references_dir.glob("*.md")}
     assert actual_references == expected_references

@@ -8,7 +8,7 @@ import pytest
 
 from aseprite_mcp.core import state
 from aseprite_mcp.core.concurrency import ResourceLockManager
-from aseprite_mcp.core.contracts import GuiSpriteTarget
+from aseprite_mcp.core.minecraft.resources import GuiSpriteTarget
 from aseprite_mcp.core.frame_review import EditReview
 from aseprite_mcp.tool_catalog import TOOL_CATALOG
 from support import run
@@ -162,6 +162,7 @@ def test_catalog_lock_planners_sort_multi_file_keys_and_bind_implicit_active_tar
     gui_locks = TOOL_CATALOG["export_minecraft_gui_sprites"].resources({
         "filename": first,
         "output_directory": str(gui_root),
+        "dry_run": False,
         "targets": [GuiSpriteTarget(slice_name="BTN", resource_path="widget/button")],
     })
     assert (normcase(str((gui_root / "widget/button.png").resolve())), True) in gui_locks

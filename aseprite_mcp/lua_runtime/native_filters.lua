@@ -13,7 +13,7 @@ local function apply_filter(args, output, command)
 
     local region = args.region
     if region then
-        sprite.selection = Selection(Rectangle(table.unpack(region)))
+        sprite.selection = Selection(Rectangle(region.x, region.y, region.width, region.height))
     end
     app.transaction(command)
     if region then

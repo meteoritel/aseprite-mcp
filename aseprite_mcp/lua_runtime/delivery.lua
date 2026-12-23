@@ -179,14 +179,25 @@ function delivery.export_slice_project(args, output)
     return saved
 end
 
-function delivery.block_structure()
-    local sprite = assert(app.activeSprite, "Missing source")
-    if sprite.colorMode ~= ColorMode.RGB or #sprite.frames ~= 1 then error("Expected a single-frame RGB block") end
-    local groups = {}
-    for _, layer in ipairs(sprite.layers) do
-        if layer.isGroup then groups[#groups + 1] = layer.name end
+local function match_layout(sprite, layout)
+    local size = sprite.width // layout.columns
+    if size * layout.columns ~= sprite.width or size * layout.rows ~= sprite.height then
+        return nil, string.format("%s requires %dN x %dN", layout.name, layout.columns, layout.rows)
     end
-    return {width=sprite.width, height=sprite.height, slices=slices.list_slices(), groups=groups}
+    local slots = {}
+    for name, origin in pairs(layout.origins) do
+        local slice = slices.find(sprite, name, true)
+        local group = layers.find(sprite, {name})
+        if not slice or not group or not group.isGroup then
+            return nil, layout.name .. " requires one slice and one top-level group named " .. name
+        end
+        local rect = slice.bounds
+        if rect.x ~= origin[1]*size or rect.y ~= origin[2]*size or rect.width ~= size or rect.height ~= size then
+            return nil, layout.name .. " has incorrect bounds for slot " .. name
+        end
+        slots[name] = {rect=rect, group=group}
+    end
+    return {name=layout.name, size=size, slots=slots}
 end
 
 local function inspect_spill(layer, slot, rect, findings)
@@ -217,15 +228,64 @@ end
 
 function delivery.block_snapshot(args)
     local sprite = assert(app.activeSprite, "Missing source")
-    local findings = {}
-    for slot, path in pairs(args.targets) do
-        local rect = slices.require_bounded(sprite, slot).bounds
-        local group = layers.require_group(sprite, {slot})
-        inspect_spill(group, slot, rect, findings)
-        local image = composite.frame(sprite, 1, {slot})
-        Image(image, rect):saveAs(path)
+    if sprite.colorMode ~= ColorMode.RGB or #sprite.frames ~= 1 then error("Expected a single-frame RGB block") end
+    local selected, errors = nil, {}
+    for _, layout in ipairs(args.layouts) do
+        local match, reason = match_layout(sprite, layout)
+        if match then
+            if selected then error("Ambiguous block layout. Specify template.") end
+            selected = match
+        else
+            errors[#errors+1] = reason
+        end
     end
-    return findings
+    if not selected then error("No matching block template. " .. table.concat(errors, " / ")) end
+    if selected.size * selected.size > args.max_pixels then error("Block slot exceeds pixel budget") end
+
+    local findings = {}
+    for slot, entry in pairs(selected.slots) do
+        inspect_spill(entry.group, slot, entry.rect, findings)
+        local image = composite.frame(sprite, 1, {slot})
+        Image(image, entry.rect):saveAs(app.fs.joinPath(args.directory, slot .. ".png"))
+    end
+    return {template=selected.name, size=selected.size, diagnostics=findings}
+end
+
+local function selected_frames(sprite, tag_name)
+    local first, last = 1, #sprite.frames
+    if tag_name ~= "" then
+        local tag
+        for _, candidate in ipairs(sprite.tags) do
+            if candidate.name == tag_name then
+                tag = candidate
+                break
+            end
+        end
+        if not tag then error("Tag not found: " .. tag_name) end
+        first, last = tag.fromFrame.frameNumber, tag.toFrame.frameNumber
+    end
+    local frames = {}
+    for i = first, last do frames[#frames+1] = i end
+    return frames
+end
+
+function delivery.snapshot_frames(args)
+    local sprite = assert(app.activeSprite, "Missing source")
+    if args.square_max_pixels then
+        if sprite.width ~= sprite.height then error("Plant textures require a square canvas") end
+        if sprite.width * sprite.height > args.square_max_pixels then error("Plant texture exceeds pixel budget") end
+    end
+    local frames = args.frames or selected_frames(sprite, args.tag)
+    for _, frame in ipairs(frames) do
+        if frame > #sprite.frames then error("Frame index " .. frame .. " out of range") end
+    end
+    local clone = composite.flatten_visible(sprite)
+    for i, frame in ipairs(frames) do
+        local image = composite.flattened_frame(clone, frame, sprite.bounds)
+        image:saveAs(app.fs.joinPath(args.directory, i .. ".png"))
+    end
+    clone:close()
+    return {size={sprite.width, sprite.height}, frames=frames}
 end
 
 function delivery.snapshot_slices(args)

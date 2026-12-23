@@ -108,7 +108,7 @@ class SeamReport(ContractModel):
 
 class SymmetryAxis(ContractModel):
     orientation: Literal["vertical", "horizontal"]
-    coordinate: float
+    coordinate: float = Field(multiple_of=0.5)
 
 
 class SymmetryReport(ContractModel):

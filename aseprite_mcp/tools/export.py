@@ -4,11 +4,9 @@ import json
 import os
 import re
 import tempfile
-import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
 from hashlib import file_digest
-from ntpath import isreserved
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -16,42 +14,41 @@ from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.colors import parse_hex_color
+from ..core.colors import hex_rgba
 from ..core.commands import AsepriteCommand
+from ..core.concurrency import reserve_artifacts
 from ..core.contracts import (
-    STATIC_NAMES, STATIC_SELECTION, TEXTURE_FRAME_SELECTION, Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor,
-    LayerPath, LayerRef, NonEmptyStr, NonnegativeInt, Point, PositiveInt, Region, ToolOutput, validate_export_scale,
+    Byte, ContractModel, ExportScale, FrameIndex, HexColor, SliceNames,
+    LayerPath, LayerRef, NonEmptyStr, NonnegativeInt, Point, PositiveInt, Region, ToolOutput,
 )
-from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operation, execute_edit_with_data, native_project_path, validate_native_project
+from ..core.editing import (
+    NATIVE_EXTENSIONS, execute_edit_operation, execute_edit_with_data, native_project_path, validate_native_project,
+)
 from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info
-from ..core.minecraft_block import BlockTemplate, load_block
-from ..core.minecraft_block_export import BlockExportReceipt, deliver_block
-from ..core.minecraft_resources import parse_block_id
-from ..core.minecraft_plant import AgeRange, PlantDiagnostic, build_plant_model, load_plant_source
-from ..core.minecraft_plant_export import plan_plant_export
-from ..core.static_delivery import Overwrite, Publication, Texture, deliver_static
-from ..core.static_textures import StaticReceipt, TextureSource, composite_frames, texture_targets
-from ..core.minecraft_texture import (
-    MILLISECONDS_PER_TICK, build_animation_metadata, check_static_sidecar, read_strip_metadata,
+from ..core.minecraft.block import TEMPLATES, BlockTemplate, load_block
+from ..core.minecraft.block_export import BlockExportReceipt, deliver_block
+from ..core.minecraft.resources import GuiTargets, ResourceNames, parse_block_id
+from ..core.minecraft.plant import AgeRange, PlantModelName, build_plant_model
+from ..core.minecraft.plant_export import PlantExportReceipt, deliver_plant
+from ..core.static_delivery import Definition, Overwrite, Texture, TextureOverwrite, deliver_static
+from ..core.static_textures import PngNames, StaticReceipt, TextureSource, composite_frames, frame_sources, texture_targets
+from ..core.minecraft.texture import (
+    MILLISECONDS_PER_TICK, SliceDelivery, TextureDelivery, build_animation_metadata, read_strip_metadata,
 )
-from ..core.minecraft_version import DEFAULT_MINECRAFT_VERSION, PlantModelName, resolve_block_version, resolve_minecraft_version
+from ..core.minecraft.version import DEFAULT_MINECRAFT_VERSION, resolve_minecraft_version
 from ..core.operations import run_operation
 from ..core.playback import playback_indices
 from ..core.png_encoding import PngEncoding, PngEncodingResult, apply_png_encoding, describe_png_encoding
-from ..core.preview_render import AUTO_PREVIEW_MAX_PIXELS
+from ..core.sheets import AUTO_PREVIEW_MAX_PIXELS
 from ..core.raster_import import prepare_import_image
-from ..core.region_read import MAX_REGION_PIXELS, check_region_budget
 from ..core.results import (
-    AnimationGifDelivery, AnimationGifExportReceipt, EditReceipt, ExportReceipt, GifArtifact, GifExportReceipt,
-    ImportReceipt, ImportResult, SliceProjectReceipt, SliceTextureDelivery, TextureDelivery,
+    AnimationGifDelivery, AnimationGifExportReceipt, ExportReceipt, GifArtifact, GifExportReceipt,
+    ImportReceipt, ImportResult, SliceProjectReceipt,
 )
 from ..core.sheet_metadata import read_sheet_metadata
-from ..core.state import get_review_directory, prepare_filename
-from ..core.workflow import build_next_steps
-
-REVIEW_SCALE = 8
+from ..core.state import prepare_filename
 
 
 def _output_path(filename: str, extension: str = "") -> Path:
@@ -102,9 +99,8 @@ def _encoding_suffix(results: list[tuple[str, PngEncodingResult]]) -> str:
 
 
 def _select_frames(info: dict, frame_index: int | None = None, tag_name: str = "") -> tuple[list[int], str]:
-    TEXTURE_FRAME_SELECTION.select({"frame_index": frame_index, "tag_name": tag_name})
     if frame_index is not None:
-        if not 1 <= frame_index <= info["frames"]:
+        if frame_index > info["frames"]:
             raise ToolError(f"Frame index {frame_index} out of range (sprite has {info['frames']} frames, 1-based)")
         return [frame_index], "forward"
     if tag_name:
@@ -161,10 +157,10 @@ async def copy_sprite(*, filename: str = "", output_filename: NonEmptyStr, overw
         raise ToolError(f"Output file already exists: {target}")
     if os.path.exists(target) and os.path.samefile(filename, target):
         receipt = ExportReceipt(files=[str(target)])
-        return ToolOutput(summary=f"Sprite already at {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
+        return ToolOutput(summary=f"Sprite already at {target}", data=receipt)
     await execute_edit_operation("copy_sprite", {}, filename, output_filename=target)
     receipt = ExportReceipt(files=[str(target)])
-    return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=build_next_steps("copy_sprite", data=receipt))
+    return ToolOutput(summary=f"Sprite copied to {target}", data=receipt)
 
 
 class _SliceProjectData(ContractModel):
@@ -242,7 +238,6 @@ async def export_slice_project(
     return ToolOutput(
         summary=f"Extracted slice '{slice_name}' ({extracted.width}x{extracted.height}) to {target}",
         data=receipt,
-        next=build_next_steps("export_slice_project", data=receipt),
     )
 
 
@@ -258,7 +253,6 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
         png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries).
     """
     filename = prepare_filename(filename)
-    validate_export_scale(scale)
     info = await read_sprite_info(filename)
     frames, _ = _select_frames(info, frame_index)
     target = _output_path(output_filename, ".png")
@@ -297,11 +291,6 @@ async def export_spritesheet(*, filename: str = "", output_filename: NonEmptyStr
         png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries).
     """
     filename = prepare_filename(filename)
-    if sheet_type not in ("horizontal", "vertical", "rows", "columns", "packed"):
-        raise ToolError("Unsupported sheet_type")
-    validate_export_scale(scale)
-    if data_format not in ("json-array", "json-hash"):
-        raise ToolError("data_format must be json-array or json-hash")
     info = await read_sprite_info(filename)
     frames, _ = _select_frames(info, tag_name=tag_name)
     target = _output_path(output_filename, ".png")
@@ -422,7 +411,6 @@ async def export_tag(
         scale: Nearest-neighbor enlargement, 1..64.
     """
     filename = prepare_filename(filename)
-    validate_export_scale(scale)
     info = await read_sprite_info(filename)
     _select_frames(info, tag_name=tag_name)
     target = _output_path(output_filename)
@@ -545,32 +533,22 @@ async def inspect_gif(*, filename: NonEmptyStr) -> ToolOutput[GifArtifact]:
     return ToolOutput(summary="GIF metadata", data=artifact)
 
 
-async def export_minecraft_texture(*, filename: str = "", output_filename: NonEmptyStr,
-                                   frame_index: FrameIndex | None = None, tag_name: str = "",
-                                   emit_mcmeta: Literal["auto", "always"] = "auto",
-                                   png_encoding: PngEncoding = "default") -> ToolOutput[TextureDelivery]:
-    """Deliver a Java Edition texture and a temporary 8x review PNG.
-
-    A single frame yields a canvas-sized PNG. Animation uses
-    an unpadded vertical strip at the original resolution, with each source
-    frame stored once. The mcmeta uses zero-based strip indexes and exact
-    game ticks. Animation frame durations must be positive multiples of 50 ms.
-    For multi-item sets laid out as named slices on one canvas, inspect
-    `create_slice` and `export_slices_to_minecraft` via `search_tools`.
+async def export_minecraft_texture(
+    *, filename: str = "", output_filename: NonEmptyStr, frame_index: FrameIndex | None = None,
+    tag_name: str = "", emit_mcmeta: Literal["auto", "always"] = "auto",
+    png_encoding: PngEncoding = "default", dry_run: bool = False, overwrite: Overwrite = "textures",
+) -> ToolOutput[TextureDelivery]:
+    """Export a Java texture or an unpadded vertical animation strip with exact game ticks.
 
     Args:
-        filename: Source native project (defaults to the active file)
-        output_filename: Original-resolution game PNG path
-        frame_index: Optional single frame, 1-based.
-        tag_name: Optional animation tag. Omit both selectors to export the complete timeline.
-        emit_mcmeta: Auto publishes metadata for animations and preserves existing non-animation metadata for a static PNG. Always also writes empty metadata for a single frame.
-        png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries). Applied to the whole strip before publication.
-
-    Returns:
-        JSON with png, the mcmeta path published by this call (or null),
-        preview_png, preview_scale and source-frame mapping.
-        The review PNG expires when this stdio session ends. Animation durations
-        must be positive multiples of 50 ms; no timing is silently rounded.
+        filename: Native source project. Defaults to active.
+        output_filename: Original-resolution PNG path.
+        frame_index: Single frame, starting at 1.
+        tag_name: Animation tag. Omit both selectors for the complete timeline.
+        emit_mcmeta: Animations include timing metadata. For a single frame, auto preserves compatible metadata and always plans an empty object.
+        png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
+        dry_run: Compare targets without publishing.
+        overwrite: none protects existing files, textures allows PNG changes, all also allows metadata changes.
     """
     filename = prepare_filename(filename)
     info = await read_sprite_info(filename)
@@ -585,45 +563,31 @@ async def export_minecraft_texture(*, filename: str = "", output_filename: NonEm
     target = _output_path(output_filename, ".png")
     sidecar = Path(str(target) + ".mcmeta")
     publish_mcmeta = len(frames) > 1 or emit_mcmeta == "always"
-    if not publish_mcmeta:
-        check_static_sidecar(sidecar)
-    preview = None
-    try:
-        with _export_directory(target) as directory:
-            staged, data = directory / "texture.png", directory / "sheet.json"
-            await AsepriteCommand.run_command([
-                "--batch", *_frame_filter(frames), filename,
-                "--sheet-type", "vertical", "--data", str(data), "--format", "json-array",
-                "--sheet", str(staged),
-            ])
-            expected_size = (info["width"], info["height"] * len(frames))
-            if _image_size(staged) != expected_size:
-                raise ToolError("Invalid Minecraft strip dimensions")
-            read_strip_metadata(data, info["width"], info["height"], durations)
-            encoding = apply_png_encoding(staged, png_encoding)
-            files = [FileReplacement(staged, target)]
-            if publish_mcmeta:
-                staged_sidecar = directory / "texture.png.mcmeta"
-                staged_sidecar.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-                files.append(FileReplacement(staged_sidecar, sidecar))
-            preview = Path(get_review_directory()) / f"{target.stem}-{uuid.uuid4().hex}-8x.png"
-            with Image.open(staged) as image:
-                image.convert("RGBA").resize(
-                    (expected_size[0] * REVIEW_SCALE, expected_size[1] * REVIEW_SCALE),
-                    Image.Resampling.NEAREST,
-                ).save(preview)
-            _image_size(preview)
-            publish_files(files)
-    except BaseException:
-        if preview is not None:
-            preview.unlink(missing_ok=True)
-        raise
-    return ToolOutput(summary="Export minecraft texture completed" + _encoding_suffix([('', encoding)]), data=TextureDelivery(
-        png=str(target), mcmeta=str(sidecar) if publish_mcmeta else None,
-        preview_png=str(preview), preview_scale=REVIEW_SCALE, preview_lifetime="session",
+    with tempfile.TemporaryDirectory(prefix="aseprite-strip-") as work:
+        staged, data = Path(work) / "texture.png", Path(work) / "sheet.json"
+        await AsepriteCommand.run_command([
+            "--batch", *_frame_filter(frames), filename,
+            "--sheet-type", "vertical", "--data", str(data), "--format", "json-array",
+            "--sheet", str(staged),
+        ])
+        expected_size = (info["width"], info["height"] * len(frames))
+        if _image_size(staged) != expected_size:
+            raise ToolError("Invalid Minecraft strip dimensions")
+        read_strip_metadata(data, info["width"], info["height"], durations)
+        with Image.open(staged) as image:
+            items: list[Texture | Definition] = [Texture(target, image.convert("RGBA"))]
+    if publish_mcmeta:
+        items.append(Definition(sidecar, metadata))
+
+    publication = await deliver_static(
+        filename, target.parent, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
+    )
+    receipt = TextureDelivery(
+        **publication.model_dump(), png=str(target), mcmeta=str(sidecar) if publish_mcmeta else None,
         frames=[{"source_frame": source, "index": index, "duration_ms": duration}
                 for index, (source, duration) in enumerate(zip(frames, durations, strict=True))],
-    ))
+    )
+    return ToolOutput(summary=receipt.summary(), data=receipt)
 
 
 class _SliceGeometry(Region):
@@ -649,13 +613,6 @@ class _SliceSnapshot(ContractModel):
     slices: list[_SliceGeometry]
 
 
-def _validate_slice_names(names: list[str]) -> None:
-    if not names:
-        raise ToolError("Specify at least one slice name")
-    if len(set(names)) != len(names):
-        raise ToolError("Slice names must be unique")
-
-
 async def _snapshot_slices(filename: str, names: list[str], png: Path) -> _SliceSnapshot:
     snapshot = await run_operation("snapshot_slices", {"names": names, "path": str(png)}, _SliceSnapshot,
                                    filename=filename)
@@ -664,16 +621,25 @@ async def _snapshot_slices(filename: str, names: list[str], png: Path) -> _Slice
     return snapshot
 
 
+async def _slice_images(filename: str, names: list[str]) -> tuple[list[_SliceGeometry], list[Image.Image]]:
+    with tempfile.TemporaryDirectory(prefix="aseprite-slices-") as directory:
+        png = Path(directory) / "canvas.png"
+        snapshot = await _snapshot_slices(filename, names, png)
+        with Image.open(png) as canvas:
+            frame = canvas.convert("RGBA")
+            return snapshot.slices, [frame.crop(item.box) for item in snapshot.slices]
+
+
 async def export_static_textures(
     *, filename: str = "", output_directory: NonEmptyStr,
     filename_pattern: NonEmptyStr | None = None,
-    filenames: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+    filenames: PngNames | None = None,
     frame_index: FrameIndex | None = None,
     frame_indices: Annotated[list[FrameIndex], Field(min_length=1)] | None = None,
     tag_name: str = "",
-    slice_names: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+    slice_names: SliceNames | None = None,
     block_template: BlockTemplate | None = None,
-    dry_run: bool = False, overwrite: Overwrite = "none",
+    dry_run: bool = False, overwrite: TextureOverwrite = "none", png_encoding: PngEncoding = "default",
 ) -> ToolOutput[StaticReceipt]:
     """Publish independent full-size static PNGs. Preserve models, states and sidecars.
 
@@ -688,49 +654,49 @@ async def export_static_textures(
         slice_names: Ordered fixed slices in a single-frame project.
         block_template: Isolate each matching block group before cropping. Defaults to all template slots.
         dry_run: Return target differences without writing.
-        overwrite: none protects existing pixels. textures and all allow PNG updates.
+        overwrite: none protects existing pixels. textures allows changed PNGs.
+        png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
     """
-    STATIC_NAMES.select(locals())
-    STATIC_SELECTION.select(locals())
     source = prepare_filename(filename)
     native_project_path(source)
     root = _output_path(output_directory)
     findings = []
+    names = slice_names
     if block_template is not None:
-        if frame_index is not None or frame_indices is not None or tag_name:
-            raise ToolError("block_template cannot be combined with frame selectors")
-        block = await load_block(source, block_template)
-        names = list(block.images) if slice_names is None else slice_names
-        _validate_slice_names(names)
+        slots = TEMPLATES[block_template].origins
+        names = list(slots) if slice_names is None else slice_names
         for name in names:
-            if name not in block.images:
+            if name not in slots:
                 raise ToolError(f"Unknown slot {name!r} for {block_template}")
+
+    selected = [frame_index] if frame_index is not None else frame_indices
+    if names is not None:
         sources = [TextureSource(slice_name=name) for name in names]
+    elif selected is not None:
+        sources = frame_sources(selected)
+    else:
+        sources = None
+
+    stem = Path(source).stem
+    targets = texture_targets(sources, stem, root, filename_pattern, filenames) if sources is not None else None
+    if targets is not None:
+        await reserve_artifacts([Path(t.png) for t in targets], read_only=dry_run, sidecars=True)
+    elif filenames is not None:
+        await reserve_artifacts([root / name for name in filenames], read_only=dry_run, sidecars=True)
+
+    if block_template is not None:
+        block = await load_block(source, block_template)
         images = [block.images[name] for name in names]
         findings = [d for d in block.diagnostics if d.slot in names]
-    elif slice_names is not None:
-        _validate_slice_names(slice_names)
-        sources = [TextureSource(slice_name=name) for name in slice_names]
-        with tempfile.TemporaryDirectory(prefix="aseprite-slices-") as temp:
-            png = Path(temp) / "canvas.png"
-            snapshot = await _snapshot_slices(source, slice_names, png)
-            with Image.open(png) as canvas:
-                images = [canvas.crop(item.box).convert("RGBA") for item in snapshot.slices]
+    elif names is not None:
+        _, images = await _slice_images(source, names)
     else:
-        info = await read_sprite_info(source)
-        if frame_indices is None:
-            frames, _ = _select_frames(info, frame_index, tag_name)
-        else:
-            frames = frame_indices
-            for frame in frames:
-                if frame > info["frames"]:
-                    raise ToolError(f"Frame {frame} out of range (sprite has {info['frames']} frames)")
-        sources = [TextureSource(frame_index=frame, stage_index=i) for i, frame in enumerate(frames)]
-        images = await composite_frames(source, frames, (info["width"], info["height"]))
+        frames, images = await composite_frames(source, frame_indices=selected, tag_name=tag_name)
+        if targets is None:
+            targets = texture_targets(frame_sources(frames), stem, root, filename_pattern, filenames)
 
-    targets = texture_targets(sources, Path(source).stem, root, filename_pattern, filenames)
     items = [Texture(Path(target.png), image) for target, image in zip(targets, images, strict=True)]
-    publication = await deliver_static(source, root, items, dry_run=dry_run, overwrite=overwrite)
+    publication = await deliver_static(source, root, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding)
     receipt = StaticReceipt(filename=source, textures=targets, diagnostics=findings, **publication.model_dump())
     warnings = sum(item.level == "warning" for item in findings)
     return ToolOutput(summary=f"{publication.summary()}, {warnings} warning(s)", data=receipt)
@@ -741,7 +707,7 @@ async def export_atlas(
     filename: str = "",
     output_filename: NonEmptyStr,
     data_filename: NonEmptyStr,
-    slice_names: Annotated[list[NonEmptyStr], Field(min_length=1)],
+    slice_names: SliceNames,
     png_encoding: PngEncoding = "default",
 ) -> ToolOutput[ExportReceipt]:
     """Export one native GUI atlas as an original-size PNG and a named slice UV manifest.
@@ -753,7 +719,6 @@ async def export_atlas(
         slice_names: Unique names of slices to include, with original case.
         png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries). The manifest sha256 is computed on the encoded PNG.
     """
-    _validate_slice_names(slice_names)
     png, manifest = _output_path(output_filename), _output_path(data_filename)
     if png.suffix.lower() != ".png" or manifest.suffix.lower() != ".json":
         raise ToolError("Atlas output_filename must end in .png and data_filename in .json")
@@ -782,34 +747,27 @@ async def export_atlas(
 
 
 async def export_slices_to_minecraft(
-    *,
-    filename: str = "",
-    output_directory: NonEmptyStr,
-    slice_names: Annotated[list[NonEmptyStr], Field(min_length=1)],
-    emit_mcmeta: Literal["always", "auto"] = "always",
-    png_encoding: PngEncoding = "default",
-) -> ToolOutput[list[SliceTextureDelivery]]:
-    """Deliver static Minecraft Java Edition textures from named native slices.
-
-    The source must have one frame, and output records follow the requested order.
+    *, filename: str = "", output_directory: NonEmptyStr, slice_names: ResourceNames,
+    emit_mcmeta: Literal["always", "auto"] = "always", png_encoding: PngEncoding = "default",
+    dry_run: bool = False, overwrite: Overwrite = "textures",
+) -> ToolOutput[SliceDelivery]:
+    """Use each slice name as a Java texture name and optionally generate empty metadata.
 
     Args:
-        filename: Source native project, defaulting to the active file.
-        output_directory: Destination directory. Relative paths use the workspace.
-        slice_names: Unique slice names usable as Java Edition resource file names.
-        emit_mcmeta: 'always' writes an empty .png.mcmeta per slice (default). 'auto' skips empty sidecars for static PNGs and fails on conflicting existing animation metadata.
-        png_encoding: default keeps the cropped PNGs; auto keeps the smaller lossless indexed PNG per slice; indexed requires lossless indexed PNG per slice and fails above 256 entries.
+        filename: Single-frame native project. Defaults to active.
+        output_directory: Texture directory.
+        slice_names: Ordered lowercase Minecraft resource names.
+        emit_mcmeta: always plans an empty .png.mcmeta per slice. auto preserves compatible sidecars.
+        png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
+        dry_run: Compare targets without publishing.
+        overwrite: none protects existing files, textures allows PNG changes, all also allows metadata changes.
     """
-    _validate_slice_names(slice_names)
-    output_root = _output_path(output_directory)
-    outputs = []
-    for name in slice_names:
-        if not re.fullmatch(r"[a-z0-9._-]+", name) or name in (".", "..") or isreserved(f"{name}.png"):
-            raise ToolError(f"Invalid slice name for a Minecraft texture file: {name!r}")
-        outputs.append((output_root / f"{name}.png", output_root / f"{name}.png.mcmeta"))
+    root = _output_path(output_directory)
+    outputs = [root / f"{name}.png" for name in slice_names]
     return await _export_slice_textures(
-        prepare_filename(filename), output_root, slice_names, outputs, lambda _: {}, png_encoding,
-        publish_mcmeta=(emit_mcmeta == "always"),
+        prepare_filename(filename), root, slice_names, outputs,
+        metadata=(lambda _: {}) if emit_mcmeta == "always" else None,
+        png_encoding=png_encoding, dry_run=dry_run, overwrite=overwrite,
     )
 
 
@@ -831,86 +789,59 @@ def _gui_nine_slice(item: _SliceGeometry) -> dict:
 
 
 async def export_minecraft_gui_sprites(
-    *,
-    filename: str = "",
-    output_directory: NonEmptyStr,
-    targets: Annotated[list[GuiSpriteTarget], Field(min_length=1)],
-    png_encoding: PngEncoding = "default",
-) -> ToolOutput[list[SliceTextureDelivery]]:
-    """Deliver 1× nine-sliced GUI sprites for Minecraft Java Edition 1.20.2 and later.
+    *, filename: str = "", output_directory: NonEmptyStr,
+    targets: GuiTargets,
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION, png_encoding: PngEncoding = "default",
+    dry_run: bool = False, overwrite: Overwrite = "textures",
+) -> ToolOutput[SliceDelivery]:
+    """Export GUI sprite PNGs with nine-slice scaling metadata.
 
     Args:
-        filename: Single-frame native project, defaulting to the active file.
+        filename: Single-frame native project. Defaults to active.
         output_directory: GUI sprite root, such as assets/minecraft/textures/gui/sprites.
-        targets: Exact slice names mapped to lowercase relative resource paths, such as widget/button.
-        png_encoding: default keeps the cropped PNGs; auto keeps the smaller lossless indexed PNG per sprite; indexed requires lossless indexed PNG per sprite and fails above 256 entries.
+        targets: Unique slice names mapped to lowercase relative paths such as widget/button.
+        minecraft_version: Verified Java Edition release supporting GUI sprites (1.20.2+).
+        png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
+        dry_run: Compare targets without publishing.
+        overwrite: none protects existing files, textures allows PNG changes, all also allows metadata changes.
     """
+    resolve_minecraft_version(minecraft_version, feature="gui")
+    root = _output_path(output_directory)
     names = [target.slice_name for target in targets]
-    _validate_slice_names(names)
-    output_root = _output_path(output_directory).resolve()
-    outputs = [target.output_paths(output_root) for target in targets]
-    destinations = {path.resolve() for pair in outputs for path in pair}
-    for path in destinations:
-        if not path.is_relative_to(output_root):
-            raise ToolError(f"GUI sprite output is outside its root: {path}")
-        if any(parent in destinations for parent in path.parents):
-            raise ToolError(f"GUI sprite output conflicts with a destination directory: {path}")
-    filename = prepare_filename(filename)
-    return await _export_slice_textures(filename, output_root, names, outputs, _gui_nine_slice, png_encoding)
+    outputs = [target.output_paths(root)[0] for target in targets]
+    return await _export_slice_textures(
+        prepare_filename(filename), root, names, outputs, metadata=_gui_nine_slice,
+        png_encoding=png_encoding, dry_run=dry_run, overwrite=overwrite,
+    )
 
 
 async def _export_slice_textures(
-    filename: str,
-    output_root: Path,
-    slice_names: list[str],
-    outputs: list[tuple[Path, Path]],
-    build_metadata: Callable[[_SliceGeometry], dict],
-    png_encoding: PngEncoding = "default",
-    *,
-    publish_mcmeta: bool = True,
-) -> ToolOutput[list[SliceTextureDelivery]]:
-    distinct_targets = [path for png, mcmeta in outputs for path in ((png, mcmeta) if publish_mcmeta else (png,))]
-    require_distinct_paths([Path(filename), *distinct_targets])
-    if not publish_mcmeta:
-        for _, mcmeta in outputs:
-            check_static_sidecar(mcmeta)
+    source: str, root: Path, names: list[str], outputs: list[Path], *,
+    metadata: Callable[[_SliceGeometry], dict] | None, png_encoding: PngEncoding,
+    dry_run: bool, overwrite: Overwrite,
+) -> ToolOutput[SliceDelivery]:
+    slices, images = await _slice_images(source, names)
+    items: list[Texture | Definition] = []
+    textures = []
+    for png, item, image in zip(outputs, slices, images, strict=True):
+        items.append(Texture(png, image))
+        sidecar = None
+        if metadata is not None:
+            sidecar = png.with_suffix(".png.mcmeta")
+            items.append(Definition(sidecar, metadata(item)))
+        textures.append({"slice_name": item.name, "png": str(png), "mcmeta": str(sidecar) if sidecar else None})
 
-    deliveries = []
-    results: list[tuple[str, PngEncodingResult]] = []
-    try:
-        with tempfile.TemporaryDirectory(prefix="aseprite-slice-export-") as directory:
-            staging = Path(directory)
-            snapshot = staging / "frame.png"
-            metadata = await _snapshot_slices(filename, slice_names, snapshot)
-            sidecars = [build_metadata(item) for item in metadata.slices] if publish_mcmeta else [None] * len(metadata.slices)
-            with Image.open(snapshot) as image:
-                frame = image.convert("RGBA")
-            files: list[FileReplacement] = []
-            for index, ((png, mcmeta), item, sidecar) in enumerate(zip(outputs, metadata.slices, sidecars, strict=True)):
-                staged_png = staging / f"slice-{index}.png"
-                cropped = frame.crop(item.box)
-                cropped.save(staged_png)
-                results.append((item.name, apply_png_encoding(staged_png, png_encoding)))
-                if _image_size(staged_png) != cropped.size:
-                    raise ToolError(f"Invalid PNG dimensions for slice {item.name!r}")
-                files.append(FileReplacement(staged_png, png))
-                if publish_mcmeta:
-                    staged_mcmeta = staged_png.with_suffix(".png.mcmeta")
-                    staged_mcmeta.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
-                    files.append(FileReplacement(staged_mcmeta, mcmeta))
-                deliveries.append({
-                    "slice_name": item.name, "png": str(png), "mcmeta": str(mcmeta) if publish_mcmeta else None,
-                })
-            publish_files(files)
-    except OSError as exc:
-        raise ToolError(f"Could not export slices to '{output_root}': {exc}") from exc
-    return ToolOutput(summary="Exported Minecraft textures from slices" + _encoding_suffix(results), data=deliveries)
+    publication = await deliver_static(
+        source, root, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
+    )
+    receipt = SliceDelivery(textures=textures, **publication.model_dump())
+    return ToolOutput(summary=receipt.summary(), data=receipt)
 
 
 async def export_minecraft_block(
     *, filename: str = "", template: BlockTemplate, block_id: NonEmptyStr, output_directory: NonEmptyStr,
     minecraft_version: str = DEFAULT_MINECRAFT_VERSION, particle_slot: NonEmptyStr | None = None,
-    dry_run: bool = False, overwrite: Overwrite = "textures",
+    dry_run: bool = False, overwrite: Overwrite = "textures", png_encoding: PngEncoding = "default",
 ) -> ToolOutput[BlockExportReceipt]:
     """Generate Java block PNGs, bind all six faces in the model and publish a default blockstate.
 
@@ -921,40 +852,18 @@ async def export_minecraft_block(
         output_directory: Mod resource root containing assets.
         minecraft_version: Verified Java Edition version.
         particle_slot: Existing texture slot for particles. cube defaults to south.
+        png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
         dry_run: Compare planned resources without writing.
         overwrite: none protects changes, textures allows PNG updates, all allows JSON changes too.
     """
-    version = resolve_block_version(minecraft_version)
+    version = resolve_minecraft_version(minecraft_version, feature="block")
     resource = parse_block_id(block_id)
-    block = await load_block(prepare_filename(filename), template)
     receipt = await deliver_block(
-        block, version, resource, _output_path(output_directory), particle_slot=particle_slot,
-        dry_run=dry_run, overwrite=overwrite,
+        prepare_filename(filename), template, version, resource, _output_path(output_directory),
+        particle_slot=particle_slot, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
     )
-    warnings = sum(item.level == "warning" for item in block.diagnostics)
+    warnings = sum(item.level == "warning" for item in receipt.diagnostics)
     return ToolOutput(summary=f"{receipt.summary()} for {block_id}, {warnings} warning(s)", data=receipt)
-
-
-class PlantExportStage(ContractModel):
-    frame_index: int
-    stage_index: int
-    age_range: list[int] | None = None
-    texture: str
-    model: str
-    texture_file: str
-    model_file: str
-
-
-class PlantExportReceipt(Publication):
-    filename: str
-    block_id: str
-    minecraft_version: str
-    resource_pack_format: int
-    model_template: PlantModelName
-    growth_property: str | None = None
-    blockstate_file: str
-    stages: list[PlantExportStage]
-    diagnostics: list[PlantDiagnostic]
 
 
 async def export_minecraft_plant(
@@ -970,14 +879,11 @@ async def export_minecraft_plant(
     growth_property: str = "age",
     dry_run: bool = False,
     overwrite: Overwrite = "textures",
+    png_encoding: PngEncoding = "default",
 ) -> ToolOutput[PlantExportReceipt]:
     """Export Minecraft Java Edition static plant PNGs, block model JSONs, and blockstates JSON.
 
-    Each selected timeline frame becomes a static growth stage (left-to-right, ignoring frame
-    durations and tag playback direction). Single-frame exports without age_ranges produce a
-    static non-growth block; multi-stage exports generate `<name>_stageN` textures and models
-    mapped by `<name>.json` blockstates. Does not generate .png.mcmeta animation strips; use
-    `export_minecraft_texture` for looping animated textures.
+    Read growth stages in timeline order. Use export_minecraft_texture for looping animations.
 
     Args:
         filename: Native .aseprite/.ase project (defaults to active).
@@ -989,66 +895,20 @@ async def export_minecraft_plant(
         tag_name: Animation tag selecting frames left-to-right; omit both selectors for the full timeline.
         age_ranges: Optional inclusive integer [start, end] growth age ranges, one per selected frame.
         growth_property: Integer blockstate property name when growth stages are present (default 'age').
+        png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
         dry_run: Check pixel and JSON differences without writing to the resource root.
         overwrite: none protects changed files, textures allows PNG changes, all also replaces differing JSON.
     """
-    resolved_version = resolve_minecraft_version(minecraft_version)
-    model = build_plant_model(model_template, resolved_version)
-    output_root = _output_path(output_directory)
-    resolved_filename = prepare_filename(filename)
-
-    source = await load_plant_source(
-        resolved_filename,
-        allow_png=False,
-        frame_index=frame_index,
-        tag_name=tag_name,
-        age_ranges=age_ranges,
-        growth_property=growth_property,
+    version = resolve_minecraft_version(minecraft_version, feature="plant")
+    resource = parse_block_id(block_id)
+    receipt = await deliver_plant(
+        prepare_filename(filename), version, resource, _output_path(output_directory),
+        model=build_plant_model(model_template), frame_index=frame_index, tag_name=tag_name,
+        age_ranges=age_ranges, growth_property=growth_property,
+        dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
     )
-    plan = plan_plant_export(
-        source,
-        block_id=block_id,
-        output_root=output_root,
-        version=resolved_version,
-        model=model,
-    )
-    delivery = await deliver_static(
-        resolved_filename, output_root, plan.artifacts(), dry_run=dry_run, overwrite=overwrite,
-    )
-
-    stage_receipts = [
-        PlantExportStage(
-            frame_index=item.stage.frame_index,
-            stage_index=item.stage.stage_index,
-            age_range=list(item.stage.age_range) if item.stage.age_range is not None else None,
-            texture=item.texture_ref,
-            model=item.model_ref,
-            texture_file=str(item.texture_file),
-            model_file=str(item.model_file),
-        )
-        for item in plan.stages
-    ]
-    receipt = PlantExportReceipt(
-        filename=resolved_filename,
-        block_id=plan.block_id.full_id,
-        minecraft_version=resolved_version.version,
-        resource_pack_format=resolved_version.resource_pack_format,
-        model_template=model_template,
-        growth_property=source.growth_property,
-        blockstate_file=str(plan.blockstate_file),
-        stages=stage_receipts,
-        **delivery.model_dump(),
-        diagnostics=list(source.diagnostics),
-    )
-
-    warnings = sum(1 for item in source.diagnostics if item.level == "warning")
-    summary = (
-        f"{delivery.summary()} for Minecraft {resolved_version.version} plant '{plan.block_id.full_id}' "
-        f"({model_template}, {len(stage_receipts)} stage(s))"
-    )
-    if warnings:
-        summary += f" [{warnings} warning(s)]"
-    return ToolOutput(summary=summary, data=receipt)
+    warnings = sum(item.level == "warning" for item in receipt.diagnostics)
+    return ToolOutput(summary=f"{receipt.summary()} for {block_id}, {warnings} warning(s)", data=receipt)
 
 
 async def import_image_as_layer(*, filename: str = "", image_path: NonEmptyStr, layer_name: LayerRef,
@@ -1082,8 +942,8 @@ async def import_image_as_layer(*, filename: str = "", image_path: NonEmptyStr, 
         raise ToolError("preserve_alpha=false requires alpha_threshold")
     key = None
     if chroma_key is not None:
-        color = parse_hex_color(chroma_key)
-        if color is None or color[3] != 255:
+        color = hex_rgba(chroma_key)
+        if color[3] != 255:
             raise ToolError("chroma_key must be an RGB color")
         key = color[:3]
 
@@ -1116,5 +976,4 @@ async def import_image_as_layer(*, filename: str = "", image_path: NonEmptyStr, 
     return ToolOutput(
         summary=f"Import outcome for {image_path}: {result.outcome}",
         data=receipt,
-        next=build_next_steps("import_image_as_layer", data=receipt),
     )

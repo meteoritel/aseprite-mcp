@@ -17,7 +17,8 @@ from aseprite_mcp.core.frame_review import EditReview
 from aseprite_mcp.tools import (
     analysis, animation, canvas, drawing, pixel_read, quality, review, script, slices, sprite_map, tilemap,
 )
-from support import FIXTURE_GLYPHS, call, connected_server, digest, failure, frame_image, payload, run
+from aseprite_mcp.core.contracts import Region
+from support import call, connected_server, digest, failure, frame_image, map_edits, payload, run
 
 pytestmark = pytest.mark.native
 
@@ -96,7 +97,7 @@ def test_first_grid_template_atomic_rejection_and_rectangular_erase_over_stdio(t
             "erase_transparent": True, "create_if_missing": False,
         }])["data"]
         assert erased["patches"][0]["changed_bounds"] == {"x": 1, "y": 1, "width": 2, "height": 2}
-        grid = invoke("get_sprite_map", layer_name=layer, frame_index=1, x=0, y=0, width=8, height=4)["data"]
+        grid = invoke("get_sprite_map", layer_name=layer, frame_index=1, region=dict(x=0, y=0, width=8, height=4))["data"]
         pixels = _decode_grid(grid)
         assert pixels.getpixel((6, 1)) == (254, 220, 186, 255)
         for y in range(4):
@@ -207,7 +208,7 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
             ("review_frame", {"frame_index": 2}, ("add_frames", "step 2")),
             ("draw_sprite_maps", {"palette": {"A": "#fff"}, "maps": [{"layer_name": "base", "frame_index": 2, "rows": ["A"]}]}, ("add_frames", "step 2")),
             ("draw_sprite_maps", {"palette": {"A": "#fff"}, "maps": [{"layer_name": "missing/child", "frame_index": 1, "rows": ["A"]}]}, ("add_group / add_layer (step 2)",)),
-            ("get_sprite_map", {"layer_name": "detail", "frame_index": 2, "x": 0, "y": 0, "width": 1, "height": 1}, ("add_frames (step 2)",)),
+            ("get_sprite_map", {"layer_name": "detail", "frame_index": 2, "region": {"x": 0, "y": 0, "width": 1, "height": 1}}, ("add_frames (step 2)",)),
             ("review_frame", {"frame_index": 1, "before_id": "expired-id"}, ("review_frame (step 3)",)),
         ]:
             args["filename"] = str(project)
@@ -374,7 +375,7 @@ def test_inline_review_single_process_user_stdout_and_timeout_preservation(new_s
     observed = _observe_execution(monkeypatch)
     grid = run(sprite_map.draw_sprite_maps(
         filename=filename,
-        maps=[{"layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#f00"}}],
+        maps=map_edits([{"layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#f00"}}]),
         review=EditReview(frame_index=1),
     ))
     assert observed == {"processes": 1, "commits": 1}
@@ -469,8 +470,8 @@ def test_specimen_box_palette_usage_and_je_authoring_workflows(tmp_path, bitmap_
         assert invoke("get_palette", filename=str(colors_proj))[0] == ordered
         invoke("add_frames", filename=str(colors_proj), count=1)
         invoke("draw_sprite_maps", filename=str(colors_proj), maps=[{"layer_name": "ink", "frame_index": 2, "rows": ["C"], "palette": {"C": "#f80"}}])
-        invoke("call_tool", name="quantize_to_palette", arguments={"filename": str(colors_proj), "start_frame": 2, "end_frame": 0})
-        second_map, _ = invoke("get_sprite_map", filename=str(colors_proj), layer_name="ink", frame_index=2, x=0, y=0, width=1, height=1)
+        invoke("call_tool", name="quantize_to_palette", arguments={"filename": str(colors_proj), "start_frame": 2})
+        second_map, _ = invoke("get_sprite_map", filename=str(colors_proj), layer_name="ink", frame_index=2, region=dict(x=0, y=0, width=1, height=1))
         assert list(second_map["palette"].values()) == ["#abcdef"]
 
         # 3. Unicode project path, native text, and a hidden layer stay independent of delivery.
@@ -492,7 +493,7 @@ def test_specimen_box_palette_usage_and_je_authoring_workflows(tmp_path, bitmap_
             "layer_name": "label", "frame_index": 2, "color": "#ffcc00",
         })
 
-    assert not Path(delivery["preview_png"]).exists()
+    assert delivery["files"] == [str(finished)]
     rendered = frame_image(str(je_source), 2, tmp_path)
     assert rendered.getpixel((15, 15))[3] == 0
     assert any(rendered.getpixel((x, y)) == (255, 204, 0, 255) for x in range(8, 13) for y in range(8))
@@ -590,9 +591,9 @@ def test_review_independent_render_layer_previews_capacity_and_hidden_cels(new_s
     filename = new_sprite(8, 8)
     run(canvas.add_group(filename=filename, group_name="visible"))
     run(canvas.add_layer(filename=filename, layer_name="ink", group=["visible"]))
-    run(sprite_map.draw_sprite_maps(filename=filename, maps=[{
+    run(sprite_map.draw_sprite_maps(filename=filename, maps=map_edits([{
         "layer_name": ["visible", "ink"], "frame_index": 1, "rows": ["AB"], "palette": {"A": "#1234567f", "B": "#ff0000"},
-    }]))
+    }])))
     run(animation.set_cel_position(filename=filename, layer_name=["visible", "ink"], frame_index=1, x=1, y=2))
     run(animation.set_layer_opacity(filename=filename, layer_name=["visible"], opacity=128))
     run(tilemap.create_tilemap_layer(filename=filename, layer_name="tiles", tile_width=2, tile_height=2))
@@ -610,10 +611,10 @@ def test_review_independent_render_layer_previews_capacity_and_hidden_cels(new_s
     run(canvas.add_group(filename=layered, group_name="art"))
     run(canvas.add_layer(filename=layered, layer_name="ink", group=["art"]))
     run(canvas.add_layer(filename=layered, layer_name="empty"))
-    run(sprite_map.draw_sprite_maps(filename=layered, palette={"A": "#f00", "B": "#1234567f"}, maps=[
+    run(sprite_map.draw_sprite_maps(filename=layered, palette={"A": "#f00", "B": "#1234567f"}, maps=map_edits([
         {"layer_name": "base", "frame_index": 1, "rows": ["A"]},
         {"layer_name": ["art", "ink"], "frame_index": 1, "rows": ["B"], "x": 1, "y": 1},
-    ]))
+    ])))
     run(animation.set_layer_visibility(filename=layered, layer_name=["art"], visible=False))
     req = {"filename": layered, "frame_index": 1, "layer_names": [["art", "ink"], "base", "empty"],
            "region": {"x": -1, "y": 0, "width": 4, "height": 3}}
@@ -623,7 +624,7 @@ def test_review_independent_render_layer_previews_capacity_and_hidden_cels(new_s
     hidden_req = dict(filename=layered, frame_index=1, layer_name=["art", "ink"], region={"x": 0, "y": 1, "width": 3, "height": 1})
     before_hidden = payload(run(review.review_frame(**hidden_req)))
     snap = {key: before_hidden[key] for key in ("filename", "frame", "region", "map", "cel")}
-    run(sprite_map.draw_sprite_maps(filename=layered, maps=[before_hidden["cel"]["edit"] | {"rows": ["..."]}]))
+    run(sprite_map.draw_sprite_maps(filename=layered, maps=map_edits([before_hidden["cel"]["edit"] | {"rows": ["..."]}])))
     hidden_diff = payload(run(review.review_frame(**hidden_req, before=snap)))
     assert hidden_diff["changes"] == {
         "composite": {"changed_pixels": 0, "changed_bounds": None},
@@ -634,9 +635,9 @@ def test_review_independent_render_layer_previews_capacity_and_hidden_cels(new_s
 def test_snapshot_id_over_capacity_and_windows_path_variants(new_sprite, tmp_path):
     project = Path(new_sprite(8, 8))
     other = new_sprite(8, 8)
-    run(sprite_map.draw_sprite_maps(filename=str(project), maps=[{
+    run(sprite_map.draw_sprite_maps(filename=str(project), maps=map_edits([{
         "layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#f00"},
-    }]))
+    }])))
     with connected_server(env={"ASERITE_MCP_WORKSPACE": str(tmp_path)}) as (send, receive):
         target = {"frame_index": 1, "layer_name": ["ink"]}
         first = call(send, receive, "review_frame", target | {"filename": str(project)})["structuredContent"]["data"]
@@ -673,14 +674,14 @@ def test_contact_sheet_visible_readback_onion_skin_and_large_pixel_budget(new_sp
 
     run(canvas.create_canvas(4, 4, filename=str(first), initial_layers=["ink"]))
     run(animation.add_frames(filename=str(first), count=1))
-    run(sprite_map.draw_sprite_maps(filename=str(first), maps=[
+    run(sprite_map.draw_sprite_maps(filename=str(first), maps=map_edits([
         {"layer_name": "ink", "frame_index": 1, "rows": ["AA"], "palette": {"A": "#ff0000"}},
         {"layer_name": "ink", "frame_index": 2, "rows": [".B"], "palette": {"B": "#00ff00"}},
-    ]))
+    ])))
     run(slices.create_slice(filename=str(first), name="left", x=0, y=0, width=2, height=4))
     run(slices.create_slice(filename=str(first), name="right", x=2, y=0, width=2, height=4))
     run(canvas.create_canvas(4, 4, filename=str(second), initial_layers=["ink"]))
-    run(sprite_map.draw_sprite_maps(filename=str(second), maps=[{"layer_name": "ink", "frame_index": 1, "rows": ["CC"], "palette": {"C": "#0000ff"}}]))
+    run(sprite_map.draw_sprite_maps(filename=str(second), maps=map_edits([{"layer_name": "ink", "frame_index": 1, "rows": ["CC"], "palette": {"C": "#0000ff"}}])))
     Image.new("RGBA", (4, 4), (255, 255, 0, 255)).save(ref_png)
     Image.new("RGB", (4, 4), "#123456").save(gif)
 
@@ -711,11 +712,11 @@ def test_contact_sheet_visible_readback_onion_skin_and_large_pixel_budget(new_sp
     onion = tmp_path / "onion.png"
     diff = payload(run(analysis.compare_frames(filename=str(first), frame_a=1, frame_b=2)))
     assert diff["changed_pixels"] == 2 and diff["changed_bounds"] == {"x": 0, "y": 0, "width": 2, "height": 1}
-    onion_res = payload(run(analysis.render_onion_skin(filename=str(first), frame_index=2, before=0, after=0, scale=1, output_filename=str(onion))))
+    onion_res = payload(run(analysis.render_onion_skin(filename=str(first), frame_index=2, before=0, after=0, scale=1, save_preview_to=str(onion))))
     assert onion_res["files"] == [str(onion)] and onion.is_file()
 
     # Large 256x256 pixel read fits output budget.
     big = new_sprite(256, 256)
     run(drawing.draw_rectangle_at(filename=big, layer_name="ink", frame_index=1, x=0, y=0, width=256, height=256, color="#123456", fill=True))
-    pixels = payload(run(pixel_read.get_pixels_rect(filename=big, layer_name="ink", frame_index=1, x=0, y=0, width=256, height=256)))
+    pixels = payload(run(pixel_read.get_pixels_rect(filename=big, layer_name="ink", frame_index=1, region=Region(x=0, y=0, width=256, height=256))))
     assert len(pixels) == 256 * 256

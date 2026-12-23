@@ -15,7 +15,7 @@ from .core.contracts import (
     REVIEW_BASELINE,
     REVIEW_BATCH_BASELINE,
     REVIEW_LAYER_SELECTION,
-    STATIC_NAMES, STATIC_SELECTION,
+    STATIC_BLOCK_SELECTION, STATIC_NAMES, STATIC_SELECTION,
     TEXTURE_FRAME_SELECTION,
     ExclusiveArguments,
     LayerPath,
@@ -42,6 +42,7 @@ type Effect = Literal["read", "conditional_write", "edit_project", "write_artifa
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
+    module: str
     category: str
     name: str
     tier: Literal["core", "extension"]
@@ -69,19 +70,24 @@ def sprite_map_example(layer: LayerPath, frame: int, stored_colors: list[str] | 
     }
 
 
+_BLOCK_TERMS = ("minecraft block", "minecraft 方块", "方块贴图")
+_PREVIEW_3D_TERMS = ("3d preview", "3D预览", "立体预览")
+_PLANT_TERMS = ("minecraft 植株", "minecraft 植物", "minecraft 作物", "minecraft plant", "cross model", "crop model")
+
 _TOOLS = (
     # canvas
     ToolSpec(
-        "canvas", "create_minecraft_block", "extension", Stage.INIT,
+        "canvas", "minecraft", "create_minecraft_block", "extension", Stage.INIT,
         effect="edit_project", intent_group="minecraft_block", resources=locks.lock_create,
         distinction="Initialize a one-frame Java full cube project with named slot slices and groups.",
-        terms=("创建方块", "方块展开图", "六面贴图", "创建 Minecraft 方块", "create minecraft block", "cube net", "cube template"),
+        terms=(*_BLOCK_TERMS, "创建方块", "方块展开图", "六面贴图", "创建 Minecraft 方块", "create minecraft block", "cube net", "cube template"),
         examples=({"filename": "machine.aseprite", "template": "orientable_with_bottom"},),
     ),
     ToolSpec(
-        "canvas", "create_canvas", "core", Stage.INIT,
+        "canvas", "canvas", "create_canvas", "core", Stage.INIT,
         effect="edit_project", intent_group="canvas",
         resources=locks.lock_create,
+        distinction="Start a blank project with optional groups and palette.",
         terms=(
             "建布", "新建画布", "创建画布", "新建工程", "初始化图层", "嵌套图层", "套装", "create canvas", "new project",
             "layer groups",
@@ -106,9 +112,10 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "canvas", "create_atlas_project", "extension", Stage.INIT,
+        "canvas", "canvas", "create_atlas_project", "extension", Stage.INIT,
         effect="edit_project", intent_group="canvas",
         resources=locks.lock_atlas_create,
+        distinction="Split a PNG into editable atlas regions.",
         terms=("PNG 图集迁移", "分区导入", "create atlas project", "import regions"),
         examples=({
             "filename": "D:/art/ui.aseprite", "image_path": "D:/art/ui.png",
@@ -117,21 +124,21 @@ _TOOLS = (
         },),
     ),
     ToolSpec(
-        "canvas", "add_layer", "core", Stage.EDIT,
+        "canvas", "layers", "add_layer", "core", Stage.EDIT,
         effect="edit_project", intent_group="layer_creation",
         distinction="Create a drawable image layer.",
         terms=("添加图层", "新建图层", "增加图层", "add layer", "new layer"),
         examples=({"layer_name": "ink"},),
     ),
     ToolSpec(
-        "canvas", "add_group", "core", Stage.EDIT,
+        "canvas", "layers", "add_group", "core", Stage.EDIT,
         effect="edit_project", intent_group="layer_creation",
         distinction="Create a container for layers or groups.",
         terms=("添加分组", "新建分组", "图层组", "添加组", "新建组", "add group", "create layer group"),
         examples=({"group_name": "art"},),
     ),
     ToolSpec(
-        "animation", "set_frame_durations", "extension", Stage.EDIT,
+        "animation", "animation", "set_frame_durations", "extension", Stage.EDIT,
         effect="edit_project", intent_group="frame_timing",
         distinction="Set specific frames independently.",
         terms=("单帧时长", "帧时长", "批量设置帧时长", "动画定时", "frame duration", "batch frame durations"),
@@ -142,42 +149,48 @@ _TOOLS = (
     ),
     # drawing
     ToolSpec(
-        "drawing", "draw_pixels_at", "extension", Stage.DRAW,
+        "drawing", "drawing", "draw_pixels_at", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Set individual pixel colors.",
         terms=('画像素', 'draw pixels'),
         examples=(
             {'layer_name': 'ink', 'frame_index': 1, 'pixels': [{'x': 0, 'y': 0, 'color': '#EFD48B'}]},
         ),
     ),
     ToolSpec(
-        "drawing", "draw_line_at", "extension", Stage.DRAW,
+        "drawing", "drawing", "draw_line_at", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Draw one straight line.",
         terms=('画线', 'line'),
         examples=({'layer_name': 'ink', 'frame_index': 1, 'x1': 0, 'y1': 0, 'x2': 5, 'y2': 5},),
     ),
     ToolSpec(
-        "drawing", "draw_rectangle_at", "extension", Stage.DRAW,
+        "drawing", "drawing", "draw_rectangle_at", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Draw a rectangle with an optional fill.",
         terms=('矩形', 'rectangle'),
         examples=({'layer_name': 'ink', 'frame_index': 1, 'x': 0, 'y': 0, 'width': 8, 'height': 8},),
     ),
     ToolSpec(
-        "drawing", "fill_area_at", "extension", Stage.DRAW,
+        "drawing", "drawing", "fill_area_at", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Flood-fill from a seed pixel.",
         terms=('油漆桶', 'flood fill'),
         examples=({'layer_name': 'ink', 'frame_index': 1, 'x': 0, 'y': 0},),
     ),
     ToolSpec(
-        "drawing", "apply_gradient_rect", "extension", Stage.DRAW,
+        "drawing", "drawing", "apply_gradient_rect", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Fill a rectangle with a color gradient.",
         terms=('渐变填充', 'linear gradient'),
         examples=(
             {'layer_name': 'ink', 'frame_index': 1, 'x': 0, 'y': 0, 'width': 8, 'height': 8, 'color_start': '#2E1945', 'color_end': '#ECC38B'},
         ),
     ),
     ToolSpec(
-        "drawing", "draw_ellipse_at", "extension", Stage.DRAW,
+        "drawing", "drawing", "draw_ellipse_at", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Draw an ellipse by center and radii.",
         terms=("画圆", "圆形", "椭圆", "circle", "ellipse"),
         examples=(
             {"layer_name": "ink", "frame_index": 1, "center_x": 4, "center_y": 4, "radius_x": 3, "radius_y": 3},
@@ -186,7 +199,7 @@ _TOOLS = (
     ),
     # export
     ToolSpec(
-        "export", "export_sprite", "core", Stage.EXPORT,
+        "export", "export", "export_sprite", "core", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Write the entire timeline as GIF or numbered images.",
         resources=locks.lock_export,
@@ -195,7 +208,7 @@ _TOOLS = (
         examples=({"output_filename": "animation.gif", "format": "gif"},),
     ),
     ToolSpec(
-        "export", "copy_sprite", "extension", Stage.EXPORT,
+        "export", "export", "copy_sprite", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="export",
         distinction="Copy the entire .aseprite project verbatim (preserves all layers, frames, tags, and slices).",
         resources=locks.lock_sprite_copy,
@@ -203,7 +216,7 @@ _TOOLS = (
         examples=({'output_filename': 'copy.aseprite'},),
     ),
     ToolSpec(
-        "export", "export_slice_project", "extension", Stage.EXPORT,
+        "export", "export", "export_slice_project", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="export",
         distinction="Extract a named slice and layer group into a standalone layered .aseprite project (preserves slice frame and transparent padding).",
         resources=locks.lock_sprite_copy,
@@ -218,7 +231,7 @@ _TOOLS = (
         },),
     ),
     ToolSpec(
-        "export", "export_frame", "core", Stage.EXPORT,
+        "export", "export", "export_frame", "core", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Write one selected frame to PNG.",
         resources=locks.lock_export,
@@ -230,7 +243,7 @@ _TOOLS = (
         examples=({"frame_index": 1, "output_filename": "D:/art/mod_icon_256.png", "scale": 4},),
     ),
     ToolSpec(
-        "export", "export_tag", "core", Stage.EXPORT,
+        "export", "export", "export_tag", "core", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Write one animation tag as GIF or PNGs.",
         resources=locks.lock_export,
@@ -239,9 +252,9 @@ _TOOLS = (
         examples=({"tag_name": "walk", "output_filename": "walk.gif"},),
     ),
     ToolSpec(
-        "export", "export_minecraft_texture", "extension", Stage.EXPORT,
+        "export", "minecraft", "export_minecraft_texture", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Deliver one static texture or looping animated strip with Minecraft tick timing (not plant block growth stages).",
+        distinction="Write one texture or a looping animated strip with Minecraft tick timing.",
         resources=locks.lock_minecraft_texture,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         role="terminal",
@@ -253,35 +266,34 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "export", "export_minecraft_block", "extension", Stage.EXPORT,
+        "export", "minecraft", "export_minecraft_block", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="minecraft_block", resources=locks.lock_read, role="terminal",
         distinction="Generate a full cube model with six face bindings, default blockstate and PNGs under the mod root.",
-        terms=("导出方块", "方块资源", "方块模型", "方块六面绑定", "方块状态", "export minecraft block",
+        terms=(*_BLOCK_TERMS, "导出 Minecraft 方块", "导出方块", "方块资源", "方块模型", "方块六面绑定", "方块状态", "export minecraft block",
                "export block model", "cube blockstates", "block face textures"),
         examples=({"template": "cube_all", "block_id": "example:stone", "output_directory": "resources", "dry_run": True},),
     ),
     ToolSpec(
-        "export", "export_static_textures", "extension", Stage.EXPORT,
+        "export", "export", "export_static_textures", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="static_textures", resources=locks.lock_read, role="terminal",
-        distinction="Write separate static PNGs from frames or slices to a texture directory. Preserve JSON and sidecars.",
-        exclusive_arguments=(STATIC_NAMES, STATIC_SELECTION),
-        terms=("纯贴图", "批量静态贴图", "仅更新 PNG", "导出生长帧", "按帧导出", "static textures", "textures only",
+        distinction="Write separate PNGs from frames, slices or block slots. Preserve JSON and sidecars.",
+        exclusive_arguments=(STATIC_NAMES, STATIC_SELECTION, *STATIC_BLOCK_SELECTION),
+        terms=("更新贴图", "仅更新贴图", "更新槽位", "更新单个槽位", "导出切片", "切片导出", "export slices", "纯贴图", "批量静态贴图", "仅更新 PNG", "导出生长帧", "按帧导出", "static textures", "textures only",
                "export frames as png", "export static textures", "batch png", "growth stage png"),
         examples=({"tag_name": "growth", "output_directory": "textures/block", "dry_run": True,
                    "filename_pattern": "mint_stage_{stage_index}.png"},),
     ),
     ToolSpec(
-        "export", "export_minecraft_plant", "extension", Stage.EXPORT,
+        "export", "minecraft", "export_minecraft_plant", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="minecraft_plant",
-        distinction="Deliver static PNG textures, block model JSONs, and blockstates JSON for Minecraft Java single-block plants/crops (not looping animated strips).",
+        distinction="Write plant or crop growth stages as separate PNGs with models and blockstates.",
         resources=locks.lock_read,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         role="terminal",
         terms=(
             "导出植株", "导出植物", "导出作物", "生长阶段导出", "植株导出", "作物导出", "作物模型", "方块状态",
-            "minecraft 植株", "minecraft 植物", "minecraft 作物", "minecraft plant", "export minecraft plant",
+            *_PLANT_TERMS, "export minecraft plant",
             "export plant", "export crop", "growth stage export", "crop blockstates", "plant block model",
-            "cross model", "crop model",
         ),
         examples=(
             {
@@ -302,43 +314,48 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "export", "import_image_as_layer", "core", Stage.EDIT,
+        "export", "layers", "import_image_as_layer", "core", Stage.EDIT,
         effect="edit_project", intent_group="export",
         resources=locks.lock_image_import,
+        distinction="Place an external raster on a project layer.",
         terms=("导入图片", "导入参考图", "导入图层", "import png", "import image"),
         examples=({"image_path": "reference.png", "layer_name": "guide", "frame_index": 1},),
     ),
     # animation
     ToolSpec(
-        "animation", "add_frames", "core", Stage.EDIT,
+        "animation", "animation", "add_frames", "core", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Append frames to the timeline.",
         terms=("增帧", "新增帧", "添加帧", "添加一帧", "加帧", "add frame", "new frame", "append frames"),
         examples=({"count": 1}, {"count": 3, "duration_ms": 100}),
     ),
     ToolSpec(
-        "animation", "set_frame_duration_all", "core", Stage.EDIT,
+        "animation", "animation", "set_frame_duration_all", "core", Stage.EDIT,
         effect="edit_project", intent_group="frame_timing",
         distinction="Apply one duration to the entire timeline.",
         terms=("全部帧时长", "统一帧时长", "所有帧", "all frames", "uniform timing"),
         examples=({"duration_ms": 100},),
     ),
     ToolSpec(
-        "animation", "set_layer_visibility", "core", Stage.EDIT,
+        "animation", "layers", "set_layer_visibility", "core", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Show or hide a project layer.",
         terms=("图层可见性", "显示图层", "隐藏图层", "hide layer", "show layer"),
         examples=({"layer_name": "ink", "visible": False},),
     ),
     ToolSpec(
-        "animation", "set_layer_opacity", "extension", Stage.EDIT,
+        "animation", "layers", "set_layer_opacity", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Change opacity across all frames of a layer.",
         terms=('图层透明度', 'layer opacity'),
         examples=({'layer_name': 'ink', 'opacity': 128},),
     ),
     ToolSpec(
-        "animation", "get_sprite_info", "core", Stage.INSPECT,
+        "animation", "analysis", "get_sprite_info", "core", Stage.INSPECT,
         effect="read", intent_group="animation",
         resources=locks.lock_read,
         role="inspect",
+        distinction="Inspect canvas size, layer paths, frames and tags.",
         terms=(
             "工程信息", "图层树", "查看图层", "图层列表", "帧数", "工程结构", "sprite info", "layer tree", "list layers",
             "project metadata",
@@ -346,80 +363,92 @@ _TOOLS = (
         examples=({},),
     ),
     ToolSpec(
-        "animation", "duplicate_frame_range", "extension", Stage.EDIT,
+        "animation", "animation", "duplicate_frame_range", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Repeat a range on the timeline.",
         terms=('复制帧范围', 'duplicate frames'),
         examples=({'start_frame': 1, 'end_frame': 4},),
     ),
     ToolSpec(
-        "animation", "set_cel_position", "extension", Stage.EDIT,
+        "animation", "animation", "set_cel_position", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Move one cel to an absolute position.",
         terms=('移动画格', 'cel position'),
         examples=({'layer_name': 'ink', 'frame_index': 1, 'x': 0, 'y': 0},),
     ),
     ToolSpec(
-        "animation", "create_cel", "extension", Stage.EDIT,
+        "animation", "animation", "create_cel", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Add a cel on one layer and frame.",
         terms=('新建画格', 'create cel'),
         examples=({'layer_name': 'ink', 'frame_index': 1},),
     ),
     ToolSpec(
-        "animation", "clear_cel", "extension", Stage.EDIT,
+        "animation", "animation", "clear_cel", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Clear one cel.",
         terms=('清除画格', 'clear cel'),
         examples=({'layer_name': 'ink', 'frame_index': 1},),
     ),
     ToolSpec(
-        "animation", "copy_cel", "extension", Stage.EDIT,
+        "animation", "animation", "copy_cel", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Copy one layer's cel to another frame.",
         terms=('复制画格', 'copy cel'),
         examples=({'layer_name': 'ink', 'source_frame': 1, 'target_frame': 2},),
     ),
     ToolSpec(
-        "animation", "copy_frame", "extension", Stage.EDIT,
+        "animation", "animation", "copy_frame", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Copy a frame across layers.",
         terms=('复制帧', 'copy frame'),
         examples=({'source_frame': 1},),
     ),
     ToolSpec(
-        "animation", "propagate_frame_to_range", "extension", Stage.EDIT,
+        "animation", "animation", "propagate_frame_to_range", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Repeat a frame across a range.",
         terms=('传播帧', 'propagate frame'),
         examples=({'source_frame': 1, 'start_frame': 1, 'end_frame': 4},),
     ),
     ToolSpec(
-        "animation", "set_tag", "core", Stage.EDIT,
+        "animation", "animation", "set_tag", "core", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Name a frame range and set playback direction.",
         terms=("动画标签", "设置标签", "帧标签", "tag animation", "frame tag"),
         examples=({"name": "walk", "from_frame": 1, "to_frame": 4},),
     ),
     ToolSpec(
-        "animation", "propagate_cels", "extension", Stage.EDIT,
+        "animation", "animation", "propagate_cels", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Repeat selected layers across frames.",
         terms=('传播画格', 'propagate cels'),
         examples=({'layer_names': ['ink'], 'source_frame': 1, 'start_frame': 1, 'end_frame': 4},),
     ),
     ToolSpec(
-        "animation", "delete_frame", "extension", Stage.EDIT,
+        "animation", "animation", "delete_frame", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Remove a timeline frame.",
         terms=('删除帧', 'delete frame'),
         examples=({'frame_index': 1},),
     ),
     ToolSpec(
-        "animation", "delete_tag", "extension", Stage.EDIT,
+        "animation", "animation", "delete_tag", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Remove a tag and keep its frames.",
         terms=('删除标签', 'delete tag'),
         examples=({'name': 'loop'},),
     ),
     ToolSpec(
-        "animation", "set_cel_opacity", "extension", Stage.EDIT,
+        "animation", "animation", "set_cel_opacity", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Change one cel's opacity.",
         terms=('画格透明度', 'cel opacity'),
         examples=({'layer_name': 'ink', 'frame_index': 1, 'opacity': 128},),
     ),
     # palette
     ToolSpec(
-        "palette", "get_palette", "core", Stage.INSPECT,
+        "palette", "palette", "get_palette", "core", Stage.INSPECT,
         effect="read", intent_group="palette",
         distinction="Read stored palette slots.",
         resources=locks.lock_read,
@@ -428,36 +457,41 @@ _TOOLS = (
         examples=({},),
     ),
     ToolSpec(
-        "palette", "set_palette", "core", Stage.EDIT,
+        "palette", "palette", "set_palette", "core", Stage.EDIT,
         effect="edit_project", intent_group="palette",
+        distinction="Store an ordered set of colors.",
         terms=("设置色板", "保存色板", "调色板", "写入色板", "set palette", "store palette"),
         examples=({"colors": ["#112233", "#eeddaa"]},),
     ),
     ToolSpec(
-        "palette", "remap_colors_in_cel_range", "extension", Stage.EDIT,
+        "palette", "palette", "remap_colors_in_cel_range", "extension", Stage.EDIT,
         effect="edit_project", intent_group="palette",
+        distinction="Apply explicit color pairs across frames.",
         terms=("批量换色", "跨帧换色", "recolor"),
         examples=(
             {'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4, 'mappings': [{'from': '#123456', 'to': '#654321'}]},
         ),
     ),
     ToolSpec(
-        "palette", "list_palette_presets", "extension", Stage.UTILITY,
+        "palette", "palette", "list_palette_presets", "extension", Stage.UTILITY,
         effect="read", intent_group="palette",
         resources=locks.lockless,
+        distinction="Browse named color sets.",
         terms=('色板预设', 'palette presets'),
         examples=({},),
     ),
     ToolSpec(
-        "palette", "apply_palette_preset", "extension", Stage.EDIT,
+        "palette", "palette", "apply_palette_preset", "extension", Stage.EDIT,
         effect="edit_project", intent_group="palette",
+        distinction="Store a preset on the project.",
         terms=('应用色板', 'apply palette preset'),
         examples=({'preset': 'gameboy'},),
     ),
     ToolSpec(
-        "palette", "generate_color_ramp", "core", Stage.UTILITY,
+        "palette", "palette", "generate_color_ramp", "core", Stage.UTILITY,
         effect="read", intent_group="palette",
         resources=locks.lockless,
+        distinction="Derive colors from a base color.",
         terms=("色阶", "明暗过渡", "配色", "ramp", "shading"),
         examples=(
             {"base_color": "#6DC2CA", "steps": 5, "hue_shift_degrees": 20, "lightness_range": 0.5},
@@ -465,26 +499,29 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "palette", "recolor_by_luminance", "extension", Stage.EDIT,
+        "palette", "palette", "recolor_by_luminance", "extension", Stage.EDIT,
         effect="edit_project", intent_group="palette",
+        distinction="Map colors by brightness rank.",
         terms=("亮度秩换色", "材质换色", "recolor by luminance", "palette swap"),
         examples=({"layer_name": ["body", "ink"], "target_palette": ["#17223B", "#6B99C2", "#E4EBF4"]},),
     ),
     ToolSpec(
-        "palette", "quantize_to_palette", "extension", Stage.EDIT,
+        "palette", "palette", "quantize_to_palette", "extension", Stage.EDIT,
         effect="edit_project", intent_group="palette",
+        distinction="Snap pixels to a palette.",
         terms=('色板量化', 'quantize palette'),
         examples=({},),
     ),
     ToolSpec(
-        "palette", "set_color_mode", "extension", Stage.EDIT,
+        "palette", "palette", "set_color_mode", "extension", Stage.EDIT,
         effect="edit_project", intent_group="palette",
+        distinction="Convert the project's color mode.",
         terms=('色彩模式', 'color mode'),
         examples=({'mode': 'rgb'},),
     ),
     # pixel_read
     ToolSpec(
-        "pixel_read", "get_pixel_color", "extension", Stage.INSPECT,
+        "pixel_read", "pixel_read", "get_pixel_color", "extension", Stage.INSPECT,
         effect="read", intent_group="pixels",
         distinction="One raw cel pixel.",
         resources=locks.lock_read,
@@ -493,16 +530,16 @@ _TOOLS = (
         examples=({'x': 0, 'y': 0, 'layer_name': 'ink', 'frame_index': 1},),
     ),
     ToolSpec(
-        "pixel_read", "get_pixels_rect", "extension", Stage.INSPECT,
+        "pixel_read", "pixel_read", "get_pixels_rect", "extension", Stage.INSPECT,
         effect="read", intent_group="pixels",
         distinction="A rectangle of raw cel pixels.",
         resources=locks.lock_read,
         role="inspect",
         terms=("读取像素区域", "原始像素区域", "矩形区域", "raw cel rectangle", "pixel region"),
-        examples=({'x': 0, 'y': 0, 'width': 8, 'height': 8, 'layer_name': 'ink', 'frame_index': 1},),
+        examples=({'region': {'width': 8, 'height': 8}, 'layer_name': 'ink', 'frame_index': 1},),
     ),
     ToolSpec(
-        "pixel_read", "get_composite_pixel", "extension", Stage.INSPECT,
+        "pixel_read", "pixel_read", "get_composite_pixel", "extension", Stage.INSPECT,
         effect="read", intent_group="pixels",
         distinction="One pixel after compositing visible layers.",
         resources=locks.lock_read,
@@ -511,17 +548,17 @@ _TOOLS = (
         examples=({'x': 0, 'y': 0},),
     ),
     ToolSpec(
-        "pixel_read", "get_composite_rect", "extension", Stage.INSPECT,
+        "pixel_read", "pixel_read", "get_composite_rect", "extension", Stage.INSPECT,
         effect="read", intent_group="pixels",
         distinction="A rectangle of visible composite pixels.",
         resources=locks.lock_read,
         role="inspect",
         terms=("读取合成区域", "可见合成区域", "composite rectangle", "visible region"),
-        examples=({'x': 0, 'y': 0, 'width': 8, 'height': 8},),
+        examples=({'region': {'width': 8, 'height': 8}},),
     ),
     # sprite_map
     ToolSpec(
-        "sprite_map", "draw_sprite_maps", "core", Stage.DRAW,
+        "sprite_map", "sprite_map", "draw_sprite_maps", "core", Stage.DRAW,
         effect="edit_project", intent_group="pixels",
         distinction="Edit one or more grids. Each needs a local or shared palette.",
         resources=locks.lock_edit_review,
@@ -543,7 +580,7 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "sprite_map", "get_sprite_map", "core", Stage.INSPECT,
+        "sprite_map", "sprite_map", "get_sprite_map", "core", Stage.INSPECT,
         effect="read", intent_group="pixels",
         distinction="Read a grid from a cel, a composite or an external raster.",
         resources=locks.lock_read,
@@ -551,12 +588,12 @@ _TOOLS = (
         terms=("读取网格", "读取字符网格", "参考图", "字符画", "reference image", "read grid", "character map", "png"),
         examples=(
             {"filename": "D:/art/vanilla_potion.png"},
-            {"layer_name": ["base"], "frame_index": 1, "x": 0, "y": 0, "width": 16, "height": 16},
+            {"layer_name": ["base"], "frame_index": 1, "region": {"width": 16, "height": 16}},
         ),
     ),
     # review
     ToolSpec(
-        "review", "review_frame", "core", Stage.REVIEW,
+        "review", "review", "review_frame", "core", Stage.REVIEW,
         effect="read", intent_group="review",
         effect_note="Only save_preview_to persists a PNG.",
         distinction="Preview one frame or external image. Compare to a snapshot with before_id.",
@@ -580,7 +617,7 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "review", "review_contact_sheet", "core", Stage.REVIEW,
+        "review", "review", "review_contact_sheet", "core", Stage.REVIEW,
         effect="read", intent_group="review",
         effect_note="Only save_preview_to persists a PNG.",
         distinction="Arrange multiple files, frames or slices side by side.",
@@ -606,24 +643,25 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "review", "review_minecraft_block", "extension", Stage.REVIEW,
+        "review", "minecraft", "review_minecraft_block", "extension", Stage.REVIEW,
         effect="read", intent_group="minecraft_block", resources=locks.lock_frame_review,
         distinction="Inspect full cube UVs, orthographic corners, 3x3 walls and seams from named groups or a square PNG.",
-        terms=("方块审阅", "方块预览", "方块墙", "拼缝", "审阅方块", "minecraft block review", "review minecraft block",
-               "cube preview", "block wall", "cube seams", "方块贴图"),
+        effect_note="Only save_preview_to persists PNGs.",
+        terms=(*_BLOCK_TERMS, *_PREVIEW_3D_TERMS, "预览方块", "方块审阅", "方块预览", "方块墙", "拼缝", "审阅方块", "minecraft block review", "review minecraft block",
+               "cube preview", "block wall", "cube seams", "preview minecraft block"),
         examples=({"filename": "stone.aseprite", "wall_modes": ["tile", "array"], "seam_preview": True},),
     ),
     ToolSpec(
-        "review", "review_minecraft_plant", "extension", Stage.REVIEW,
+        "review", "minecraft", "review_minecraft_plant", "extension", Stage.REVIEW,
         effect="read", intent_group="minecraft_plant",
         effect_note="Only save_preview_to persists PNGs.",
         distinction="Preview single-block Minecraft Java plants/crops on cross or crop 3D models across growth stages (read-only).",
         resources=locks.lock_plant_review,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         terms=(
-            "审阅植株", "植株审阅", "植物预览", "植株预览", "作物审阅", "作物预览", "生长阶段预览", "交叉模型", "井字模型",
-            "成片种植", "minecraft 植株", "minecraft 植物", "minecraft 作物", "minecraft plant", "review minecraft plant",
-            "plant review", "crop review", "growth stages", "cross model", "crop model", "plant cluster",
+            "预览植物", "预览作物", "预览植株", "审阅作物", "审阅植物", "审阅植株", "植株审阅", "植物预览", "植株预览", "作物审阅", "作物预览", "生长阶段预览", "交叉模型", "井字模型",
+            "成片种植", *_PLANT_TERMS, *_PREVIEW_3D_TERMS, "review minecraft plant", "preview minecraft plant",
+            "plant review", "crop review", "growth stages", "plant cluster",
         ),
         examples=(
             {"filename": "D:/art/tomato.aseprite"},
@@ -637,25 +675,28 @@ _TOOLS = (
     ),
     # transform
     ToolSpec(
-        "transform", "flip_layer", "extension", Stage.EDIT,
+        "transform", "transform", "flip_layer", "extension", Stage.EDIT,
         effect="edit_project", intent_group="transform",
+        distinction="Reflect layer pixels.",
         terms=('翻转图层', 'flip layer'),
         examples=({'layer_name': 'ink', 'frame_index': 1},),
     ),
     ToolSpec(
-        "transform", "rotate_layer", "extension", Stage.EDIT,
+        "transform", "transform", "rotate_layer", "extension", Stage.EDIT,
         effect="edit_project", intent_group="transform",
+        distinction="Rotate layer pixels.",
         terms=('旋转图层', 'rotate layer'),
         examples=({'layer_name': 'ink', 'frame_index': 1},),
     ),
     ToolSpec(
-        "transform", "resize_canvas", "extension", Stage.EDIT,
+        "transform", "transform", "resize_canvas", "extension", Stage.EDIT,
         effect="edit_project", intent_group="transform",
+        distinction="Change the canvas dimensions.",
         terms=('调整画布', 'resize canvas'),
         examples=({'width': 8, 'height': 8},),
     ),
     ToolSpec(
-        "transform", "crop_canvas", "extension", Stage.EDIT,
+        "transform", "transform", "crop_canvas", "extension", Stage.EDIT,
         effect="edit_project", intent_group="transform",
         distinction="Crop the entire project canvas to a rectangle in place (keeps layers).",
         terms=('裁剪画布', '裁剪精灵', 'crop canvas', 'crop sprite'),
@@ -663,88 +704,99 @@ _TOOLS = (
     ),
     # layers
     ToolSpec(
-        "layers", "delete_layer", "core", Stage.EDIT,
+        "layers", "layers", "delete_layer", "core", Stage.EDIT,
         effect="edit_project", intent_group="layers",
+        distinction="Remove a layer and its cels.",
         terms=("删除图层", "移除图层", "delete layer", "remove layer"),
         examples=({"layer_name": "guide"},),
     ),
     ToolSpec(
-        "layers", "rename_layer", "core", Stage.EDIT,
+        "layers", "layers", "rename_layer", "core", Stage.EDIT,
         effect="edit_project", intent_group="layers",
+        distinction="Change a layer name.",
         terms=("重命名图层", "图层改名", "rename layer"),
         examples=({"layer_name": "ink", "new_name": "lines"},),
     ),
     ToolSpec(
-        "layers", "duplicate_layer", "extension", Stage.EDIT,
+        "layers", "layers", "duplicate_layer", "extension", Stage.EDIT,
         effect="edit_project", intent_group="layer_copy",
         distinction="Duplicate within one project.",
         terms=("同文件复制图层", "duplicate layer"),
         examples=({'layer_name': 'ink'},),
     ),
     ToolSpec(
-        "layers", "reorder_layer", "extension", Stage.EDIT,
+        "layers", "layers", "reorder_layer", "extension", Stage.EDIT,
         effect="edit_project", intent_group="layers",
+        distinction="Change the stacking order.",
         terms=('调整图层顺序', 'layer order'),
         examples=({'layer_name': 'ink', 'position': 2},),
     ),
     ToolSpec(
-        "layers", "set_layer_blend_mode", "extension", Stage.EDIT,
+        "layers", "layers", "set_layer_blend_mode", "extension", Stage.EDIT,
         effect="edit_project", intent_group="layers",
+        distinction="Set how a layer blends with those below.",
         terms=('混合模式', 'blend mode'),
         examples=({'layer_name': 'ink', 'mode': 'multiply'},),
     ),
     ToolSpec(
-        "layers", "merge_layer_down", "extension", Stage.EDIT,
+        "layers", "layers", "merge_layer_down", "extension", Stage.EDIT,
         effect="edit_project", intent_group="layers",
+        distinction="Combine a layer with its lower neighbor.",
         terms=('向下合并', 'merge down'),
         examples=({'layer_name': 'ink'},),
     ),
     ToolSpec(
-        "layers", "flatten_sprite", "extension", Stage.EDIT,
+        "layers", "layers", "flatten_sprite", "extension", Stage.EDIT,
         effect="edit_project", intent_group="layers",
+        distinction="Collapse the project to a single layer.",
         terms=('合并图层', 'flatten sprite'),
         examples=({},),
     ),
     # selection
     ToolSpec(
-        "selection", "move_region", "extension", Stage.EDIT,
+        "selection", "selection", "move_region", "extension", Stage.EDIT,
         effect="edit_project", intent_group="selection",
+        distinction="Move a pixel rectangle.",
         terms=('移动区域', 'move region'),
         examples=(
             {'layer_name': 'ink', 'frame_index': 1, 'x': 0, 'y': 0, 'width': 8, 'height': 8, 'dest_x': 6, 'dest_y': 6},
         ),
     ),
     ToolSpec(
-        "selection", "copy_region", "extension", Stage.EDIT,
+        "selection", "selection", "copy_region", "extension", Stage.EDIT,
         effect="edit_project", intent_group="selection",
+        distinction="Copy a pixel rectangle within or across frames.",
         terms=('复制区域', 'copy region'),
         examples=(
             {'layer_name': 'ink', 'frame_index': 1, 'x': 0, 'y': 0, 'width': 8, 'height': 8, 'dest_x': 6, 'dest_y': 6},
         ),
     ),
     ToolSpec(
-        "selection", "erase_region", "extension", Stage.EDIT,
+        "selection", "selection", "erase_region", "extension", Stage.EDIT,
         effect="edit_project", intent_group="selection",
+        distinction="Clear a pixel rectangle.",
         terms=('擦除区域', 'erase region'),
         examples=({'layer_name': 'ink', 'frame_index': 1, 'x': 0, 'y': 0, 'width': 8, 'height': 8},),
     ),
     ToolSpec(
-        "selection", "erase_color", "extension", Stage.EDIT,
+        "selection", "selection", "erase_color", "extension", Stage.EDIT,
         effect="edit_project", intent_group="selection",
+        distinction="Clear pixels matching a color.",
         terms=('擦除颜色', 'erase color'),
         examples=({'layer_name': 'ink', 'frame_index': 1, 'color': '#123456'},),
     ),
     # fx
     ToolSpec(
-        "fx", "replace_color", "extension", Stage.EDIT,
+        "fx", "fx", "replace_color", "extension", Stage.EDIT,
         effect="edit_project", intent_group="fx",
+        distinction="Replace pixels matching a color.",
         terms=("换色", "替换颜色", "recolor"),
         examples=(
             {'layer_name': 'ink', 'frame_index': 1, 'from_color': '#123456', 'to_color': '#654321'},
         ),
     ),
     ToolSpec(
-        "fx", "draw_dither_detail", "extension", Stage.EDIT,
+        "fx", "fx", "draw_dither_detail", "extension", Stage.EDIT,
         effect="edit_project", intent_group="dither",
         distinction="Overlay one color on existing pixels.",
         terms=("抖动", "纹理", "质感", "噪点", "bayer"),
@@ -755,17 +807,17 @@ _TOOLS = (
     ),
     # analysis
     ToolSpec(
-        "analysis", "render_onion_skin", "extension", Stage.REVIEW,
+        "analysis", "review", "render_onion_skin", "extension", Stage.REVIEW,
         effect="read", intent_group="review",
-        effect_note="Only output_filename persists a PNG.",
+        effect_note="Only save_preview_to persists PNGs.",
         distinction="Overlay neighboring frames to judge motion.",
-        resources=locks.lock_onion_skin,
+        resources=locks.lock_frame_review,
         role="terminal",
         terms=("洋葱皮", "残影", "动画连续性", "onion"),
-        examples=({'frame_index': 2, 'scale': 4}, {'frame_index': 2, 'output_filename': 'onion.png'}),
+        examples=({'frame_index': 2, 'scale': 4}, {'frame_index': 2, 'save_preview_to': 'onion.png'}),
     ),
     ToolSpec(
-        "analysis", "compare_frames", "extension", Stage.INSPECT,
+        "analysis", "analysis", "compare_frames", "extension", Stage.INSPECT,
         effect="read", intent_group="review",
         distinction="Compare visible pixels of two timeline frames.",
         resources=locks.lock_read,
@@ -774,7 +826,7 @@ _TOOLS = (
         examples=({'frame_a': 1, 'frame_b': 2},),
     ),
     ToolSpec(
-        "analysis", "get_color_stats", "core", Stage.INSPECT,
+        "analysis", "analysis", "get_color_stats", "core", Stage.INSPECT,
         effect="read", intent_group="palette",
         distinction="Count colors actually used in the image.",
         resources=locks.lock_read,
@@ -787,9 +839,10 @@ _TOOLS = (
     ),
     # script
     ToolSpec(
-        "script", "run_lua_script", "core", Stage.ESCAPE_HATCH,
+        "script", "script", "run_lua_script", "core", Stage.ESCAPE_HATCH,
         effect="escape_hatch", intent_group="script",
         resources=locks.lock_edit_review,
+        distinction="Execute trusted Lua with host access.",
         terms=("脚本", "执行脚本", "运行脚本", "lua script"),
         examples=(
             {"script": "print(app.version)"},
@@ -805,7 +858,7 @@ _TOOLS = (
     ),
     # native_fx
     ToolSpec(
-        "native_fx", "extract_palette", "core", Stage.INSPECT,
+        "native_fx", "palette", "extract_palette", "core", Stage.INSPECT,
         effect="conditional_write", intent_group="palette",
         effect_note="Writes the palette on native projects. External rasters are read-only.",
         distinction="Quantize colors to a palette.",
@@ -816,9 +869,10 @@ _TOOLS = (
     ),
     # sprite_map
     ToolSpec(
-        "sprite_map", "create_layered_sprite", "extension", Stage.INIT,
+        "sprite_map", "sprite_map", "create_layered_sprite", "extension", Stage.INIT,
         effect="edit_project", intent_group="sprite_map",
         resources=locks.lock_create,
+        distinction="Expand a character grid into a new layered project.",
         terms=("复合网格", "分层绘制", "分层创建", "拆分层", "layered sprite"),
         examples=({
         "filename": "D:/art/coin.aseprite",
@@ -834,7 +888,7 @@ _TOOLS = (
     ),
     # export
     ToolSpec(
-        "export", "export_atlas", "extension", Stage.EXPORT,
+        "export", "export", "export_atlas", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export a flattened PNG atlas and UV JSON manifest for named slices (no layers).",
         resources=locks.lock_export,
@@ -843,7 +897,7 @@ _TOOLS = (
         examples=({"output_filename": "atlas.png", "data_filename": "atlas.json", "slice_names": ["button"]},),
     ),
     ToolSpec(
-        "export", "export_spritesheet", "extension", Stage.EXPORT,
+        "export", "export", "export_spritesheet", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Pack timeline frames into a flattened PNG sheet (no layers).",
         resources=locks.lock_export,
@@ -852,7 +906,7 @@ _TOOLS = (
         examples=({"output_filename": "D:/art/sheet.png", "sheet_type": "horizontal", "scale": 1},),
     ),
     ToolSpec(
-        "export", "export_layers", "extension", Stage.EXPORT,
+        "export", "export", "export_layers", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export individual layers as separate full-canvas PNGs (flattened per layer).",
         resources=locks.lock_export,
@@ -861,7 +915,7 @@ _TOOLS = (
         examples=({"output_directory": "D:/art/layers"},),
     ),
     ToolSpec(
-        "export", "export_group_sprites", "extension", Stage.EXPORT,
+        "export", "export", "export_group_sprites", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export flattened PNG per group child cropped to visible bounds (drops padding, no layers).",
         resources=locks.lock_group_sprite_export,
@@ -870,7 +924,7 @@ _TOOLS = (
         examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "output_filename": "button.png"}]},),
     ),
     ToolSpec(
-        "export", "export_animation_gifs", "extension", Stage.EXPORT,
+        "export", "export", "export_animation_gifs", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export animated GIF per group or slice (flattened, no layers).",
         resources=locks.lock_animation_gif_export,
@@ -890,20 +944,21 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "export", "inspect_gif", "extension", Stage.INSPECT,
+        "export", "analysis", "inspect_gif", "extension", Stage.INSPECT,
         effect="read", intent_group="export",
         resources=locks.lock_read,
         role="inspect",
+        distinction="Read encoded frame timing and loop metadata.",
         terms=("GIF 元数据", "inspect gif frames", "gif frame duration"),
         examples=({"filename": "hero.gif"},),
     ),
     ToolSpec(
-        "export", "export_slices_to_minecraft", "extension", Stage.EXPORT,
+        "export", "minecraft", "export_slices_to_minecraft", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Export static flattened PNG (plus optional empty .mcmeta) per named slice at fixed slice bounds (no layers).",
+        distinction="Use slice names as Minecraft texture names and write empty .png.mcmeta files by default.",
         resources=locks.lock_slice_textures,
         role="terminal",
-        terms=("切片导出", "导出切片", "套装纹理", "批量导出", "minecraft", "slice", "export slice", "export slices"),
+        terms=("套装纹理", "套装切片导出", "Minecraft 切片", "minecraft slices", "minecraft item set", "export slices to minecraft"),
         examples=({
         "filename": "D:/art/armor.aseprite",
         "output_directory": "D:/art/textures/item",
@@ -911,7 +966,7 @@ _TOOLS = (
     },),
     ),
     ToolSpec(
-        "export", "export_minecraft_gui_sprites", "extension", Stage.EXPORT,
+        "export", "minecraft", "export_minecraft_gui_sprites", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="nine_slice",
         distinction="Export flattened PNG + gui.scaling .mcmeta per nine-slice at fixed slice bounds (no layers).",
         resources=locks.lock_gui_sprite_export,
@@ -927,16 +982,9 @@ _TOOLS = (
     ),
     # animation
     ToolSpec(
-        "animation", "tween_cel_positions", "extension", Stage.EDIT,
+        "animation", "animation", "offset_cel_positions", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
-        terms=("补间", "位移补间", "tween"),
-        examples=(
-            {"layer_name": "ink", "start_frame": 1, "end_frame": 4, "start_x": 0, "start_y": 0, "end_x": 3, "end_y": 0},
-        ),
-    ),
-    ToolSpec(
-        "animation", "offset_cel_positions", "extension", Stage.EDIT,
-        effect="edit_project", intent_group="animation",
+        distinction="Shift cels by the same relative offset.",
         terms=("批量偏移", "整体移动", "nudge", "offset"),
         exclusive_arguments=(OFFSET_LAYER_SELECTION,),
         examples=(
@@ -945,30 +993,34 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "animation", "tween_cel_positions_eased", "extension", Stage.EDIT,
+        "animation", "animation", "tween_cel_positions_eased", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
-        terms=("缓动补间", "平滑移动", "easing", "tween"),
+        distinction="Interpolate cel positions. Set easing='linear' for constant speed.",
+        terms=("补间", "位移补间", "线性补间", "缓动补间", "平滑移动", "easing", "tween", "linear tween"),
         examples=(
-            {'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4, 'start_x': 0, 'start_y': 0, 'end_x': 4, 'end_y': 0},
+            {'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4, 'start_x': 0, 'start_y': 0, 'end_x': 4, 'end_y': 0, 'easing': 'linear'},
         ),
     ),
     ToolSpec(
-        "animation", "oscillate_cel_positions", "extension", Stage.EDIT,
+        "animation", "animation", "oscillate_cel_positions", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Move cels periodically.",
         terms=("呼吸动画", "漂浮", "正弦摆动", "bob", "float", "oscillate"),
         examples=({'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4},),
     ),
     ToolSpec(
-        "animation", "tween_cel_opacity_eased", "extension", Stage.EDIT,
+        "animation", "animation", "tween_cel_opacity_eased", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Interpolate cel opacity.",
         terms=("淡入淡出", "透明度补间", "fade", "opacity"),
         examples=(
             {'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4, 'start_opacity': 255, 'end_opacity': 64},
         ),
     ),
     ToolSpec(
-        "animation", "tween_cel_scale_eased", "extension", Stage.EDIT,
+        "animation", "animation", "tween_cel_scale_eased", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation",
+        distinction="Interpolate cel size around an anchor.",
         terms=("缩放补间", "伸缩动画", "scale", "tween"),
         examples=(
             {'layer_name': 'ink', 'start_frame': 1, 'end_frame': 4, 'start_scale': 1.0, 'end_scale': 2.0},
@@ -976,23 +1028,25 @@ _TOOLS = (
     ),
     # preview
     ToolSpec(
-        "preview", "start_preview_server", "extension", Stage.UTILITY,
+        "preview", "preview", "start_preview_server", "extension", Stage.UTILITY,
         effect="session", intent_group="preview",
         resources=locks.lock_preview_service,
+        distinction="Serve a local directory for this session.",
         terms=("网页预览", "本地预览", "http", "preview server"),
         examples=({'port': 8000},),
     ),
     ToolSpec(
-        "preview", "stop_preview_server", "extension", Stage.UTILITY,
+        "preview", "preview", "stop_preview_server", "extension", Stage.UTILITY,
         effect="session", intent_group="preview",
         resources=locks.lock_preview_service,
         role="terminal",
+        distinction="Stop this session's preview on a port.",
         terms=("停止预览", "preview server"),
         examples=({'port': 8000},),
     ),
     # scene
     ToolSpec(
-        "scene", "merge_sprites_as_frames", "extension", Stage.INIT,
+        "scene", "scene", "merge_sprites_as_frames", "extension", Stage.INIT,
         effect="edit_project", intent_group="timeline_merge", resources=locks.lock_timeline_merge,
         distinction="Create a layered timeline from ordered native projects, one selected frame per source.",
         terms=("merge projects as frames", "merge sprites", "merge sprites as frames", "合并时间轴", "把多个工程合并成帧",
@@ -1001,15 +1055,15 @@ _TOOLS = (
                    "sources": [{"filename": "seed.aseprite"}, {"filename": "flower.aseprite"}]},),
     ),
     ToolSpec(
-        "scene", "copy_layers_between_sprites", "extension", Stage.EDIT,
+        "scene", "scene", "copy_layers_between_sprites", "extension", Stage.EDIT,
         effect="edit_project", intent_group="layer_copy",
-        distinction="Map source_frame_indices to target_start_frame. Without selectors replace clears whole layers. create_missing_frames only extends the timeline.",
+        distinction="Copy selected layers into consecutive destination frames. Other frames stay intact.",
         resources=locks.lock_layer_copy,
         terms=(
             "跨文件", "复制图层", "复用图层", "同步图层",
             "copy layer", "between files", "cross sprite", "copy frames between sprites", "跨工程复制帧",
         ),
-            examples=({
+        examples=({
             "source_filename": "D:/art/potion.aseprite",
             "target_filename": "D:/art/splash_potion.aseprite",
             "layer_names": [["bottle_back"], ["bottle_front"]],
@@ -1017,14 +1071,14 @@ _TOOLS = (
     ),
     # quality
     ToolSpec(
-        "quality", "ensure_layers_present", "extension", Stage.EDIT,
+        "quality", "quality", "ensure_layers_present", "extension", Stage.EDIT,
         effect="edit_project", intent_group="animation_quality",
         distinction="Fill missing cels.",
         terms=("补齐帧", "补齐画格", "补齐cel", "fill missing cels"),
         examples=({"layer_names": ["ink"], "start_frame": 1},),
     ),
     ToolSpec(
-        "quality", "inspect_pixel_quality", "extension", Stage.INSPECT,
+        "quality", "quality", "inspect_pixel_quality", "extension", Stage.INSPECT,
         effect="read", intent_group="review",
         distinction="Measure alpha, isolated same-color pixels, outline colors, non-transparent components, seams, or symmetry.",
         resources=locks.lock_read,
@@ -1038,13 +1092,14 @@ _TOOLS = (
                     "symmetry_axis": {"orientation": "vertical", "coordinate": 7.5}}),
     ),
     ToolSpec(
-        "quality", "clean_isolated_pixels", "extension", Stage.EDIT,
+        "quality", "quality", "clean_isolated_pixels", "extension", Stage.EDIT,
         effect="edit_project", intent_group="quality",
+        distinction="Repair isolated opaque pixels on one layer.",
         terms=("孤立像素", "杂点清理", "clean isolated pixels", "speckle"),
         examples=({"layer_name": ["ink"], "frame_index": 1, "region": {"x": 1, "y": 1, "width": 8, "height": 8}},),
     ),
     ToolSpec(
-        "quality", "validate_scene", "extension", Stage.INSPECT,
+        "quality", "quality", "validate_scene", "extension", Stage.INSPECT,
         effect="read", intent_group="animation_quality",
         distinction="Check required layers and frame coverage.",
         resources=locks.lock_read,
@@ -1053,7 +1108,7 @@ _TOOLS = (
         examples=({"required_layers": ["ink"], "start_frame": 1},),
     ),
     ToolSpec(
-        "quality", "audit_animation", "extension", Stage.INSPECT,
+        "quality", "quality", "audit_animation", "extension", Stage.INSPECT,
         effect="read", intent_group="animation_quality",
         distinction="Report layer overlap across frame ranges.",
         resources=locks.lock_read,
@@ -1064,7 +1119,7 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "quality", "animation_sanitize", "extension", Stage.EDIT,
+        "quality", "quality", "animation_sanitize", "extension", Stage.EDIT,
         effect="conditional_write", intent_group="animation_quality",
         effect_note="Writes the project unless report_only=true.",
         distinction="Repair animation structure or report proposed fixes.",
@@ -1073,8 +1128,9 @@ _TOOLS = (
     ),
     # drawing
     ToolSpec(
-        "drawing", "draw_geometry", "extension", Stage.DRAW,
+        "drawing", "drawing", "draw_geometry", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Draw paths or polygons with optional slice clipping.",
         terms=("批量绘图", "几何绘制", "多边形", "路径", "折线", "polygon", "polyline", "path", "batch geometry", "batch drawing"),
         examples=(
             {"frame_index": 1, "operations": [
@@ -1092,8 +1148,9 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "drawing", "draw_bevel_panel", "extension", Stage.DRAW,
+        "drawing", "drawing", "draw_bevel_panel", "extension", Stage.DRAW,
         effect="edit_project", intent_group="drawing",
+        distinction="Draw a beveled UI panel.",
         terms=("UI面板", "斜角", "物品槽", "窗体框架", "按钮面板", "gui", "panel", "bevel", "mc_slot", "mc_panel"),
         examples=(
             {"layer_name": "slots", "frame_index": 1, "x": 7, "y": 7, "width": 18, "height": 18, "preset": "mc_slot"},
@@ -1101,7 +1158,7 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "drawing", "draw_nine_slice_panel", "extension", Stage.DRAW,
+        "drawing", "drawing", "draw_nine_slice_panel", "extension", Stage.DRAW,
         effect="edit_project", intent_group="nine_slice",
         distinction="Draw a resized panel onto a cel from a centered slice.",
         resources=locks.lock_panel,
@@ -1118,7 +1175,7 @@ _TOOLS = (
     ),
     # fx
     ToolSpec(
-        "fx", "outline_cel", "extension", Stage.EDIT,
+        "fx", "fx", "outline_cel", "extension", Stage.EDIT,
         effect="edit_project", intent_group="outline",
         distinction="Paint an outer cel outline with optional diagonals and inner notch shading.",
         terms=("描边", "轮廓", "外框", "outline", "border", "stroke"),
@@ -1127,14 +1184,15 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "fx", "drop_shadow", "extension", Stage.EDIT,
+        "fx", "fx", "drop_shadow", "extension", Stage.EDIT,
         effect="edit_project", intent_group="fx",
+        distinction="Add an offset shadow to a cel.",
         terms=("投影", "落影", "阴影", "drop shadow", "cast shadow", "clipped shadow"),
         examples=({"layer_name": "quill_pen", "frame_index": 1, "shadow_layer": "quill_shadow",
                      "dx": 1, "dy": 3, "color": "#231A1480", "clip_to_layer": "frame_base"},),
     ),
     ToolSpec(
-        "fx", "adjust_hsl", "extension", Stage.EDIT,
+        "fx", "fx", "adjust_hsl", "extension", Stage.EDIT,
         effect="edit_project", intent_group="color_adjustment",
         distinction="Shift cel hue, saturation and lightness.",
         terms=("色相", "色相偏移", "色相调整", "饱和度", "调色", "hue", "saturation", "hsl"),
@@ -1143,7 +1201,7 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "fx", "apply_dither_gradient", "extension", Stage.DRAW,
+        "fx", "fx", "apply_dither_gradient", "extension", Stage.DRAW,
         effect="edit_project", intent_group="dither",
         distinction="Dither a transition.",
         terms=("抖动", "渐变", "过渡", "bayer", "gradient"),
@@ -1153,7 +1211,7 @@ _TOOLS = (
     },),
     ),
     ToolSpec(
-        "fx", "apply_dither_pattern", "extension", Stage.DRAW,
+        "fx", "fx", "apply_dither_pattern", "extension", Stage.DRAW,
         effect="edit_project", intent_group="dither",
         distinction="Fill with a two-color pattern.",
         terms=("抖动", "纹理", "质感", "棋盘格", "bayer", "pattern"),
@@ -1164,103 +1222,114 @@ _TOOLS = (
     ),
     # slices
     ToolSpec(
-        "slices", "create_group_slices", "extension", Stage.EDIT,
+        "slices", "slices", "create_group_slices", "extension", Stage.EDIT,
         effect="edit_project", intent_group="slices",
         distinction="Create slices cropped to each child's visible pixel bounds (drops transparent padding).",
         terms=("分组切片", "生成切片", "可见边界切片", "create slices from group"),
         examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "slice_name": "BUTTON"}]},),
     ),
     ToolSpec(
-        "slices", "create_slice", "extension", Stage.EDIT,
+        "slices", "slices", "create_slice", "extension", Stage.EDIT,
         effect="edit_project", intent_group="nine_slice",
         distinction="Define a fixed named rectangle preserving transparent padding.",
         terms=("切片", "命名切片", "创建切片", "固定画框", "九宫格", "slice", "nine slice", "9-slice"),
         examples=({"name": "cat_helmet", "x": 0, "y": 0, "width": 16, "height": 16},),
     ),
     ToolSpec(
-        "slices", "set_slice_center", "extension", Stage.EDIT,
+        "slices", "slices", "set_slice_center", "extension", Stage.EDIT,
         effect="edit_project", intent_group="nine_slice",
         distinction="Set the stretchable center on an existing slice.",
         terms=("九宫格", "切片中心", "设置中心", "slice center", "nine slice", "9-slice", "9-patch"),
         examples=({"name": "panel", "x": 1, "y": 1, "width": 6, "height": 6},),
     ),
     ToolSpec(
-        "slices", "set_slice_pivot", "extension", Stage.EDIT,
+        "slices", "slices", "set_slice_pivot", "extension", Stage.EDIT,
         effect="edit_project", intent_group="slices",
+        distinction="Set the slice anchor.",
         terms=("锚点", "轴心", "pivot"),
         examples=({'name': 'panel', 'x': 4, 'y': 4},),
     ),
     ToolSpec(
-        "slices", "list_slices", "extension", Stage.INSPECT,
+        "slices", "slices", "list_slices", "extension", Stage.INSPECT,
         effect="read", intent_group="slices",
         resources=locks.lock_read,
         role="inspect",
+        distinction="Read slice bounds, centers and pivots.",
         terms=("查看切片", "切片列表", "slice"),
         examples=({},),
     ),
     ToolSpec(
-        "slices", "delete_slice", "extension", Stage.EDIT,
+        "slices", "slices", "delete_slice", "extension", Stage.EDIT,
         effect="edit_project", intent_group="slices",
+        distinction="Remove slice metadata.",
         terms=("删除切片", "slice"),
         examples=({'name': 'panel'},),
     ),
     # tilemap
     ToolSpec(
-        "tilemap", "create_tilemap_layer", "extension", Stage.EDIT,
+        "tilemap", "tilemap", "create_tilemap_layer", "extension", Stage.EDIT,
         effect="edit_project", intent_group="tilemap",
+        distinction="Create a layer with a tile grid.",
         terms=("瓦片", "瓦片图", "tilemap", "tileset"),
         examples=({'layer_name': 'tiles', 'tile_width': 8, 'tile_height': 8},),
     ),
     ToolSpec(
-        "tilemap", "draw_on_tile", "extension", Stage.DRAW,
+        "tilemap", "tilemap", "draw_on_tile", "extension", Stage.DRAW,
         effect="edit_project", intent_group="tilemap",
+        distinction="Edit pixels shared by placements of one tile.",
         terms=("绘制瓦片", "tilemap"),
         examples=(
             {"layer_name": "tiles", "tile_index": 1, "pixels": [{"x": 0, "y": 0, "color": "#FFFFFF"}]},
         ),
     ),
     ToolSpec(
-        "tilemap", "set_tiles", "extension", Stage.EDIT,
+        "tilemap", "tilemap", "set_tiles", "extension", Stage.EDIT,
         effect="edit_project", intent_group="tilemap",
+        distinction="Place tile indices on the map.",
         terms=("铺设瓦片", "tilemap"),
         examples=(
             {'layer_name': 'tiles', 'frame_index': 1, 'tiles': [{'col': 0, 'row': 0, 'tile_index': 0}]},
         ),
     ),
     ToolSpec(
-        "tilemap", "get_tile_at", "extension", Stage.INSPECT,
+        "tilemap", "tilemap", "get_tile_at", "extension", Stage.INSPECT,
         effect="read", intent_group="tilemap",
         resources=locks.lock_read,
         role="inspect",
         examples=({"layer_name": "tiles", "frame_index": 1, "col": 0, "row": 0},),
+        distinction="Read the tile at one map position.",
         terms=('瓦片', '瓦片索引', 'tile index'),
     ),
     ToolSpec(
-        "tilemap", "get_tilemap_info", "extension", Stage.INSPECT,
+        "tilemap", "tilemap", "get_tilemap_info", "extension", Stage.INSPECT,
         effect="read", intent_group="tilemap",
         resources=locks.lock_read,
         role="inspect",
         examples=({"layer_name": "tiles"},),
+        distinction="Read tile dimensions and map size.",
         terms=('瓦片', '瓦片图信息', 'tilemap info'),
     ),
     # text
     ToolSpec(
-        "text", "list_text_fonts", "extension", Stage.UTILITY,
+        "text", "text", "list_text_fonts", "extension", Stage.UTILITY,
         effect="read", intent_group="text",
         resources=locks.lockless,
+        distinction="Find fonts available for rendering.",
         terms=("字体列表", "可用字体", "font"),
         examples=({},),
     ),
     ToolSpec(
-        "text", "measure_text", "extension", Stage.UTILITY,
+        "text", "text", "measure_text", "extension", Stage.UTILITY,
         effect="read", intent_group="text",
         resources=locks.lockless,
+        distinction="Calculate the text dimensions.",
         terms=("测量文字", "字体尺寸", "text"),
         examples=({'text': 'Play', 'font': 'DejaVu Sans'},),
     ),
     ToolSpec(
-        "text", "draw_text", "extension", Stage.DRAW,
+        "text", "text", "draw_text", "extension", Stage.DRAW,
         effect="edit_project", intent_group="text",
+        distinction="Render text onto a layer.",
         terms=("文字", "写字", "像素字", "文本", "text", "font"),
         examples=(
             {"text": "A", "font": "DejaVu Sans", "x": 0, "y": 0, "layer_name": "label", "frame_index": 1},
@@ -1268,7 +1337,7 @@ _TOOLS = (
     ),
     # native_fx
     ToolSpec(
-        "native_fx", "outline_native", "extension", Stage.EDIT,
+        "native_fx", "native_fx", "outline_native", "extension", Stage.EDIT,
         effect="edit_project", intent_group="outline",
         distinction="Use the native filter with a placement and neighborhood matrix.",
         terms=("描边", "轮廓", "外框", "加边", "原生描边", "outline", "border", "stroke", "silhouette", "native outline"),
@@ -1277,7 +1346,7 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "native_fx", "adjust_hsl_native", "extension", Stage.EDIT,
+        "native_fx", "native_fx", "adjust_hsl_native", "extension", Stage.EDIT,
         effect="edit_project", intent_group="color_adjustment",
         distinction="Run the native HSL filter on a cel or rectangle.",
         terms=("色相", "饱和度", "调色", "明度", "hue", "saturation", "hsl"),
@@ -1286,27 +1355,31 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
-        "native_fx", "adjust_brightness_contrast", "extension", Stage.EDIT,
+        "native_fx", "native_fx", "adjust_brightness_contrast", "extension", Stage.EDIT,
         effect="edit_project", intent_group="native_fx",
+        distinction="Adjust light and dark values.",
         terms=("亮度", "对比度", "明暗", "提亮", "变暗", "brightness", "contrast", "darken", "lighten"),
         examples=({"layer_name": "body", "frame_index": 1, "brightness": 15, "contrast": 10},),
     ),
     ToolSpec(
-        "native_fx", "invert_colors", "extension", Stage.EDIT,
+        "native_fx", "native_fx", "invert_colors", "extension", Stage.EDIT,
         effect="edit_project", intent_group="native_fx",
+        distinction="Invert colors on a cel or region.",
         terms=("反色", "负片", "invert"),
-        examples=({'layer_name': 'ink', 'frame_index': 1, 'width': 4, 'height': 4},),
+        examples=({'layer_name': 'ink', 'frame_index': 1, 'region': {'width': 4, 'height': 4}},),
     ),
     ToolSpec(
-        "native_fx", "apply_convolution", "extension", Stage.EDIT,
+        "native_fx", "native_fx", "apply_convolution", "extension", Stage.EDIT,
         effect="edit_project", intent_group="native_fx",
+        distinction="Filter pixels with a named matrix.",
         terms=("模糊", "锐化", "浮雕", "边缘检测", "滤镜", "卷积", "blur", "sharpen", "emboss", "filter"),
         examples=({"layer_name": "fx", "frame_index": 1, "matrix": "sharpen-3x3"},),
     ),
     ToolSpec(
-        "native_fx", "list_convolution_matrices", "extension", Stage.UTILITY,
+        "native_fx", "native_fx", "list_convolution_matrices", "extension", Stage.UTILITY,
         effect="read", intent_group="native_fx",
         resources=locks.lockless,
+        distinction="Browse available filter names.",
         terms=("滤镜列表", "卷积矩阵", "blur", "sharpen"),
         examples=({},),
     ),

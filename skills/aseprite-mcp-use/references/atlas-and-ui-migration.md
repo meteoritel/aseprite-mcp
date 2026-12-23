@@ -34,16 +34,11 @@ Use this loop when only specific rows or sub-rectangles of a layered UI PNG may 
 1. **Measure without full-atlas grid conversion**: Read the canvas dimensions and exact edit rectangles visually via `review_frame` (`frame_index=1`, `grid_mode="none"`). Read only small target rectangles via `get_sprite_map(..., region=...)`; reuse a reviewed `region` object unchanged.
 2. **Initialize clean layer separation**: Call `create_atlas_project` to copy the full source PNG onto a base layer, add editable overlay layer(s) for replaced marks or states, and attach slices to the real row/state rectangles.
 3. **Capture a full-canvas baseline**: Call `review_frame` with `frame_index=1`, `grid_mode="none"`, `preview_scale="auto"` (no `region` crop) and save `snapshot_id`. This full-canvas baseline is required later to confirm no edit leaked outside the permitted rectangles.
-4. **Read local patches without palette collisions**:
-   - Two independent `get_sprite_map` calls each auto-assign characters starting from `"0"`, so both can map `"0"` to completely different colors.
-   - Keep each readback's own `palette` on its respective map in `draw_sprite_maps` (a map-level `palette` replaces the batch palette in full), **or** pass the first readback's `palette` into the second `get_sprite_map` and use the extended palette returned by the second call as the shared batch palette.
-   - Apply patches atomically in one `draw_sprite_maps` call targeting only the permitted rectangles and layers; set `erase_transparent` intentionally (`true` to clear transparent cells, `false` to preserve underlying pixels).
+4. Submit the permitted rectangles in one `draw_sprite_maps` call using the [palette and erase rules](../SKILL.md#grid-edits).
 5. **Handle high-color regions (>62 colors) safely**:
    - Single-character grids hold at most 62 distinct non-transparent colors (`get_sprite_map` with `max_colors=0` fails above that limit; setting `max_colors>0` quantizes and sets `lossy=true`).
    - **Never write a `lossy=true` quantized grid back onto a fidelity-critical area.** Instead shrink the ROI below the color limit, copy/import pixels natively (`create_atlas_project`, `import_image_as_layer`, or `call_tool` -> `copy_region`), or inspect exact RGBA values with `call_tool` -> `get_pixels_rect` / `get_composite_rect`.
-6. **Verify full-canvas boundaries before exporting**:
-   - Review the **full canvas** (no `region` crop) with the saved `before_id` and `grid_mode="none"`, and confirm `changes.composite.changed_bounds` falls strictly inside the permitted edit rectangle(s). An ROI-cropped `review_frame` diff only inspects pixels inside that ROI and cannot prove pixels outside it remained unchanged.
-   - If the `before_id` snapshot expired, recapture current state for inspection, but do not claim the new snapshot proves prior unchangedness; verify against the original source PNG instead.
+6. Review the full canvas with `before_id` and check `changes.composite.changed_bounds` against the permitted area. For disjoint rectangles, compare the intervening pixels with the source PNG.
 7. **Export at 1×**: Export with `export_frame` (`scale=1`) or `export_atlas`, keeping the editable overlay layer intact in the `.aseprite` master.
 
 ## 3. Decoded RGBA & Hidden-RGB Fidelity Rules

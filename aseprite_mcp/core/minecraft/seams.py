@@ -4,10 +4,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Literal
 
-from .contracts import ContractModel
-from .minecraft_block import BlockSource, DIRECTIONS
-from .minecraft_geometry import FaceDirection, Quad, Vec3, build_element_quads
-from .pixel_metrics import Coordinate, PixelGrid, SeamReport, SeamValues, edge_delta, seam_values
+from ..contracts import ContractModel
+from .block import BlockSource, DIRECTIONS
+from .geometry import FaceDirection, Quad, Vec3, build_element_quads
+from ..pixel_metrics import Coordinate, PixelGrid, SeamReport, SeamValues, edge_delta, seam_values
 
 Edge = Literal["left", "right", "top", "bottom"]
 # Quad corners follow UV top-left, bottom-left, bottom-right, top-right.

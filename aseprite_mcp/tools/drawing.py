@@ -1,10 +1,8 @@
 from typing import Annotated
 
 from pydantic import Field
-from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.colors import parse_hex_color
-from ..core.commands import parse_pixel_xy
+from ..core.colors import hex_rgba
 from ..core.contracts import FrameIndex, HexColor, LayerRef, NonEmptyStr, NonnegativeInt, Pixels, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
 from ..core.geometry import GeometryOperation, apply_geometry
@@ -31,21 +29,9 @@ async def draw_pixels_at(
     """
     filename = prepare_filename(filename)
 
-    if isinstance(layer_name, list) and (not layer_name or any(not isinstance(segment, str) or not segment for segment in layer_name)):
-        raise ToolError("A layer path needs nonempty name segments")
-
-    prepared_pixels = []
-    for pixel in pixels:
-        xy = parse_pixel_xy(pixel)
-        if xy is None:
-            raise ToolError(f"Invalid pixel coordinates: x={pixel.get('x')!r}, "
-                f"y={pixel.get('y')!r} — must be integers")
-        x, y = xy
-        rgba = parse_hex_color(pixel["color"])
-        if rgba is None:
-            raise ToolError(f"Invalid color value: {pixel.get('color')}")
-        prepared_pixels.append({"x": x, "y": y, "rgba": rgba})
-
+    prepared_pixels = [
+        {"x": pixel["x"], "y": pixel["y"], "rgba": hex_rgba(pixel["color"])} for pixel in pixels
+    ]
     execution = await execute_edit_operation(
         "draw_pixels_at",
         {"layer_name": layer_name, "frame_index": frame_index,
@@ -74,9 +60,7 @@ async def draw_line_at(
     """
     filename = prepare_filename(filename)
 
-    rgb = parse_hex_color(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
+    rgb = hex_rgba(color)
     execution = await execute_edit_operation(
         "draw_line_at",
         {
@@ -104,12 +88,8 @@ async def draw_rectangle_at(*, filename: str='', layer_name: LayerRef, frame_ind
         create_if_missing (bool, optional): Create the layer (top-level names only; never group paths) and cel if they don't exist. Defaults to True.
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
-    rgb = parse_hex_color(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
+    rgb = hex_rgba(color)
     execution = await execute_edit_operation(
         "draw_rectangle_at",
         {
@@ -135,9 +115,7 @@ async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: F
     """
     filename = prepare_filename(filename)
 
-    rgb = parse_hex_color(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
+    rgb = hex_rgba(color)
     execution = await execute_edit_operation(
         "fill_area_at",
         {
@@ -186,15 +164,9 @@ async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_i
         create_if_missing (bool, optional): Create the layer (top-level names only; never group paths) and cel if they don't exist. Defaults to True.
     """
     filename = prepare_filename(filename)
-    if width <= 0 or height <= 0:
-        raise ToolError("Width and height must be > 0")
 
-    start_rgb = parse_hex_color(color_start)
-    if start_rgb is None:
-        raise ToolError(f"Invalid color_start value: {color_start}")
-    end_rgb = parse_hex_color(color_end)
-    if end_rgb is None:
-        raise ToolError(f"Invalid color_end value: {color_end}")
+    start_rgb = hex_rgba(color_start)
+    end_rgb = hex_rgba(color_end)
 
     execution = await execute_edit_operation(
         "apply_gradient_rect",
@@ -224,12 +196,8 @@ async def draw_ellipse_at(*, filename: str='', layer_name: LayerRef, frame_index
         create_if_missing: Create the layer (top-level names only) and cel if they don't exist
     """
     filename = prepare_filename(filename)
-    if radius_x <= 0 or radius_y <= 0:
-        raise ToolError("radius_x and radius_y must be > 0")
 
-    rgb = parse_hex_color(color)
-    if rgb is None:
-        raise ToolError(f"Invalid color value: {color}")
+    rgb = hex_rgba(color)
     execution = await execute_edit_operation(
         "draw_ellipse_at",
         {

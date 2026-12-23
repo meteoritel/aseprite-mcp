@@ -186,44 +186,6 @@ function animation.set_cel_position(args, output)
     return project.save(spr, output, {layers.path(target_layer)})
 end
 
-function animation.tween_cel_positions(args, output)
-    local spr = assert(app.activeSprite, "No active sprite")
-
-    local source_index = args.source_frame_index
-    if source_index ~= nil and (source_index < 1 or source_index > #spr.frames) then
-        error("Source frame index out of range")
-    end
-
-    local target_layer = layers.require_existing(spr, args.layer_name)
-
-    local start_idx = args.start_frame
-    local end_idx = args.end_frame
-    require_frame_range(spr, start_idx, end_idx)
-
-    local span = end_idx - start_idx
-    app.transaction(function()
-        for fi = start_idx, end_idx do
-            local t = 0
-            if span > 0 then
-                t = (fi - start_idx) / span
-            end
-            local x = math.floor(args.start_x + (args.end_x - args.start_x) * t + 0.5)
-            local y = math.floor(args.start_y + (args.end_y - args.start_y) * t + 0.5)
-            local frame = spr.frames[fi]
-            local cel = target_layer:cel(frame)
-            if not cel and args.create_missing_cels then
-                local source_frame = args.source_frame_index or start_idx
-                cel = create_cel_from_frame(spr, target_layer, frame, source_frame)
-            end
-            if cel then
-                cel.position = Point(x, y)
-            end
-        end
-    end)
-
-    return project.save(spr, output, {layers.path(target_layer)})
-end
-
 function animation.offset_cel_positions(args, output)
     local spr = assert(app.activeSprite, "No active sprite")
 
@@ -325,7 +287,7 @@ function animation.copy_frame(args, output)
         else
             frame = spr.frames[dst]
         end
-        write_frame(spr, frame, snapshot, args.overwrite or dst == nil)
+        write_frame(spr, frame, snapshot, args.replace or dst == nil)
         dst = frame.frameNumber
     end)
     return project.save(spr, output, {}, dst)
@@ -340,7 +302,7 @@ function animation.propagate_frame_to_range(args, output)
     local snapshot = snapshot_frame(spr, spr.frames[src])
     app.transaction(function()
         for fi = first, last do
-            if fi ~= src then write_frame(spr, spr.frames[fi], snapshot, args.overwrite) end
+            if fi ~= src then write_frame(spr, spr.frames[fi], snapshot, args.replace) end
         end
     end)
     return project.save(spr, output, {})
@@ -397,6 +359,9 @@ end
 
 function animation.tween_cel_positions_eased(args, output)
     local spr = assert(app.activeSprite, "No active sprite")
+    if args.source_frame_index and args.source_frame_index > #spr.frames then
+        error("Source frame index out of range")
+    end
 
     local target_layer = layers.require_existing(spr, args.layer_name)
 

@@ -7,7 +7,7 @@ from aseprite_mcp.core import state
 from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.core.contracts import Region
 from aseprite_mcp.tools import analysis, native_fx, quality, review, sprite_map
-from support import digest, failure, payload, run
+from support import digest, payload, run
 
 pytestmark = pytest.mark.unit
 
@@ -45,7 +45,7 @@ def test_review_region_roundtrips_into_get_sprite_map_against_hardcoded_asymmetr
     assert reviewed["region"] == {"x": 1, "y": 2, "width": 3, "height": 2}
 
     via_review = payload(run(sprite_map.get_sprite_map(
-        filename=str(png_path), region=reviewed["region"],
+        filename=str(png_path), region=Region(**reviewed["region"]),
     )))
     assert (via_review["x"], via_review["y"], via_review["width"], via_review["height"]) == (1, 2, 3, 2)
     expected_pixels = {
@@ -57,23 +57,6 @@ def test_review_region_roundtrips_into_get_sprite_map_against_hardcoded_asymmetr
         (2, 1): (0, 0, 0, 0),
     }
     assert _decode_map_pixels(via_review) == expected_pixels
-
-    via_flat = payload(run(sprite_map.get_sprite_map(
-        filename=str(png_path), x=1, y=2, width=3, height=2,
-    )))
-    via_both = payload(run(sprite_map.get_sprite_map(
-        filename=str(png_path), region=target, x=1, y=2, width=3, height=2,
-    )))
-    assert _decode_map_pixels(via_flat) == expected_pixels
-    assert _decode_map_pixels(via_both) == expected_pixels
-
-    conflict = failure(sprite_map.get_sprite_map(
-        filename=str(png_path), region=target, x=2,
-    ))
-    assert "Conflicting region fields" in conflict and "region.x=1" in conflict and "x=2" in conflict
-    assert "Specify both width and height" in failure(sprite_map.get_sprite_map(
-        filename=str(png_path), width=3,
-    ))
 
 
 def test_external_raster_read_fast_paths_use_zero_subprocesses_and_preserve_active_file(tmp_path, monkeypatch):

@@ -1,38 +1,25 @@
 """Validate and build the Minecraft Java texture metadata contract."""
 
-import json
 from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .playback import playback_indices
-from .sheet_metadata import read_sheet_metadata
+from ..playback import playback_indices
+from ..results import SliceTextureDelivery, TextureFrame
+from ..sheet_metadata import read_sheet_metadata
+from ..static_delivery import Publication
 
 MILLISECONDS_PER_TICK = 50
 
 
-DEFAULT_STATIC_SIDECAR_ADVICE = (
-    "Choose a new output filename, or use emit_mcmeta='always' to replace the metadata."
-)
+class TextureDelivery(Publication):
+    png: str
+    mcmeta: str | None
+    frames: list[TextureFrame]
 
 
-def check_static_sidecar(sidecar: Path, *, advice: str = DEFAULT_STATIC_SIDECAR_ADVICE) -> None:
-    try:
-        content = sidecar.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        if not sidecar.is_symlink():
-            return
-        raise ToolError(f"Could not read existing metadata '{sidecar}'. {advice}") from exc
-    except (OSError, UnicodeError) as exc:
-        raise ToolError(f"Could not read existing metadata '{sidecar}': {exc}. {advice}") from exc
-    try:
-        metadata = json.loads(content)
-    except ValueError as exc:
-        raise ToolError(f"Invalid JSON metadata in '{sidecar}': {exc}. {advice}") from exc
-    if not isinstance(metadata, dict):
-        raise ToolError(f"Expected a JSON object in '{sidecar}'. {advice}")
-    if "animation" in metadata:
-        raise ToolError(f"Static PNG conflicts with existing animation metadata in '{sidecar}'. {advice}")
+class SliceDelivery(Publication):
+    textures: list[SliceTextureDelivery]
 
 
 def read_strip_metadata(path: Path, width: int, height: int, durations: list[int]) -> None:
