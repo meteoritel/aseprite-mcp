@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -97,10 +98,10 @@ def _canonical_key(raw_path: str, *, allow_active: bool = True, native_default: 
         resolved = resolve_path(raw_path)
         if native_default and not Path(resolved).suffix:
             resolved = str(Path(resolved).with_suffix(".aseprite"))
-        return os.path.normcase(resolved)
+        return os.path.normcase(str(Path(resolved).resolve()))
     if allow_active:
         active = get_active_file()
-        return os.path.normcase(active) if active else _GLOBAL_KEY
+        return os.path.normcase(str(Path(active).resolve())) if active else _GLOBAL_KEY
     return ""
 
 
@@ -169,6 +170,11 @@ def lock_contact_sheet(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks([*sources, _preview_lock(args["save_preview_to"])])
 
 
+def lock_timeline_merge(args: Mapping[str, Any]) -> ResourceLocks:
+    sources = [(_canonical_key(source.filename, allow_active=False), False) for source in args["sources"]]
+    return _merge_locks([*sources, *lock_create(args)])
+
+
 def lock_layer_copy(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks([
         (_canonical_key(args["source_filename"]), False),
@@ -227,17 +233,20 @@ def lock_plant_review(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks(locks)
 
 
-def lock_plant_export(args: Mapping[str, Any]) -> ResourceLocks:
-    from .minecraft_plant_export import blockstate_lock_path
+def lock_minecraft_texture(args: Mapping[str, Any]) -> ResourceLocks:
+    target = _canonical_key(args["output_filename"], allow_active=False)
+    if not target.endswith(".png"):
+        target += ".png"
+    return _merge_locks([*lock_read(args), (target, True), (target + ".mcmeta", True)])
 
-    locks = lock_export(args)
-    root = _canonical_key(args["output_directory"], allow_active=False)
-    block_id = args.get("block_id")
-    if root and root != _INVALID_KEY and isinstance(block_id, str):
-        blockstate = blockstate_lock_path(Path(root), block_id)
-        if blockstate is not None:
-            locks.append((os.path.normcase(str(blockstate)), True))
-    return _merge_locks(locks)
+
+def lock_slice_textures(args: Mapping[str, Any]) -> ResourceLocks:
+    root = Path(_canonical_key(args["output_directory"], allow_active=False))
+    targets = [*lock_read(args)]
+    for name in args["slice_names"]:
+        png = os.path.normcase(str((root / f"{name}.png").resolve()))
+        targets.extend(((png, True), (png + ".mcmeta", True)))
+    return _merge_locks(targets)
 
 
 def lock_group_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
@@ -275,6 +284,9 @@ class ResourceLockManager:
         self._locks: dict[str, _AsyncRWLock] = {}
         self._refs: dict[str, int] = {}
 
+    def busy(self, plan: ResourceLocks) -> bool:
+        return any(key in self._locks for key, _ in plan)
+
     def _borrow(self, key: str) -> _AsyncRWLock:
         lock = self._locks.get(key)
         if lock is None:
@@ -308,3 +320,49 @@ class ResourceLockManager:
             for key, lock, is_write in reversed(acquired):
                 lock.release(is_write)
                 self._return(key)
+
+class ExpandedPlan(Exception):
+    """Retry a read-only preparation when more resources must be acquired in order."""
+
+    def __init__(self, plan: ResourceLocks):
+        self.plan = plan
+
+
+_schedule = ContextVar[tuple[ResourceLockManager, ResourceLocks] | None]("schedule", default=None)
+
+
+@asynccontextmanager
+async def scheduled_resources(manager: ResourceLockManager, plan: ResourceLocks):
+    async with manager.acquire(plan):
+        token = _schedule.set((manager, plan))
+        try:
+            yield
+        finally:
+            _schedule.reset(token)
+
+
+@asynccontextmanager
+async def artifact_locks(paths: list[Path], *, read_only: bool = False, sidecars: bool = False):
+    """Resolve dynamic outputs before the first write. Never wait out of order."""
+    schedule = _schedule.get()
+    if schedule is None:
+        yield
+        return
+
+    manager, current = schedule
+    requested = [(os.path.normcase(str(path.resolve())), not read_only) for path in paths]
+    if sidecars:
+        requested.extend(
+            (os.path.normcase(str(Path(str(path) + ".mcmeta").resolve())), False)
+            for path in paths if path.suffix.lower() == ".png"
+        )
+    complete = _merge_locks(current + requested)
+    held = dict(current)
+    additional = [(key, write) for key, write in complete if key not in held]
+    upgrade = any(write and held.get(key) is False for key, write in complete)
+    if upgrade or manager.busy(additional):
+        raise ExpandedPlan(complete)
+
+    # No competing owner or waiter. Acquiring uncontended locks does not suspend the task.
+    async with manager.acquire(additional):
+        yield

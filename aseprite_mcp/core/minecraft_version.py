@@ -1,4 +1,4 @@
-"""Offline Minecraft Java Edition version mapping and plant resource rules."""
+"""Offline Minecraft Java Edition version mapping and template resource rules."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ class MinecraftVersionEntry:
     version: str
     resource_pack_format: int
     plant_profile: str | None
+    block_profile: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,10 +149,14 @@ def load_version_map(path: Path = VERSION_MAP_PATH) -> MinecraftVersionMap:
             raise ToolError(f"Invalid resource_pack_format for version {version_id!r} in '{path}'")
         if plant_profile is not None and not isinstance(plant_profile, str):
             raise ToolError(f"Invalid plant_profile for version {version_id!r} in '{path}'")
+        block_profile = info.get("block_profile")
+        if block_profile is not None and not isinstance(block_profile, str):
+            raise ToolError(f"Invalid block_profile for version {version_id!r}")
         parsed_entries[version_id] = MinecraftVersionEntry(
             version=version_id,
             resource_pack_format=pack_format,
             plant_profile=plant_profile,
+            block_profile=block_profile,
         )
 
     return MinecraftVersionMap(
@@ -204,3 +209,14 @@ def resolve_minecraft_version(
         resource_pack_format=entry.resource_pack_format,
         profile=profile,
     )
+
+BLOCK_PROFILE = "java_1_21_1"
+
+
+def resolve_block_version(version: str = DEFAULT_MINECRAFT_VERSION) -> MinecraftVersionEntry:
+    entries = _default_version_map().entries
+    entry = entries.get(version)
+    if entry is None or entry.block_profile != BLOCK_PROFILE:
+        supported = ", ".join(v.version for v in entries.values() if v.block_profile == BLOCK_PROFILE)
+        raise ToolError(f"Unsupported Minecraft Java Edition block version {version!r}. Verified: {supported}")
+    return entry

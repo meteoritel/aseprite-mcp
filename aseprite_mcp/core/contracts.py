@@ -138,6 +138,7 @@ class SpriteMapEdit(SpriteMapFields):
 
 
 class BatchSpriteMapEdit(SpriteMapFields):
+    slice_name: NonEmptyStr | None = Field(default=None, description="Origin and clip to this slice. x/y become slice-local.")
     palette: Palette | None = Field(default=None, description="Palette for this map. When omitted, use the batch palette. An explicit palette replaces it entirely.")
 
 
@@ -203,6 +204,13 @@ REVIEW_BASELINE = ExclusiveArguments(("before", "before_id"), "Choose either bef
 REVIEW_BATCH_BASELINE = ExclusiveArguments(("before", "layer_names"), "Use before_id with layer_names")
 TEXTURE_FRAME_SELECTION = ExclusiveArguments(
     ("frame_index", "tag_name"), "Select either frame_index or tag_name", empty_string_is_absent="tag_name",
+)
+STATIC_NAMES = ExclusiveArguments(
+    ("filename_pattern", "filenames"), "Specify exactly one of filename_pattern or filenames", required=True,
+)
+STATIC_SELECTION = ExclusiveArguments(
+    ("frame_index", "frame_indices", "tag_name", "slice_names"),
+    "Choose one of frame_index, frame_indices, tag_name or slice_names", empty_string_is_absent="tag_name",
 )
 GIF_FRAME_SELECTION = (
     ExclusiveArguments(("tag_name", "start_frame"), "Choose either tag_name or start_frame", empty_string_is_absent="tag_name"),

@@ -30,6 +30,13 @@ def _search(session, query: str, **options):
 def test_discovery_contracts_distinctions_and_exclusive_frame_selectors(plant_session, tmp_path):
     for query, expected in [
         ("审阅植株", "review_minecraft_plant"),
+        ("merge projects as frames", "merge_sprites_as_frames"),
+        ("merge sprites", "merge_sprites_as_frames"),
+        ("copy frames between sprites", "copy_layers_between_sprites"),
+        ("纯贴图", "export_static_textures"),
+        ("创建方块", "create_minecraft_block"),
+        ("方块墙", "review_minecraft_block"),
+        ("导出方块", "export_minecraft_block"),
         ("作物预览", "review_minecraft_plant"),
         ("review minecraft plant", "review_minecraft_plant"),
         ("导出植株", "export_minecraft_plant"),
@@ -170,3 +177,22 @@ def test_external_png_review_single_model_cluster_save_and_diagnostics(plant_ses
     ]:
         rejected = call(*plant_session, "call_tool", {"name": tool_name, "arguments": arguments})
         assert rejected["isError"] and diagnostic in rejected["content"][0]["text"], (arguments, rejected)
+
+
+def test_square_png_wall_review_reports_projection_scale_and_no_native_delivery(plant_session, tmp_path):
+    source = tmp_path / "panel.png"
+    Image.new("RGBA", (32, 32), (100, 120, 140, 255)).save(source)
+    reply = call(*plant_session, "call_tool", {
+        "name": "review_minecraft_block",
+        "arguments": {"filename": str(source), "views": ["south"], "wall_modes": ["array"], "shading": "flat"},
+    })
+    assert not reply["isError"], reply["content"][0]["text"]
+    result = reply["structuredContent"]
+    assert result["data"]["template"] == "cube_all"
+    overview, face, wall = result["data"]["previews"]
+    assert overview["scale"] == int(overview["scale"])
+    assert face["scale"] == pytest.approx(284 / 32)
+    # The projected vertical span comprises the tilted height and depth of the wall.
+    projected_span = 3 * (3 ** 0.5 / 2) + 4 * (2 ** 0.5 / 4)
+    assert wall["scale"] == pytest.approx(624 / (32 * projected_span))
+    assert all("export" not in step["args"].get("name", "") for step in result["next"])

@@ -13,6 +13,11 @@ class EditReceipt(ContractModel):
     frame: int | None = None
 
 
+class ClippedEditReceipt(EditReceipt):
+    slice_name: str | None = None
+    outside_slice: int
+
+
 class PixelEditReceipt(EditReceipt):
     changed_pixels: int
 
@@ -155,7 +160,9 @@ class SpriteMapPatchResult(ContractModel):
     index: int
     layer_path: LayerPath
     frame_index: int
-    status: Literal["changed", "identical", "transparent_skipped", "outside_canvas"]
+    status: Literal["changed", "identical", "transparent_skipped", "outside_canvas", "outside_slice"]
+    slice_name: str | None = None
+    outside_slice: int
     transparent_skipped: int
     outside_canvas: int
     identical_pixels: int

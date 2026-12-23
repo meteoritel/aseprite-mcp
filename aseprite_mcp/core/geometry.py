@@ -7,7 +7,7 @@ from pydantic import Field
 
 from .colors import parse_hex_color
 from .contracts import ContractModel, LayerRef, Point
-from .editing import EditExecution, execute_edit_operation
+from .editing import EditExecution, execute_edit_with_data
 
 
 class _GeometryTarget(ContractModel):
@@ -31,13 +31,16 @@ class PathOperation(_GeometryTarget):
 type GeometryOperation = Annotated[PolygonOperation | PathOperation, Field(discriminator="kind")]
 
 
-async def apply_geometry(filename: str, frame_index: int, operations: list[GeometryOperation]) -> EditExecution:
+async def apply_geometry(
+    filename: str, frame_index: int, operations: list[GeometryOperation], slice_name: str | None,
+) -> tuple[EditExecution, int]:
     compiled = []
     for index, operation in enumerate(operations):
         rgba = parse_hex_color(operation.color)
         if rgba is None:
             raise ToolError(f"operations[{index}].color: invalid color {operation.color!r}")
         compiled.append(dict(operation, color=rgba))
-    return await execute_edit_operation(
-        "draw_geometry", {"frame_index": frame_index, "operations": compiled}, filename,
+    return await execute_edit_with_data(
+        "draw_geometry", {"frame_index": frame_index, "operations": compiled, "slice_name": slice_name},
+        int, filename=filename,
     )

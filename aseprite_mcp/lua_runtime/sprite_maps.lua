@@ -3,6 +3,7 @@ local cels = require("lua_runtime.cels")
 local layers = require("lua_runtime.layers")
 local palette = require("lua_runtime.palette")
 local project = require("lua_runtime.project")
+local slices = require("lua_runtime.slices")
 local maps = {}
 local rgba = app.pixelColor
 
@@ -64,19 +65,25 @@ local function apply_maps(sprite, edits, colors)
                     frame_index = edit.frame, transparent_skipped = edit.transparent_skipped or 0,
                     outside_canvas = 0, identical_pixels = 0, changed_pixels = 0, structural_changes = {},
                 }
+                local rect = edit.slice_name and slices.require_bounded(sprite, edit.slice_name).bounds
+                result.slice_name = edit.slice_name
+                result.outside_slice = 0
                 local in_bounds = {}
                 for _, pixel in ipairs(edit.pixels) do
                     local x, y = pixel[1], pixel[2]
-                    if x >= 0 and y >= 0 and x < sprite.width and y < sprite.height then
-                        in_bounds[#in_bounds + 1] = pixel
-                    else
+                    if rect then x, y = x + rect.x, y + rect.y end
+                    if x < 0 or y < 0 or x >= sprite.width or y >= sprite.height then
                         result.outside_canvas = result.outside_canvas + 1
+                    elseif rect and not slices.contains_pixel(rect, x, y) then
+                        result.outside_slice = result.outside_slice + 1
+                    else
+                        in_bounds[#in_bounds + 1] = {x, y, table.unpack(pixel, 3)}
                     end
                 end
                 if #edit.pixels == 0 then
                     result.status = "transparent_skipped"
                 elseif #in_bounds == 0 then
-                    result.status = "outside_canvas"
+                    result.status = result.outside_slice > 0 and "outside_slice" or "outside_canvas"
                 else
                     local cel = layer and layer:cel(target.frame) or nil
                     local working = Image(sprite.width, sprite.height, ColorMode.RGB)

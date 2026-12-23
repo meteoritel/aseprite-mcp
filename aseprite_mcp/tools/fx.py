@@ -4,9 +4,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..core.colors import parse_hex_color, parse_hex_rgb
-from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, PositiveInt, ToolOutput
+from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, NonEmptyStr, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
-from ..core.results import EditReceipt
+from ..core.results import ClippedEditReceipt, EditReceipt
 from ..core.state import prepare_filename
 
 
@@ -17,7 +17,8 @@ PercentShift = Annotated[float, Field(ge=-100, le=100)]
 async def outline_cel(
     filename: str = "", *, layer_name: LayerRef, frame_index: FrameIndex,
     color: HexColor = "#000000", include_diagonals: bool = False, inner_notch_color: HexColor | None = None,
-) -> ToolOutput[EditReceipt]:
+    slice_name: NonEmptyStr | None = None,
+) -> ToolOutput[ClippedEditReceipt]:
     """Draw a one-pixel outline around a cel with optional diagonal and notch handling.
 
     Transparent pixels adjacent to opaque pixels are filled with the
@@ -28,6 +29,7 @@ async def outline_cel(
         filename: Aseprite file to modify (optional; defaults to the
             session's active file)
         layer_name: Layer to outline
+        slice_name: Optional slice limiting both the source and output pixels.
         frame_index: Frame index starting at 1
         color: Outline hex color (default black)
         include_diagonals: Also outline diagonal neighbors for a thicker,
@@ -45,24 +47,28 @@ async def outline_cel(
         if notch is None:
             raise ToolError(f"Invalid inner_notch_color: {inner_notch_color}")
 
-    execution = await execute_edit_operation(
+    execution, clipped = await execute_edit_with_data(
         "outline_cel",
-        {"layer_name": layer_name, "frame_index": frame_index,
+        {"slice_name": slice_name, "layer_name": layer_name, "frame_index": frame_index,
          "rgb": rgb, "include_diagonals": include_diagonals, "notch": notch},
-        filename,
+        int, filename=filename,
     )
-    return edit_output(f"Outline added to '{layer_name}' frame {frame_index} in {filename}", filename, execution, frame_index)
+    receipt = ClippedEditReceipt(filename=filename, frame=frame_index, layer_paths=execution.layer_paths,
+                                 slice_name=slice_name, outside_slice=clipped)
+    return ToolOutput(summary="Outline added", data=receipt)
 
 
 async def drop_shadow(
     *, filename: str = "", layer_name: LayerRef, frame_index: FrameIndex, shadow_layer: LayerRef,
     dx: int, dy: int, color: HexColor = "#00000080", clip_to_layer: LayerRef | None = None,
-) -> ToolOutput[EditReceipt]:
+    slice_name: NonEmptyStr | None = None,
+) -> ToolOutput[ClippedEditReceipt]:
     """Generate an offset RGBA shadow on a separate image layer.
 
     Args:
         filename: RGB native project (defaults to the active file).
         layer_name: Source image layer whose cel supplies the alpha mask.
+        slice_name: Optional slice limiting both the source and output pixels.
         frame_index: Source and destination frame, starting at 1.
         shadow_layer: Existing image layer path or a new plain layer name. A new layer is placed just below the source in the same group.
         dx: Horizontal offset in canvas pixels.
@@ -74,13 +80,15 @@ async def drop_shadow(
     tint = parse_hex_color(color)
     if tint is None:
         raise ToolError(f"Invalid shadow color: {color}")
-    execution = await execute_edit_operation(
+    execution, clipped = await execute_edit_with_data(
         "drop_shadow",
-        {"layer_name": layer_name, "frame_index": frame_index,
+        {"slice_name": slice_name, "layer_name": layer_name, "frame_index": frame_index,
          "shadow_layer": shadow_layer, "dx": dx, "dy": dy, "tint": tint, "clip_to_layer": clip_to_layer},
-        filename,
+        int, filename=filename,
     )
-    return edit_output("Drop shadow generated", filename, execution, frame_index)
+    receipt = ClippedEditReceipt(filename=filename, frame=frame_index, layer_paths=execution.layer_paths,
+                                 slice_name=slice_name, outside_slice=clipped)
+    return ToolOutput(summary="Drop shadow generated", data=receipt)
 
 
 async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, from_color: HexColor, to_color: HexColor, tolerance: Byte=0) -> ToolOutput[EditReceipt]:

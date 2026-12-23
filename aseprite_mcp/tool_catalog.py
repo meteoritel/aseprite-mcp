@@ -15,6 +15,7 @@ from .core.contracts import (
     REVIEW_BASELINE,
     REVIEW_BATCH_BASELINE,
     REVIEW_LAYER_SELECTION,
+    STATIC_NAMES, STATIC_SELECTION,
     TEXTURE_FRAME_SELECTION,
     ExclusiveArguments,
     LayerPath,
@@ -70,6 +71,13 @@ def sprite_map_example(layer: LayerPath, frame: int, stored_colors: list[str] | 
 
 _TOOLS = (
     # canvas
+    ToolSpec(
+        "canvas", "create_minecraft_block", "extension", Stage.INIT,
+        effect="edit_project", intent_group="minecraft_block", resources=locks.lock_create,
+        distinction="Initialize a one-frame Java full cube project with named slot slices and groups.",
+        terms=("创建方块", "方块展开图", "六面贴图", "创建 Minecraft 方块", "create minecraft block", "cube net", "cube template"),
+        examples=({"filename": "machine.aseprite", "template": "orientable_with_bottom"},),
+    ),
     ToolSpec(
         "canvas", "create_canvas", "core", Stage.INIT,
         effect="edit_project", intent_group="canvas",
@@ -234,7 +242,7 @@ _TOOLS = (
         "export", "export_minecraft_texture", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Deliver one static texture or looping animated strip with Minecraft tick timing (not plant block growth stages).",
-        resources=locks.lock_export,
+        resources=locks.lock_minecraft_texture,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         role="terminal",
         terms=("纹理导出", "导出纹理", "动画贴图", "资源包", "mcmeta", "minecraft texture", "animated texture"),
@@ -245,10 +253,28 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
+        "export", "export_minecraft_block", "extension", Stage.EXPORT,
+        effect="write_artifact", intent_group="minecraft_block", resources=locks.lock_read, role="terminal",
+        distinction="Generate a full cube model with six face bindings, default blockstate and PNGs under the mod root.",
+        terms=("导出方块", "方块资源", "方块模型", "方块六面绑定", "方块状态", "export minecraft block",
+               "export block model", "cube blockstates", "block face textures"),
+        examples=({"template": "cube_all", "block_id": "example:stone", "output_directory": "resources", "dry_run": True},),
+    ),
+    ToolSpec(
+        "export", "export_static_textures", "extension", Stage.EXPORT,
+        effect="write_artifact", intent_group="static_textures", resources=locks.lock_read, role="terminal",
+        distinction="Write separate static PNGs from frames or slices to a texture directory. Preserve JSON and sidecars.",
+        exclusive_arguments=(STATIC_NAMES, STATIC_SELECTION),
+        terms=("纯贴图", "批量静态贴图", "仅更新 PNG", "导出生长帧", "按帧导出", "static textures", "textures only",
+               "export frames as png", "export static textures", "batch png", "growth stage png"),
+        examples=({"tag_name": "growth", "output_directory": "textures/block", "dry_run": True,
+                   "filename_pattern": "mint_stage_{stage_index}.png"},),
+    ),
+    ToolSpec(
         "export", "export_minecraft_plant", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="minecraft_plant",
         distinction="Deliver static PNG textures, block model JSONs, and blockstates JSON for Minecraft Java single-block plants/crops (not looping animated strips).",
-        resources=locks.lock_plant_export,
+        resources=locks.lock_read,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         role="terminal",
         terms=(
@@ -580,6 +606,14 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
+        "review", "review_minecraft_block", "extension", Stage.REVIEW,
+        effect="read", intent_group="minecraft_block", resources=locks.lock_frame_review,
+        distinction="Inspect full cube UVs, orthographic corners, 3x3 walls and seams from named groups or a square PNG.",
+        terms=("方块审阅", "方块预览", "方块墙", "拼缝", "审阅方块", "minecraft block review", "review minecraft block",
+               "cube preview", "block wall", "cube seams", "方块贴图"),
+        examples=({"filename": "stone.aseprite", "wall_modes": ["tile", "array"], "seam_preview": True},),
+    ),
+    ToolSpec(
         "review", "review_minecraft_plant", "extension", Stage.REVIEW,
         effect="read", intent_group="minecraft_plant",
         effect_note="Only save_preview_to persists PNGs.",
@@ -867,7 +901,7 @@ _TOOLS = (
         "export", "export_slices_to_minecraft", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export static flattened PNG (plus optional empty .mcmeta) per named slice at fixed slice bounds (no layers).",
-        resources=locks.lock_export,
+        resources=locks.lock_slice_textures,
         role="terminal",
         terms=("切片导出", "导出切片", "套装纹理", "批量导出", "minecraft", "slice", "export slice", "export slices"),
         examples=({
@@ -958,13 +992,22 @@ _TOOLS = (
     ),
     # scene
     ToolSpec(
+        "scene", "merge_sprites_as_frames", "extension", Stage.INIT,
+        effect="edit_project", intent_group="timeline_merge", resources=locks.lock_timeline_merge,
+        distinction="Create a layered timeline from ordered native projects, one selected frame per source.",
+        terms=("merge projects as frames", "merge sprites", "merge sprites as frames", "合并时间轴", "把多个工程合并成帧",
+               "多工程合并", "合并工程为帧", "合并生长帧"),
+        examples=({"filename": "growth.aseprite", "tag_name": "growth",
+                   "sources": [{"filename": "seed.aseprite"}, {"filename": "flower.aseprite"}]},),
+    ),
+    ToolSpec(
         "scene", "copy_layers_between_sprites", "extension", Stage.EDIT,
         effect="edit_project", intent_group="layer_copy",
-        distinction="Copy between projects.",
+        distinction="Map source_frame_indices to target_start_frame. Without selectors replace clears whole layers. create_missing_frames only extends the timeline.",
         resources=locks.lock_layer_copy,
         terms=(
             "跨文件", "复制图层", "复用图层", "同步图层",
-            "copy layer", "between files", "cross sprite",
+            "copy layer", "between files", "cross sprite", "copy frames between sprites", "跨工程复制帧",
         ),
             examples=({
             "source_filename": "D:/art/potion.aseprite",

@@ -59,6 +59,9 @@ end
 function canvas.create_canvas(args, output)
     local sprite = canvas.new_sprite(args)
     if args.palette then palette.set(sprite, args.palette) end
+    for name, rect in pairs(args.slots or {}) do
+        sprite:newSlice(Rectangle(rect.x, rect.y, rect.width, rect.height)).name = name
+    end
     local paths = {}
     local first_image_layer = collect_paths(sprite.layers, paths)
     return project.save(sprite, output, paths, {

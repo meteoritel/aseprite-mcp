@@ -14,6 +14,7 @@ from ..core.editing import (
     compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path,
     parse_palette_colors,
 )
+from ..core.minecraft_block import BlockTemplate, TEMPLATES
 from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
@@ -83,6 +84,48 @@ async def create_atlas_project(
         )
     notice = anchor_created_project(filename)
     return edit_output(f"Atlas project created: {filename} ({notice}).", filename, execution, frame=1)
+
+class BlockCanvas(CreateCanvasReceipt):
+    template: BlockTemplate
+    face_size: int
+    width: int
+    height: int
+    slots: dict[str, Region]
+
+
+async def create_minecraft_block(
+    *, filename: NonEmptyStr, template: BlockTemplate, face_size: PositiveInt = 16,
+    palette: StoredPaletteColors | None = None, overwrite: bool = False,
+) -> ToolOutput[BlockCanvas]:
+    """Create a one-frame RGB full cube with fixed square slices and matching layer groups.
+
+    Args:
+        filename: New .aseprite or .ase project.
+        template: Java Edition parent template. cube uses a south-centered cross.
+        face_size: Pixels per edge of one independent slot.
+        palette: Optional ordered project colors.
+        overwrite: Replace an existing project only after the new project is saved.
+    """
+    target = new_project_path(filename)
+    if os.path.exists(target) and not overwrite:
+        raise ToolError(f"Project already exists: {target}. Use overwrite=true to replace it")
+    rule = TEMPLATES[template]
+    slots = rule.layout(face_size)
+    groups = [LayerGroupSpec(name=name, layers=["base", "shade", "highlight", "accents"]) for name in slots]
+    width, height = rule.columns * face_size, rule.rows * face_size
+    request = {
+        "width": width, "height": height, **compile_canvas_layers(None, groups),
+        "slots": {name: region.model_dump() for name, region in slots.items()},
+        "palette": parse_palette_colors(palette) if palette else None,
+    }
+    execution, created = await execute_edit_with_data("create_canvas", request, _CanvasCreation, output_filename=target)
+    receipt = BlockCanvas(
+        filename=target, template=template, width=width, height=height, face_size=face_size, slots=slots,
+        layer_paths=execution.layer_paths, palette_size=created.palette_size if palette else None,
+    )
+    notice = anchor_created_project(target)
+    return ToolOutput(summary=f"Created {template} at {target} ({notice})", data=receipt)
+
 
 async def create_canvas(
     width: PositiveInt,

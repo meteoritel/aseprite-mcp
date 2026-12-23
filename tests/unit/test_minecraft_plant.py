@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 from os.path import normcase
@@ -20,11 +21,10 @@ from aseprite_mcp.core.minecraft_plant import (
     build_stage_diagnostics,
     resolve_age_ranges,
 )
-from aseprite_mcp.core.minecraft_plant_export import (
-    parse_block_id,
-    plan_plant_export,
-    publish_plant_export,
-)
+from aseprite_mcp.core.minecraft_plant_export import plan_plant_export
+from aseprite_mcp.core.minecraft_resources import parse_block_id
+from aseprite_mcp.core.static_delivery import deliver_static
+from aseprite_mcp.core.concurrency import ResourceLockManager, scheduled_resources, ExpandedPlan
 from aseprite_mcp.core.minecraft_plant_render import (
     render_plant_review_sheets,
     render_single_plant_view,
@@ -34,6 +34,7 @@ from aseprite_mcp.core.minecraft_version import (
     list_supported_minecraft_versions,
     load_version_map,
     resolve_minecraft_version,
+    resolve_block_version,
 )
 from aseprite_mcp.core.preview_render import AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS
 from aseprite_mcp.tool_catalog import TOOL_CATALOG
@@ -81,6 +82,7 @@ def test_version_map_resolution_and_maintenance_script_offline(tmp_path):
     assert default_ver.profile.parent_models["cross"] == "minecraft:block/cross"
     assert default_ver.profile.parent_models["crop"] == "minecraft:block/crop"
 
+    assert resolve_block_version("1.21.1").block_profile == resolve_block_version("1.20.1").block_profile
     supported = list_supported_minecraft_versions()
     assert "1.20.1" in supported and "1.21.1" in supported and "1.21.4" in supported
     v1201 = resolve_minecraft_version("1.20.1")
@@ -101,7 +103,7 @@ def test_version_map_resolution_and_maintenance_script_offline(tmp_path):
             "default_version": "1.21.1",
             "min_release_version": "1.20.1",
             "versions": {
-                "1.21.1": {"resource_pack_format": 34, "plant_profile": "java_1_20_1"},
+                "1.21.1": {"resource_pack_format": 34, "plant_profile": "java_1_20_1", "block_profile": "java_1_21_1"},
             },
         }),
         encoding="utf-8",
@@ -125,6 +127,8 @@ def test_version_map_resolution_and_maintenance_script_offline(tmp_path):
     loaded_map = load_version_map(existing_path)
     assert set(loaded_map.entries) == {"1.21.1", "1.21.4", "1.21.6"}
     assert loaded_map.entries["1.21.1"].plant_profile == "java_1_20_1"
+    assert loaded_map.entries["1.21.1"].block_profile == "java_1_21_1"
+    assert loaded_map.entries["1.21.4"].block_profile is None
     assert loaded_map.entries["1.21.4"].resource_pack_format == 46
     assert loaded_map.entries["1.21.4"].plant_profile is None
     assert loaded_map.entries["1.21.6"].resource_pack_format == 63
@@ -253,21 +257,28 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
     sidecar = tex_dir / "poppy.png.mcmeta"
     sidecar.write_text('{"animation": {"frametime": 2}}\n', encoding="utf-8")
 
+    plan = plan_plant_export(source, block_id="example:poppy", output_root=out_root, version=version, model=model)
+
+    def publish(current_plan):
+        return asyncio.run(deliver_static(
+            source.filename, out_root, current_plan.artifacts(), dry_run=False, overwrite="all",
+        ))
+
     with pytest.raises(ToolError) as exc:
-        plan_plant_export(source, block_id="example:poppy", output_root=out_root, version=version, model=model)
+        publish(plan)
     assert "conflicts with existing animation metadata" in str(exc.value)
     assert "emit_mcmeta" not in str(exc.value)
     assert "block_id" in str(exc.value)
 
     # Non-animation sidecar is allowed and preserved; rollback restores previous files on publish error.
     sidecar.write_text('{"texture": {"blur": false}}\n', encoding="utf-8")
-    plan = plan_plant_export(source, block_id="example:poppy", output_root=out_root, version=version, model=model)
-    written = publish_plant_export(source, plan)
+    written = publish(plan).files
     assert len(written) == 3
     assert sidecar.read_text(encoding="utf-8") == '{"texture": {"blur": false}}\n'
 
     # Overwrite with a failure on the 2nd os.replace -> restores original PNG and model JSON intact.
     original_png = plan.stages[0].texture_file.read_bytes()
+    plan.stages[0].model_file.write_text('{"parent":"example:custom"}', encoding="utf-8")
     original_model = plan.stages[0].model_file.read_bytes()
     original_state = plan.blockstate_file.read_bytes()
 
@@ -287,7 +298,7 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
     new_rgba, new_metrics = analyze_stage_pixels(new_img)
     new_source = LoadedPlantSource(str(source_path), "native", 16, None, (PlantStage(1, 0, None, new_img, new_rgba, new_metrics),), ())
     with pytest.raises(ToolError, match="Could not publish export"):
-        publish_plant_export(new_source, plan)
+        publish(plan_plant_export(new_source, block_id="example:poppy", output_root=out_root, version=version, model=model))
 
     assert plan.stages[0].texture_file.read_bytes() == original_png
     assert plan.stages[0].model_file.read_bytes() == original_model
@@ -316,9 +327,24 @@ def test_plant_tool_concurrency_lock_plans(tmp_path):
         "output_directory": out_dir,
         "block_id": "example:crops/tomato",
     })
-    expected_blockstate = (Path(out_dir) / "assets" / "example" / "blockstates" / "crops" / "tomato.json").resolve()
-    assert export_locks == sorted([
-        (normcase(project), False),
-        (normcase(out_dir), True),
-        (normcase(str(expected_blockstate)), True),
-    ])
+    assert export_locks == [(normcase(project), False)]
+
+    from aseprite_mcp.core.static_delivery import Texture
+
+    png = Path(out_dir) / "assets" / "example" / "textures" / "block" / "crops" / "tomato.png"
+
+    async def simultaneous_exports():
+        manager = ResourceLockManager()
+        other = TOOL_CATALOG["export_minecraft_texture"].resources({
+            "filename": str(tmp_path / "second.aseprite"), "output_filename": str(png),
+        })
+        async with manager.acquire(other):
+            async with scheduled_resources(manager, export_locks):
+                with pytest.raises(ExpandedPlan) as busy:
+                    await deliver_static(project, Path(out_dir), [Texture(png, Image.new("RGBA", (1, 1)))],
+                                         dry_run=False, overwrite="textures")
+                assert (normcase(str(png)), True) in busy.value.plan
+                assert (normcase(str(png) + ".mcmeta"), False) in busy.value.plan
+                assert not png.exists()
+
+    asyncio.run(simultaneous_exports())

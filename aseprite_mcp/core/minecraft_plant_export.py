@@ -3,36 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
-from ntpath import isreserved
 from pathlib import Path
-import re
-import tempfile
 
-from PIL import Image
-from mcp.server.mcpserver.exceptions import ToolError
-
-from .file_publication import FileReplacement, publish_files, require_distinct_paths
 from .minecraft_plant import LoadedPlantSource, PlantModel, PlantStage
+from .minecraft_resources import ParsedBlockId, parse_block_id
 from .minecraft_version import MinecraftPlantVersion
-from .minecraft_texture import check_static_sidecar
-
-_RESOURCE_SEGMENT_RE = re.compile(r"^[a-z0-9._-]+$")
-_PLANT_SIDECAR_ADVICE = (
-    "Remove or repair the conflicting .png.mcmeta file, or export to a different block_id or output_directory."
-)
-
-
-@dataclass(frozen=True, slots=True)
-class ParsedBlockId:
-    """Validated full Minecraft Java Edition block resource identifier (<namespace>:<path>)."""
-
-    namespace: str
-    resource_path: str
-
-    @property
-    def full_id(self) -> str:
-        return f"{self.namespace}:{self.resource_path}"
+from .static_delivery import Definition, Texture
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,55 +34,14 @@ class PlantExportPlan:
     blockstate_json: dict[str, object]
     stages: tuple[PlannedPlantStageExport, ...]
 
-    @property
-    def target_files(self) -> list[Path]:
-        files: list[Path] = []
-        for stage in self.stages:
-            files.append(stage.texture_file)
-            files.append(stage.model_file)
-        files.append(self.blockstate_file)
-        return files
 
-
-def _validate_resource_segment(segment: str, context: str) -> None:
-    if (
-        not _RESOURCE_SEGMENT_RE.fullmatch(segment)
-        or segment in (".", "..")
-        or isreserved(segment)
-        or isreserved(f"{segment}.png")
-        or isreserved(f"{segment}.json")
-    ):
-        raise ToolError(f"Invalid Minecraft {context} segment {segment!r}: use lowercase [a-z0-9._-] without reserved names")
-
-
-def parse_block_id(block_id: str) -> ParsedBlockId:
-    """Parse and validate a full Minecraft block resource ID such as 'example:crops/tomato'."""
-    parts = block_id.split(":")
-    if len(parts) != 2 or not parts[0] or not parts[1]:
-        raise ToolError(
-            f"Invalid block_id {block_id!r}: expected '<namespace>:<path>', such as 'example:tomato' or 'example:crops/tomato'"
-        )
-    namespace, resource_path = parts
-    _validate_resource_segment(namespace, "namespace")
-
-    if resource_path.endswith((".png", ".json")):
-        raise ToolError(
-            f"Invalid block_id {block_id!r}: omit file extensions (.png/.json) from the resource path"
-        )
-    segments = resource_path.split("/")
-    for segment in segments:
-        _validate_resource_segment(segment, "resource path")
-
-    return ParsedBlockId(namespace=namespace, resource_path=resource_path)
-
-
-def blockstate_lock_path(output_root: Path, block_id: str) -> Path | None:
-    """Best-effort blockstate target path used by concurrency lock planning."""
-    try:
-        parsed = parse_block_id(block_id)
-    except ToolError:
-        return None
-    return (output_root / "assets" / parsed.namespace / "blockstates" / f"{parsed.resource_path}.json").resolve()
+    def artifacts(self) -> list[Texture | Definition]:
+        items: list[Texture | Definition] = []
+        for entry in self.stages:
+            items.append(Texture(entry.texture_file, entry.stage.image))
+            items.append(Definition(entry.model_file, entry.model_json))
+        items.append(Definition(self.blockstate_file, self.blockstate_json))
+        return items
 
 
 def plan_plant_export(
@@ -117,7 +52,7 @@ def plan_plant_export(
     version: MinecraftPlantVersion,
     model: PlantModel,
 ) -> PlantExportPlan:
-    """Compute and validate all output paths, JSON payloads, and static sidecar preconditions."""
+    """Bind each growth stage to its texture and model."""
     parsed_id = parse_block_id(block_id)
     resolved_root = output_root.resolve()
     profile = version.profile
@@ -134,8 +69,8 @@ def plan_plant_export(
         )
         texture_ref = f"{parsed_id.namespace}:block/{stage_resource_path}"
         model_ref = f"{parsed_id.namespace}:block/{stage_resource_path}"
-        texture_file = (assets_root / profile.textures_dir / f"{stage_resource_path}.png").resolve()
-        model_file = (assets_root / profile.models_dir / f"{stage_resource_path}.json").resolve()
+        texture_file = (assets_root / profile.textures_dir / f"{stage_resource_path}.png")
+        model_file = (assets_root / profile.models_dir / f"{stage_resource_path}.json")
         model_json: dict[str, object] = {
             "parent": model.parent_model,
             "textures": {
@@ -158,10 +93,10 @@ def plan_plant_export(
         else:
             variants[""] = {"model": model_ref}
 
-    blockstate_file = (assets_root / profile.blockstates_dir / f"{parsed_id.resource_path}.json").resolve()
+    blockstate_file = (assets_root / profile.blockstates_dir / f"{parsed_id.resource_path}.json")
     blockstate_json: dict[str, object] = {"variants": variants}
 
-    plan = PlantExportPlan(
+    return PlantExportPlan(
         block_id=parsed_id,
         version=version,
         model=model,
@@ -169,55 +104,3 @@ def plan_plant_export(
         blockstate_json=blockstate_json,
         stages=tuple(planned_stages),
     )
-
-    destinations = set(plan.target_files)
-    for target in plan.target_files:
-        if not target.is_relative_to(resolved_root):
-            raise ToolError(f"Plant export output is outside output_directory: {target}")
-        if any(parent in destinations for parent in target.parents):
-            raise ToolError(f"Plant export output conflicts with a destination directory: {target}")
-
-    require_distinct_paths([Path(source.filename), *plan.target_files])
-    for planned_stage in plan.stages:
-        sidecar = Path(f"{planned_stage.texture_file}.mcmeta")
-        check_static_sidecar(sidecar, advice=_PLANT_SIDECAR_ADVICE)
-
-    return plan
-
-
-def publish_plant_export(source: LoadedPlantSource, plan: PlantExportPlan) -> list[str]:
-    """Stage all PNG and JSON artifacts, verify PNG integrity, and publish atomically."""
-    expected_size = (source.canvas_size, source.canvas_size)
-    try:
-        with tempfile.TemporaryDirectory(prefix="aseprite-plant-export-") as staging_dir:
-            staging = Path(staging_dir)
-            replacements: list[FileReplacement] = []
-            for planned_stage in plan.stages:
-                staged_png = staging / f"stage-{planned_stage.stage.stage_index}.png"
-                planned_stage.stage.image.save(staged_png)
-                with Image.open(staged_png) as verified:
-                    verified.load()
-                    if verified.size != expected_size:
-                        raise ToolError(
-                            f"Staged PNG dimensions {verified.size} do not match expected {expected_size}"
-                        )
-                replacements.append(FileReplacement(staged_png, planned_stage.texture_file))
-
-                staged_model = staging / f"stage-{planned_stage.stage.stage_index}.model.json"
-                staged_model.write_text(
-                    json.dumps(planned_stage.model_json, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
-                )
-                replacements.append(FileReplacement(staged_model, planned_stage.model_file))
-
-            staged_blockstate = staging / "blockstate.json"
-            staged_blockstate.write_text(
-                json.dumps(plan.blockstate_json, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            replacements.append(FileReplacement(staged_blockstate, plan.blockstate_file))
-
-            publish_files(replacements)
-            return [str(item.target) for item in replacements]
-    except OSError as exc:
-        raise ToolError(f"Could not stage plant export for '{plan.block_id.full_id}': {exc}") from exc

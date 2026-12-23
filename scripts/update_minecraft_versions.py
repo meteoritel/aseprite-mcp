@@ -1,10 +1,8 @@
 """Maintain aseprite_mcp/core/minecraft_versions.json from Java Edition release records.
 
 This maintenance script collects objective Java Edition release metadata (official release
-versions >= 1.20.1 and their client resource pack format numbers). Existing verified
-`plant_profile` assignments are preserved; newly added versions default to
-`plant_profile: null` until their vanilla plant models, texture slots, geometry, and
-blockstates rules are verified in project code.
+versions >= 1.20.1 and their client resource pack format numbers). Plant and block profiles are preserved
+independently. New releases require explicit verification for each model family.
 """
 
 from __future__ import annotations
@@ -73,6 +71,7 @@ def merge_release_versions(
             existing_versions[version_id] = {
                 "resource_pack_format": info["resource_pack_format"],
                 "plant_profile": info.get("plant_profile"),
+                "block_profile": info.get("block_profile"),
             }
 
     merged = dict(existing_versions)
@@ -95,6 +94,7 @@ def merge_release_versions(
         merged[version_id] = {
             "resource_pack_format": resource_pack_format,
             "plant_profile": plant_profile,
+            "block_profile": previous["block_profile"] if previous is not None else None,
         }
 
     ordered_versions = {

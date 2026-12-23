@@ -1,6 +1,7 @@
 local cels = require("lua_runtime.cels")
 local layers = require("lua_runtime.layers")
 local project = require("lua_runtime.project")
+local slices = require("lua_runtime.slices")
 local geometry = {}
 
 local function stroke_point(img, x, y, color, radius)
@@ -62,7 +63,7 @@ local function fill_polygon(img, points, color)
     end
 end
 
-local function apply_geometry(spr, frame, operation, targets)
+local function apply_geometry(spr, frame, operation, targets, rect, excluded)
     local target = layers.require_leaf(spr, operation.layer_name, operation.create_if_missing)
     project.record_target(targets, layers.path(target))
     if target.isTilemap then error("Geometry requires an image layer") end
@@ -71,6 +72,21 @@ local function apply_geometry(spr, frame, operation, targets)
     local cel = cels.require_cel(spr, target, frame, operation.create_if_missing)
     local img = cels.normalize(spr, cel)
     local points = operation.points
+    if rect then
+        points = {}
+        for index, point in ipairs(operation.points) do
+            points[index] = {x=point.x + rect.x, y=point.y + rect.y}
+        end
+        local canvas = img
+        img = {width=canvas.width, height=canvas.height}
+        function img:putPixel(x, y, color)
+            if slices.contains_pixel(rect, x, y) then
+                canvas:putPixel(x, y, color)
+            else
+                excluded[target.id .. ":" .. x .. ":" .. y] = true
+            end
+        end
+    end
     local color = Color(table.unpack(operation.color))
     local radius = 0
     if operation.kind == "path" then
@@ -89,16 +105,19 @@ end
 function geometry.draw_geometry(args, output)
     local sprite = assert(app.activeSprite, "No active sprite")
     local frame = cels.require_frame(sprite, args.frame_index)
-    local targets = {}
+    local targets, excluded = {}, {}
+    local rect = args.slice_name and slices.require_bounded(sprite, args.slice_name).bounds
     app.transaction(function()
         for index, operation in ipairs(args.operations) do
-            local ok, message = pcall(apply_geometry, sprite, frame, operation, targets)
+            local ok, message = pcall(apply_geometry, sprite, frame, operation, targets, rect, excluded)
             if not ok then
                 error("operations[" .. (index - 1) .. "]: " .. message, 0)
             end
         end
     end)
-    return project.save(sprite, output, targets)
+    local count = 0
+    for _ in pairs(excluded) do count = count + 1 end
+    return project.save(sprite, output, targets, count)
 end
 
 return geometry

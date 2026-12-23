@@ -2,6 +2,7 @@ local cels = require("lua_runtime.cels")
 local layers = require("lua_runtime.layers")
 local project = require("lua_runtime.project")
 local hsl = require("lua_runtime.hsl")
+local slices = require("lua_runtime.slices")
 local effects = {}
 local rgba = app.pixelColor
 
@@ -28,13 +29,15 @@ function effects.outline_cel(args, output)
     return edit_cel(args, output, function(sprite, cel)
         local image = cels.normalize(sprite, cel)
         local original = image:clone()
+        local rect = args.slice_name and slices.require_bounded(sprite, args.slice_name).bounds
+        local excluded = 0
         local red, green, blue = table.unpack(args.rgb)
         local outline = rgba.rgba(red, green, blue, 255)
         local notch = args.notch and rgba.rgba(table.unpack(args.notch))
 
         local function opaque(x, y)
             return x >= 0 and y >= 0 and x < original.width and y < original.height
-                and rgba.rgbaA(original:getPixel(x, y)) > 0
+                and (not rect or slices.contains_pixel(rect, x, y)) and rgba.rgbaA(original:getPixel(x, y)) > 0
         end
         for y = 0, image.height - 1 do
             for x = 0, image.width - 1 do
@@ -43,10 +46,17 @@ function effects.outline_cel(args, output)
                         + (opaque(x, y - 1) and 1 or 0) + (opaque(x, y + 1) and 1 or 0)
                     local adjacent = neighbors > 0 or (args.include_diagonals and (
                         opaque(x - 1, y - 1) or opaque(x + 1, y - 1) or opaque(x - 1, y + 1) or opaque(x + 1, y + 1)))
-                    if adjacent then image:putPixel(x, y, neighbors == 3 and notch or outline) end
+                    if adjacent then
+                        if rect and not slices.contains_pixel(rect, x, y) then
+                            excluded = excluded + 1
+                        else
+                            image:putPixel(x, y, neighbors == 3 and notch or outline)
+                        end
+                    end
                 end
             end
         end
+        return excluded
     end)
 end
 
@@ -65,6 +75,8 @@ function effects.drop_shadow(args, output)
 
     local cel = assert(source:cel(frame), "No source cel on this frame")
     local mask = clip and clip:cel(frame)
+    local rect = args.slice_name and slices.require_bounded(sprite, args.slice_name).bounds
+    local excluded = 0
     local source_x, source_y = cel.position.x + args.dx, cel.position.y + args.dy
     local left, top = math.max(0, source_x), math.max(0, source_y)
     local right = math.min(sprite.width, source_x + cel.image.width)
@@ -85,7 +97,10 @@ function effects.drop_shadow(args, output)
                 local coverage = rgba.rgbaA(cel.image:getPixel(x - source_x, y - source_y))
                 local clipping = mask and rgba.rgbaA(mask.image:getPixel(x - mask.position.x, y - mask.position.y)) or 255
                 local alpha = math.floor(coverage * clipping * opacity / 65025 + 0.5)
-                if alpha > 0 then
+                if rect and not slices.contains_pixel(rect, x - args.dx, y - args.dy) then alpha = 0 end
+                if alpha > 0 and rect and not slices.contains_pixel(rect, x, y) then
+                    excluded = excluded + 1
+                elseif alpha > 0 then
                     image:putPixel(x - left, y - top, rgba.rgba(red, green, blue, alpha))
                     written = true
                 end
@@ -100,10 +115,16 @@ function effects.drop_shadow(args, output)
             shadow.stackIndex = source.stackIndex
         end
         local previous = shadow:cel(frame)
-        if previous then sprite:deleteCel(previous) end
-        if written then sprite:newCel(shadow, frame, image, Point(left, top)) end
+        if previous and rect then
+            local existing = cels.normalize(sprite, previous)
+            existing:clear(rect)
+            if written then existing:drawImage(image, Point(left, top)) end
+        else
+            if previous then sprite:deleteCel(previous) end
+            if written then sprite:newCel(shadow, frame, image, Point(left, top)) end
+        end
     end)
-    return project.save(sprite, output, {layers.path(shadow)})
+    return project.save(sprite, output, {layers.path(shadow)}, excluded)
 end
 
 function effects.replace_color(args, output)

@@ -182,6 +182,17 @@ def build_next_steps(
     if target_filename is None and arguments and "filename" in arguments:
         target_filename = resolve_filename(arguments["filename"])
 
+    if tool_name == "create_minecraft_block":
+        slot = next(iter(data.slots))
+        example = sprite_map_example([slot, "base"], 1, arguments["palette"])
+        example["maps"][0]["slice_name"] = slot
+        return [
+            _next_step("draw_sprite_maps", when="replace the example pixels and draw in slot-local coordinates",
+                       args={"filename": data.filename, **example}),
+            _next_step("review_minecraft_block", when="compare the texture net and both cube corners",
+                       args={"filename": data.filename, "template": data.template}),
+        ]
+
     if tool_name == "create_canvas":
         return [
             _edit_target_next(data.filename, 1, initialized_layer, stored_colors=arguments["palette"]),
@@ -277,6 +288,34 @@ def build_next_steps(
             for source, frame in native_entries
         ]
 
+    if tool_name == "review_minecraft_block":
+        base = {"filename": data.filename, "template": data.template, "minecraft_version": data.minecraft_version}
+        steps = []
+        warning = next((item for item in data.diagnostics if item.level == "warning"), None)
+        if warning is not None:
+            region = data.slots[warning.slot].model_dump()
+            steps.append(_next_step(
+                "review_frame", when=f"inspect {warning.slot}: {warning.message}",
+                args={"filename": data.filename, "frame_index": 1, "region": region},
+            ))
+        steps.append(_next_step(
+            "review_minecraft_block", when="inspect repetition, corners and seam differences",
+            args={**base, "wall_modes": ["tile", "array"], "seam_preview": True},
+        ))
+        if data.source_kind == "native":
+            pattern = "{stem}.png" if data.template == "cube_all" else "{stem}_{slice_name}.png"
+            steps.extend([
+                _next_step("export_static_textures", when="preview PNG updates in the texture directory, keeping JSON",
+                           args={"filename": data.filename, "block_template": data.template,
+                                 "filename_pattern": pattern, "dry_run": True}, missing=("output_directory",)),
+                _next_step("export_minecraft_block", when="preview textures, face bindings and default state in the mod root",
+                           args={**base, "dry_run": True}, missing=("block_id", "output_directory")),
+            ])
+        else:
+            steps.append(_next_step("create_minecraft_block", when="create an editable project for this texture",
+                                    args={"template": "cube_all", "face_size": data.face_size}, missing=("filename",)))
+        return steps
+
     if tool_name == "review_minecraft_plant":
         steps: list[NextStep] = []
         semi_stage = next((stage for stage in data.stages if stage.semi_transparent_pixels > 0), None)
@@ -325,18 +364,25 @@ def build_next_steps(
             if data.growth_property is not None and data.growth_property != "age":
                 export_args["growth_property"] = data.growth_property
 
+            selected = {key: export_args[key] for key in ("filename", "frame_index", "tag_name") if key in export_args}
+            steps.append(_next_step(
+                "export_static_textures",
+                when="preview only static PNG changes in the texture directory, preserving existing models and states",
+                args={**selected, "dry_run": True}, missing=("output_directory", "filename_pattern"),
+            ))
+            export_args["dry_run"] = True
             if len(data.model_templates) == 1:
                 export_args["model_template"] = data.model_templates[0]
                 steps.append(_next_step(
                     "export_minecraft_plant",
-                    when="supply block_id and output_directory to deliver this plant's textures, models, and blockstates",
+                    when="preview all variants, textures and models for one block in the mod resource root",
                     args=export_args,
                     missing=("block_id", "output_directory"),
                 ))
             else:
                 steps.append(_next_step(
                     "export_minecraft_plant",
-                    when="choose model_template ('cross' or 'crop') and supply block_id and output_directory to deliver plant assets",
+                    when="choose model_template ('cross' or 'crop') to preview all variants and assets for one block in the mod resource root",
                     args=export_args,
                     missing=("model_template", "block_id", "output_directory"),
                 ))

@@ -179,6 +179,55 @@ function delivery.export_slice_project(args, output)
     return saved
 end
 
+function delivery.block_structure()
+    local sprite = assert(app.activeSprite, "Missing source")
+    if sprite.colorMode ~= ColorMode.RGB or #sprite.frames ~= 1 then error("Expected a single-frame RGB block") end
+    local groups = {}
+    for _, layer in ipairs(sprite.layers) do
+        if layer.isGroup then groups[#groups + 1] = layer.name end
+    end
+    return {width=sprite.width, height=sprite.height, slices=slices.list_slices(), groups=groups}
+end
+
+local function inspect_spill(layer, slot, rect, findings)
+    if not layer.isVisible then return end
+    if layer.isGroup then
+        for _, child in ipairs(layer.layers) do inspect_spill(child, slot, rect, findings) end
+        return
+    end
+    if layer.isTilemap then error("Tilemap in block slot " .. slot) end
+    local cel = layer:cel(1)
+    if not cel or cel.opacity == 0 or layer.opacity == 0 then return end
+    local samples, local_points = {}, {}
+    for pixel in cel.image:pixels() do
+        local x, y = pixel.x + cel.position.x, pixel.y + cel.position.y
+        if not slices.contains_pixel(rect, x, y) and rgba.rgbaA(pixel()) ~= 0 then
+            samples[#samples+1] = {x, y}
+            local_points[#local_points+1] = {x - rect.x, y - rect.y}
+            if #samples == 12 then break end
+        end
+    end
+    if #samples > 0 then
+        findings[#findings+1] = {
+            level="warning", code="slot_overflow", slot=slot, layer_path=layers.path(layer),
+            message="Visible pixels outside the slot were excluded", samples=samples, local_samples=local_points,
+        }
+    end
+end
+
+function delivery.block_snapshot(args)
+    local sprite = assert(app.activeSprite, "Missing source")
+    local findings = {}
+    for slot, path in pairs(args.targets) do
+        local rect = slices.require_bounded(sprite, slot).bounds
+        local group = layers.require_group(sprite, {slot})
+        inspect_spill(group, slot, rect, findings)
+        local image = composite.frame(sprite, 1, {slot})
+        Image(image, rect):saveAs(path)
+    end
+    return findings
+end
+
 function delivery.snapshot_slices(args)
     local sprite = assert(app.activeSprite, "No active sprite")
     if #sprite.frames ~= 1 then error("Slice texture export requires a single-frame project") end

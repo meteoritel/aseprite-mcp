@@ -135,6 +135,7 @@ def test_native_plant_review_and_export_lifecycle_over_stdio(tmp_path):
             "minecraft_version": "1.21.1",
             "tag_name": "growth",
             "age_ranges": age_ranges,
+            "dry_run": True,
         }
         assert export_next["missing_args"] == ["model_template", "block_id", "output_directory"]
 
@@ -236,17 +237,15 @@ def test_native_plant_review_and_export_lifecycle_over_stdio(tmp_path):
             }
         }
 
-        # Re-exporting the same tomato block_id as a single static frame replaces blockstates with ""
-        # while preserving orphaned previous _stage0..3 assets.
+        static_args = {
+            "filename": project, "model_template": "cross", "block_id": "example:crops/tomato",
+            "output_directory": str(mod_resources), "frame_index": 5,
+        }
+        protected = call(send, receive, "call_tool", {"name": "export_minecraft_plant", "arguments": static_args})
+        assert protected["isError"] and "overwrite='all'" in protected["content"][0]["text"]
+        assert not (mod_resources / "assets/example/textures/block/crops/tomato.png").exists()
         static_replace = call(send, receive, "call_tool", {
-            "name": "export_minecraft_plant",
-            "arguments": {
-                "filename": project,
-                "model_template": "cross",
-                "block_id": "example:crops/tomato",
-                "output_directory": str(mod_resources),
-                "frame_index": 5,
-            },
+            "name": "export_minecraft_plant", "arguments": {**static_args, "overwrite": "all"},
         })
         assert not static_replace["isError"], static_replace
         static_data = static_replace["structuredContent"]["data"]

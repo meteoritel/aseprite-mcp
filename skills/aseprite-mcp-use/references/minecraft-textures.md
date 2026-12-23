@@ -1,4 +1,4 @@
-# Minecraft Java Edition Texture, Plant & GUI Guide
+# Minecraft Java Edition Textures, Blocks, Plants and GUI
 
 Consult this reference when authoring Minecraft Java Edition item/block textures, armor/equipment sets, animated strips, single-block `cross`/`crop` plants, or HUD/GUI panels. For general pixel craft, 1× defect diagnosis, and seamless tile checks, see [Pixel Art Craft](pixel-art-craft.md); for general animation authoring and QA, see [Animation & Spritesheets](animation-and-spritesheets.md).
 
@@ -124,7 +124,7 @@ Requires an existing square `.aseprite` project with a `"growth"` tag spanning f
 - **Resource pack delivery (`call_tool` -> `export_minecraft_plant`)**:
   - Requires a native `.aseprite`/`.ase` project (external PNGs are review-only). Atomically publishes `assets/<namespace>/{textures/block,models/block,blockstates}/` from `<namespace>:<path>` without creating or modifying `pack.mcmeta`, rendering preview images, or accepting `png_encoding`.
   - Pass at most one of `frame_index` or `tag_name` (omitting both uses the full timeline). Stages are always read left-to-right regardless of tag playback direction or frame durations. Multiple frames—or explicit `age_ranges`—write `_stage0..N` assets and `growth_property` blockstate variants (default `"age"`); `age_ranges` must match the selected frame count with non-negative, contiguous, non-overlapping `[start, end]` spans.
-  - An existing `.png.mcmeta` sidecar containing `animation` aborts export (remove the conflicting sidecar or choose a different `block_id`). Re-exporting a multi-stage block as a single static frame replaces its blockstate with `""` while preserving earlier `_stageN` files. Semi-transparent pixels are preserved verbatim in exported PNGs and reported as non-blocking `diagnostics`.
+  - An existing `.png.mcmeta` sidecar containing `animation` aborts export (remove the conflicting sidecar or choose a different `block_id`). Switching a growth block to a single default variant requires `overwrite="all"` when its existing state differs. Previous stage files remain in place. Semi-transparent pixels are preserved verbatim in exported PNGs and reported as non-blocking `diagnostics`.
   - Only verified Java Edition releases in the local version map are accepted (snapshots, unverified releases, and Bedrock are rejected).
 
 Requires an existing square `.aseprite` project with a `"growth"` tag spanning four frames:
@@ -133,4 +133,79 @@ Requires an existing square `.aseprite` project with a `"growth"` tag spanning f
 
 ```json
 {"name": "export_minecraft_plant", "arguments": {"filename": "D:/art/tomato.aseprite", "model_template": "crop", "block_id": "example:crops/tomato", "output_directory": "D:/mod/src/main/resources", "tag_name": "growth", "age_ranges": [[0, 1], [2, 3], [4, 6], [7, 7]], "minecraft_version": "1.21.1"}}
+```
+
+## Maintain existing textures
+
+Use `export_static_textures` with the texture folder itself as `output_directory`. It writes only the selected PNGs. It preserves canvas padding, model JSON, blockstates and non-animation sidecars. A damaged sidecar or animation metadata blocks static delivery.
+
+**Example (`call_tool` -> `export_static_textures`)**:
+
+```json
+{"name":"export_static_textures","arguments":{"filename":"D:/art/mint.aseprite","tag_name":"growth","filename_pattern":"mint_stage_{stage_index}.png","output_directory":"D:/mod/textures/block","dry_run":true,"overwrite":"textures"}}
+```
+
+- Choose `frame_index`, ordered `frame_indices`, `tag_name`, or the whole timeline. Timeline and tag order ignore playback direction and duration. `frame_index` is one-based. `stage_index` starts at zero within the selection. When updating only the mature frame, pass `filenames` with its exact target name to keep the original stage number.
+- Use `filename_pattern` with `{stem}`, `{stage_index}`, `{frame_index:02d}` or `{slice_name}`. Alternatively provide `filenames` in source order. Each target must be a single PNG name.
+- For a single-frame atlas, `slice_names` crops the visible canvas. For a block, specify `block_template` to sample only matching groups. Add `slice_names` for a subset of slots.
+- In static, plant and block deliveries, inspect `changes` before setting `dry_run=false`. `none` protects different files and is the static default. `textures` allows changed PNGs, protects different JSON and is the complete resource default. `all` explicitly allows replacement of the planned definitions too. Same-content targets keep their original bytes. Conflicts prevent the whole batch from being written.
+
+### Assemble a layered growth timeline
+
+**Example (`call_tool` -> `merge_sprites_as_frames`)**:
+
+```json
+{"name":"merge_sprites_as_frames","arguments":{"sources":[{"filename":"D:/art/sprout.aseprite"},{"filename":"D:/art/bloom.aseprite","frame_index":2}],"filename":"D:/art/mint.aseprite","tag_name":"growth"}}
+```
+
+Use equal-sized RGB projects. Each entry contributes a frame. Specify the frame for a multi-frame input. The tool combines full layer paths, preserves missing cels and verifies visible composites before publication. `palette_policy="first"` explicitly allows different stored palettes.
+
+To update an existing project, pass `source_frame_indices` and `target_start_frame` to `copy_layers_between_sprites`. `create_missing_frames` only extends the timeline. Missing layers and cels default to `preserve`. Choose `clear` to remove old content or `error` to reject missing data. Omitting both selectors with `replace=true` clears entire corresponding target layers before same-number copying.
+
+**Example (`call_tool` -> `copy_layers_between_sprites`)**:
+
+```json
+{"name":"copy_layers_between_sprites","arguments":{"source_filename":"D:/art/sprout.aseprite","target_filename":"D:/art/mint.aseprite","layer_names":[["stem"],["flowers"]],"source_frame_indices":[1],"target_start_frame":1,"missing_layer":"clear","missing_cel":"clear"}}
+```
+
+Review cross plants on farmland with ordered labels. When `age_ranges` is omitted, the sheet shows stage and frame labels. The receipt records whether age values are explicit, inferred or absent. Use `label_font` for a local font name or file and `label_scale` to adjust text independently of the art. The built-in English labels require no setup.
+
+**Example (`call_tool` -> `review_minecraft_plant`)**:
+
+```json
+{"name":"review_minecraft_plant","arguments":{"filename":"D:/art/mint.aseprite","tag_name":"growth","stage_labels":["Seedling","Mature"],"model_templates":["cross"],"ground":"farmland","views":["isometric","front","side","top"],"cluster":true}}
+```
+
+## Opaque full cubes
+
+Create one frame with fixed square slices and matching top-level groups. Use `cube_all` for one texture, `cube_column` for ends and sides, `cube_bottom_top` for distinct caps, `orientable` or `orientable_with_bottom` for a north-facing front, and `cube` for a south-centered cross with six independent faces.
+
+**Example (`call_tool` -> `create_minecraft_block`)**:
+
+```json
+{"name":"create_minecraft_block","arguments":{"filename":"D:/art/machine.aseprite","template":"orientable_with_bottom","face_size":16}}
+```
+
+Use the returned slot names with complete layer paths. Each `draw_sprite_maps` entry accepts `slice_name`. Geometry, outline and shadow tools accept it at the call level. It defines the local origin and clip rectangle. Check `outside_slice` after editing.
+
+**Example (`draw_sprite_maps`)**:
+
+```json
+{"filename":"D:/art/machine.aseprite","maps":[{"layer_name":["front","base"],"slice_name":"front","frame_index":1,"rows":["AA","AB"],"palette":{"A":"#687783","B":"#CCAB70"}}]}
+```
+
+Review uses each slot's isolated visible group. Extra references outside the group are excluded. The overview shows unshaded slots and opposite corners. `tile` repeats each texture, `array` shows the default orientation, and `mixed` simulates an orientable front surrounded by sides. Edge differences are informational. An opaque cube with missing pixels produces warnings and keeps the original alpha on export.
+
+**Example (`call_tool` -> `review_minecraft_block`)**:
+
+```json
+{"name":"review_minecraft_block","arguments":{"filename":"D:/art/machine.aseprite","wall_modes":["tile","array","mixed"],"seam_preview":true}}
+```
+
+For a complete delivery, choose the resource root containing `assets`. The block ID determines the model, default variant and PNG locations. Shared faces reuse slots. `cube_all` uses the block name, other textures use the slot suffix. `cube` uses south for particles by default. Override `particle_slot` with any existing slot. Review `faces`, `textures` and `changes` before publishing.
+
+**Example (`call_tool` -> `export_minecraft_block`)**:
+
+```json
+{"name":"export_minecraft_block","arguments":{"filename":"D:/art/machine.aseprite","template":"orientable_with_bottom","block_id":"example:machines/press","output_directory":"D:/mod/src/main/resources","dry_run":true}}
 ```

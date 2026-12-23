@@ -16,6 +16,8 @@ from pydantic import Field, StrictInt
 from ..core.contracts import (
     ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, image_tool_result,
 )
+from ..core.concurrency import artifact_locks
+from ..core.minecraft_sheets import LabelScale, SheetText
 from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.frame_review import (
     DiagnosticViews, FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
@@ -23,6 +25,10 @@ from ..core.frame_review import (
 )
 from ..core.gif import is_gif, open_gif
 from ..core.image_read import is_raster_image
+from ..core.minecraft_block import BlockDiagnostic, BlockTemplate, load_block
+from ..core.minecraft_block_render import BlockBackground, PageKind, WallMode, render_block_pages
+from ..core.minecraft_geometry import FaceDirection
+from ..core.minecraft_seams import EdgeComparison, compare_seams
 from ..core.minecraft_plant import (
     DEFAULT_MODEL_TEMPLATES,
     MULTI_STAGE_DEFAULT_VIEWS,
@@ -38,9 +44,9 @@ from ..core.minecraft_plant import (
     load_plant_source,
 )
 from ..core.minecraft_plant_render import RenderedPreviewPage, render_plant_review_sheets
-from ..core.minecraft_version import DEFAULT_MINECRAFT_VERSION, PlantModelName, resolve_minecraft_version
+from ..core.minecraft_version import DEFAULT_MINECRAFT_VERSION, PlantModelName, resolve_block_version, resolve_minecraft_version
 from ..core.operations import run_operation
-from ..core.pixel_metrics import Coordinate
+from ..core.pixel_metrics import Coordinate, SeamReport
 from ..core.preview_render import (
     DEFAULT_PREVIEW_SCALE, LayoutAdjustmentReason, PreviewScale, SheetOverflowPolicy, SheetScale, ThumbnailSize,
     measure_sheet_titles, parse_backgrounds, plan_contact_sheet,
@@ -79,6 +85,7 @@ class ContactSheetReview(ContractModel):
 
 
 class PlantReviewStage(ContractModel):
+    label: str
     frame_index: int
     stage_index: int
     age_range: list[int] | None = None
@@ -88,18 +95,59 @@ class PlantReviewStage(ContractModel):
     semi_transparent_samples: list[Coordinate]
 
 
-class PlantPreviewArtifact(ContractModel):
-    kind: Literal["overview", "cluster"]
+class _SavedSheet(ContractModel):
     preview_png: str
     saved_preview_png: str | None = None
     width: int
     height: int
+
+
+async def _publish_sheets(
+    source: str, images: list[Image.Image], destinations: list[Path | None],
+) -> tuple[list[_SavedSheet], list[bytes]]:
+    targets = [p for p in destinations if p is not None]
+    require_distinct_paths([Path(source), *targets])
+    review_dir = Path(get_review_directory())
+    session_paths = []
+    previews = []
+    png_bytes = []
+    replacements = []
+    async with artifact_locks(targets):
+        try:
+            for image, destination in zip(images, destinations, strict=True):
+                session_png = review_dir / f"minecraft-{uuid.uuid4().hex}.png"
+                session_paths.append(session_png)
+                image.save(session_png)
+                if destination is not None:
+                    replacements.append(FileReplacement(session_png, destination))
+                png_bytes.append(session_png.read_bytes())
+                previews.append(_SavedSheet(
+                    preview_png=str(session_png), saved_preview_png=str(destination) if destination else None,
+                    width=image.width, height=image.height,
+                ))
+            if replacements:
+                publish_files(replacements)
+        except BaseException:
+            for path in session_paths:
+                path.unlink(missing_ok=True)
+            raise
+    return previews, png_bytes
+
+
+class PlantPreviewArtifact(_SavedSheet):
+    views: list[str]
+    cell_size: int
+    source_scale: float | None
+    kind: Literal["overview", "cluster"]
     page: int | None = None
     stage_indices: list[int]
     frame_indices: list[int]
 
 
 class PlantReviewResult(ContractModel):
+    age_source: Literal["explicit", "inferred", "none"]
+    preview_model: Literal["template"] = "template"
+    label_warning: str | None = None
     filename: str
     source_kind: Literal["native", "png"]
     minecraft_version: str
@@ -122,6 +170,11 @@ def _resolve_resource_root(resource_root: str) -> Path | None:
     if not resolved.is_dir():
         raise ToolError(f"resource_root must be an existing directory: {resolved}")
     return resolved
+
+
+def textured_scale(cell_size: int, canvas_size: int) -> float:
+    ratio = (cell_size - 8) / canvas_size
+    return float(int(ratio)) if ratio >= 1 else ratio
 
 
 def _plant_save_targets(save_target: Path | None, pages: list[RenderedPreviewPage]) -> list[Path | None]:
@@ -148,6 +201,9 @@ async def review_minecraft_plant(
     frame_index: FrameIndex | None = None,
     tag_name: str = "",
     age_ranges: list[AgeRange] | None = None,
+    stage_labels: list[Annotated[str, Field(min_length=1)]] | None = None,
+    label_font: str | None = None,
+    label_scale: LabelScale = 1.0,
     growth_property: str = "age",
     model_templates: PlantModelSelection | None = None,
     views: PlantViewSelection | None = None,
@@ -168,6 +224,9 @@ async def review_minecraft_plant(
         minecraft_version: Verified Minecraft Java Edition release version (default '1.21.1').
         frame_index: 1-based source frame to inspect alone.
         tag_name: Animation tag covering growth stages left-to-right (ignores playback direction and durations).
+        stage_labels: Ordered names for selected stages. Only explicit age ranges appear on the sheet.
+        label_font: Optional TrueType/OpenType name or path. Defaults to built-in English text.
+        label_scale: Label size multiplier, independent of preview scale.
         age_ranges: Optional inclusive integer [start, end] growth age ranges, one per selected frame.
         growth_property: Integer blockstate property name for multi-stage plants (default 'age').
         model_templates: Plant templates to render, from ['cross', 'crop']. Defaults to both ['cross', 'crop'].
@@ -222,6 +281,10 @@ async def review_minecraft_plant(
                     f"cluster_frame_index {cluster_frame_index} is not among the selected frames {available_frames}"
                 )
 
+    if stage_labels is not None and len(stage_labels) != len(source.stages):
+        raise ToolError("stage_labels must match the number of selected stages")
+    labels = stage_labels or [f"Stage {s.stage_index}" for s in source.stages]
+    text = SheetText.load(label_font, label_scale, labels)
     pages = render_plant_review_sheets(
         source,
         models,
@@ -229,46 +292,25 @@ async def review_minecraft_plant(
         ground=ground,
         cluster=cluster,
         cluster_stage=cluster_stage,
+        text=text, labels=stage_labels or (), explicit_ages=age_ranges is not None,
         resource_root=resolved_resource_root,
         minecraft_version=resolved_version.version,
     )
     save_paths = _plant_save_targets(save_target, pages)
-    persisted_paths = [path for path in save_paths if path is not None]
-    if persisted_paths:
-        require_distinct_paths([Path(resolved_filename), *persisted_paths])
-
-    review_dir = Path(get_review_directory())
-    session_paths: list[Path] = []
-    previews: list[PlantPreviewArtifact] = []
-    png_bytes: list[bytes] = []
-    replacements: list[FileReplacement] = []
-    try:
-        for index, (page, destination) in enumerate(zip(pages, save_paths, strict=True)):
-            session_png = review_dir / f"plant-{page.kind}-{index + 1}-{uuid.uuid4().hex}.png"
-            page.image.save(session_png)
-            session_paths.append(session_png)
-            if destination is not None:
-                replacements.append(FileReplacement(session_png, destination))
-            png_bytes.append(session_png.read_bytes())
-            previews.append(PlantPreviewArtifact(
-                kind=page.kind,
-                preview_png=str(session_png),
-                saved_preview_png=str(destination) if destination is not None else None,
-                width=page.image.width,
-                height=page.image.height,
-                page=page.page,
-                stage_indices=list(page.stage_indices),
-                frame_indices=list(page.frame_indices),
-            ))
-        if replacements:
-            publish_files(replacements)
-    except BaseException:
-        for path in session_paths:
-            path.unlink(missing_ok=True)
-        raise
+    saved, png_bytes = await _publish_sheets(resolved_filename, [page.image for page in pages], save_paths)
+    previews = [
+        PlantPreviewArtifact(
+            **artifact.model_dump(), kind=page.kind, page=page.page, views=list(page.views),
+            cell_size=page.cell_size,
+            source_scale=textured_scale(page.cell_size, source.canvas_size) if page.kind == "overview" else None,
+            stage_indices=list(page.stage_indices), frame_indices=list(page.frame_indices),
+        )
+        for artifact, page in zip(saved, pages, strict=True)
+    ]
 
     stage_reports = [
         PlantReviewStage(
+            label=labels[stage.stage_index],
             frame_index=stage.frame_index,
             stage_index=stage.stage_index,
             age_range=list(stage.age_range) if stage.age_range is not None else None,
@@ -280,7 +322,10 @@ async def review_minecraft_plant(
         for stage in source.stages
     ]
 
+    age_source = "inferred" if source.growth_property else "none"
     data = PlantReviewResult(
+        age_source="explicit" if age_ranges is not None else age_source,
+        label_warning=f"Missing glyphs {text.missing!r}. Using stage numbers. Supply label_font." if text.missing else None,
         filename=resolved_filename,
         source_kind=source.source_kind,
         minecraft_version=resolved_version.version,
@@ -304,6 +349,9 @@ async def review_minecraft_plant(
     if warnings or infos:
         summary += f" [{warnings} warning(s), {infos} info]"
 
+    if data.label_warning:
+        summary += " " + data.label_warning
+
     next_args = {
         "filename": resolved_filename,
         "minecraft_version": resolved_version.version,
@@ -319,6 +367,109 @@ async def review_minecraft_plant(
         next=build_next_steps("review_minecraft_plant", arguments=next_args, data=data),
     )
     return image_tool_result(output, png_bytes)
+
+
+class BlockPreviewArtifact(_SavedSheet):
+    kind: PageKind
+    page: int
+    slots: list[str]
+    views: list[str]
+    scale: float
+
+
+class BlockReviewResult(ContractModel):
+    filename: str
+    source_kind: Literal["native", "png"]
+    template: BlockTemplate
+    face_size: int
+    minecraft_version: str
+    resource_pack_format: int
+    slots: dict[str, Region]
+    faces: dict[str, str]
+    previews: list[BlockPreviewArtifact]
+    preview_lifetime: Literal["session"] = "session"
+    tile_seams: dict[str, SeamReport]
+    edge_seams: list[EdgeComparison]
+    diagnostics: list[BlockDiagnostic]
+
+
+async def review_minecraft_block(
+    *, filename: str = "", template: BlockTemplate | None = None,
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
+    views: list[FaceDirection] | None = None, wall_modes: list[WallMode] | None = None,
+    shading: Literal["minecraft", "flat"] = "minecraft", background: BlockBackground = "dark",
+    seam_preview: bool = False, label_font: str | None = None, label_scale: LabelScale = 1.0,
+    save_preview_to: str = "",
+) -> Annotated[CallToolResult, ToolOutput[BlockReviewResult]]:
+    """Review a Java full cube as a texture net and two opposite orthographic views.
+
+    Args:
+        filename: Native block project or a single square PNG for cube_all. Defaults to active.
+        template: Optional explicit template. Otherwise infer from fixed slices and groups.
+        minecraft_version: Verified Java Edition version.
+        views: Extra orthographic face views in display order.
+        wall_modes: tile for seamless repeat, array for a solid wall, mixed for a simulated front surrounded by sides.
+        shading: Minecraft face lighting or flat colors.
+        background: dark, light or checker.
+        seam_preview: Add paired edge strips and a difference band.
+        label_font: Optional local TrueType/OpenType font name or file.
+        label_scale: Review label multiplier.
+        save_preview_to: Optional persistent overview PNG. Extra pages use purpose and page suffixes.
+    """
+    version = resolve_block_version(minecraft_version)
+    target = resolve_save_preview_path(save_preview_to)
+    raw = resolve_filename(filename)
+    source = prepare_filename(filename, anchor=not (raw and is_png_path(raw)))
+    block = await load_block(source, template, allow_png=True)
+    walls = wall_modes or []
+    selected = views or []
+    if len(set(walls)) != len(walls) or len(set(selected)) != len(selected):
+        raise ToolError("views and wall_modes must not contain duplicates")
+    if "mixed" in walls and not {"front", "side"} <= block.images.keys():
+        raise ToolError("mixed requires an orientable template with front and side")
+    tiled, seams = compare_seams(block)
+    for slot, report in tiled.items():
+        if report.left_right.max_delta or report.top_bottom.max_delta:
+            block.diagnostics.append(BlockDiagnostic(
+                level="info", code="tile_seam", slot=slot, message="See tile_seams for paired coordinates",
+            ))
+    for pair in seams:
+        if pair.difference.max_delta:
+            block.diagnostics.append(BlockDiagnostic(
+                level="info", code="edge_seam", slot=pair.first_slot, message=", ".join(pair.edges),
+            ))
+    pages = render_block_pages(
+        block, version.version, SheetText.load(label_font, label_scale), selected, walls,
+        shading == "minecraft", background, seams if seam_preview else None,
+    )
+    numbers = []
+    destinations = []
+    counts = {}
+    for page in pages:
+        number = counts.get(page.kind, 0) + 1
+        counts[page.kind] = number
+        numbers.append(number)
+        destination = target
+        if target and page.kind != "overview":
+            suffix = f"-page{number}" if sum(p.kind == page.kind for p in pages) > 1 else ""
+            destination = target.with_name(f"{target.stem}-{page.kind}{suffix}{target.suffix}")
+        destinations.append(destination)
+
+    saved, pngs = await _publish_sheets(source, [p.image for p in pages], destinations)
+    previews = [
+        BlockPreviewArtifact(**artifact.model_dump(), kind=page.kind, page=number, slots=page.slots,
+                             views=page.views, scale=page.scale)
+        for page, number, artifact in zip(pages, numbers, saved, strict=True)
+    ]
+    receipt = BlockReviewResult(
+        filename=source, source_kind=block.source_kind, template=block.template, face_size=block.size,
+        minecraft_version=version.version, resource_pack_format=version.resource_pack_format, slots=block.slots,
+        faces=block.rule.faces, previews=previews, tile_seams=tiled, edge_seams=seams, diagnostics=block.diagnostics,
+    )
+    warnings = sum(d.level == "warning" for d in block.diagnostics)
+    summary = f"{block.template} template preview, {len(pages)} page(s), {warnings} warning(s)"
+    output = ToolOutput(summary=summary, data=receipt, next=build_next_steps("review_minecraft_block", data=receipt))
+    return image_tool_result(output, pngs)
 
 
 async def review_frame(

@@ -241,7 +241,7 @@ def outline_values(grid: PixelGrid, limit: int) -> OutlineReport:
     )
 
 
-def _edge_delta(first: RGBA, second: RGBA) -> float:
+def edge_delta(first: RGBA, second: RGBA) -> float:
     alpha_first, alpha_second = first[3], second[3]
     alpha_difference = abs(alpha_first - alpha_second) * 255
     color_difference = max(abs(a * alpha_first - b * alpha_second) for a, b in zip(first[:3], second[:3], strict=True))
@@ -253,7 +253,7 @@ def seam_values(grid: PixelGrid, limit: int) -> SeamReport:
         deltas = []
         samples = []
         for first, second in pairs:
-            difference = _edge_delta(grid.at(*first), grid.at(*second))
+            difference = edge_delta(grid.at(*first), grid.at(*second))
             deltas.append(difference)
             if difference and len(samples) < limit:
                 samples.append((grid.source(*first), grid.source(*second)))

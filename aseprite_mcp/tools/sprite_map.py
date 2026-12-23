@@ -124,6 +124,7 @@ def _compile_sprite_maps(
         if item.palette:
             used_palettes.append(item.palette)
         compiled.append({
+            "slice_name": item.slice_name,
             "layer": item.layer_name, "frame": item.frame_index, "create": item.create_if_missing,
             "transparent_skipped": width * height - len(pixels),
             "pixels": [[item.x + x, item.y + y, *rgba] for (x, y), rgba in sorted(pixels.items())],

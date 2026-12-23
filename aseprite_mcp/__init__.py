@@ -10,7 +10,7 @@ from mcp.server import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, CallToolResult, TextContent, Tool as MCPTool
 
-from .core.concurrency import ResourceLockManager
+from .core.concurrency import ExpandedPlan, ResourceLockManager, scheduled_resources
 from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ContractValidationError, ToolOutput
 from .core.instructions import load_instructions
 from .core.state import bind_active_file
@@ -45,11 +45,16 @@ def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractToo
     @wraps(fn)
     async def scheduled(**arguments):
         with bind_active_file():
-            async with lock_manager.acquire(spec.resources(arguments)):
-                output = await fn(**arguments)
-                if isinstance(output, ToolOutput) and not output.next:
-                    output.next = build_next_steps(spec.name, arguments=arguments, data=output.data)
-                return output
+            plan = spec.resources(arguments)
+            while True:
+                try:
+                    async with scheduled_resources(lock_manager, plan):
+                        output = await fn(**arguments)
+                        if isinstance(output, ToolOutput) and not output.next:
+                            output.next = build_next_steps(spec.name, arguments=arguments, data=output.data)
+                        return output
+                except ExpandedPlan as expanded:
+                    plan = expanded.plan
 
     tool.fn = scheduled
     return tool

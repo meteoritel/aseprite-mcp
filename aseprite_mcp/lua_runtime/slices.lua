@@ -15,6 +15,11 @@ function slices.find(sprite, name, require_unique)
     return found
 end
 
+function slices.contains_pixel(bounds, x, y)
+    return x >= bounds.x and x < bounds.x + bounds.width
+        and y >= bounds.y and y < bounds.y + bounds.height
+end
+
 function slices.inside_canvas(sprite, bounds)
     return bounds and bounds.x >= 0 and bounds.y >= 0 and bounds.width >= 1 and bounds.height >= 1
         and bounds.x + bounds.width <= sprite.width and bounds.y + bounds.height <= sprite.height

@@ -19,19 +19,24 @@ from pydantic import Field
 from ..core.colors import parse_hex_color
 from ..core.commands import AsepriteCommand
 from ..core.contracts import (
-    TEXTURE_FRAME_SELECTION, Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor,
+    STATIC_NAMES, STATIC_SELECTION, TEXTURE_FRAME_SELECTION, Byte, ContractModel, ExportScale, FrameIndex, GuiSpriteTarget, HexColor,
     LayerPath, LayerRef, NonEmptyStr, NonnegativeInt, Point, PositiveInt, Region, ToolOutput, validate_export_scale,
 )
 from ..core.editing import NATIVE_EXTENSIONS, edit_output, execute_edit_operation, execute_edit_with_data, native_project_path, validate_native_project
 from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info
+from ..core.minecraft_block import BlockTemplate, load_block
+from ..core.minecraft_block_export import BlockExportReceipt, deliver_block
+from ..core.minecraft_resources import parse_block_id
 from ..core.minecraft_plant import AgeRange, PlantDiagnostic, build_plant_model, load_plant_source
-from ..core.minecraft_plant_export import parse_block_id, plan_plant_export, publish_plant_export
+from ..core.minecraft_plant_export import plan_plant_export
+from ..core.static_delivery import Overwrite, Publication, Texture, deliver_static
+from ..core.static_textures import StaticReceipt, TextureSource, composite_frames, texture_targets
 from ..core.minecraft_texture import (
     MILLISECONDS_PER_TICK, build_animation_metadata, check_static_sidecar, read_strip_metadata,
 )
-from ..core.minecraft_version import DEFAULT_MINECRAFT_VERSION, PlantModelName, resolve_minecraft_version
+from ..core.minecraft_version import DEFAULT_MINECRAFT_VERSION, PlantModelName, resolve_block_version, resolve_minecraft_version
 from ..core.operations import run_operation
 from ..core.playback import playback_indices
 from ..core.png_encoding import PngEncoding, PngEncodingResult, apply_png_encoding, describe_png_encoding
@@ -659,6 +664,78 @@ async def _snapshot_slices(filename: str, names: list[str], png: Path) -> _Slice
     return snapshot
 
 
+async def export_static_textures(
+    *, filename: str = "", output_directory: NonEmptyStr,
+    filename_pattern: NonEmptyStr | None = None,
+    filenames: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+    frame_index: FrameIndex | None = None,
+    frame_indices: Annotated[list[FrameIndex], Field(min_length=1)] | None = None,
+    tag_name: str = "",
+    slice_names: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+    block_template: BlockTemplate | None = None,
+    dry_run: bool = False, overwrite: Overwrite = "none",
+) -> ToolOutput[StaticReceipt]:
+    """Publish independent full-size static PNGs. Preserve models, states and sidecars.
+
+    Args:
+        filename: Native source project, defaults to active.
+        output_directory: Texture directory itself.
+        filename_pattern: PNG leaf name with {stem}, {frame_index}, {stage_index:02d} or {slice_name}.
+        filenames: Explicit PNG names in source order instead of a pattern.
+        frame_index: Single 1-based frame. Its selected stage index is zero.
+        frame_indices: Source frames in the requested order.
+        tag_name: Left-to-right tag frames. Omit all selectors for the timeline.
+        slice_names: Ordered fixed slices in a single-frame project.
+        block_template: Isolate each matching block group before cropping. Defaults to all template slots.
+        dry_run: Return target differences without writing.
+        overwrite: none protects existing pixels. textures and all allow PNG updates.
+    """
+    STATIC_NAMES.select(locals())
+    STATIC_SELECTION.select(locals())
+    source = prepare_filename(filename)
+    native_project_path(source)
+    root = _output_path(output_directory)
+    findings = []
+    if block_template is not None:
+        if frame_index is not None or frame_indices is not None or tag_name:
+            raise ToolError("block_template cannot be combined with frame selectors")
+        block = await load_block(source, block_template)
+        names = list(block.images) if slice_names is None else slice_names
+        _validate_slice_names(names)
+        for name in names:
+            if name not in block.images:
+                raise ToolError(f"Unknown slot {name!r} for {block_template}")
+        sources = [TextureSource(slice_name=name) for name in names]
+        images = [block.images[name] for name in names]
+        findings = [d for d in block.diagnostics if d.slot in names]
+    elif slice_names is not None:
+        _validate_slice_names(slice_names)
+        sources = [TextureSource(slice_name=name) for name in slice_names]
+        with tempfile.TemporaryDirectory(prefix="aseprite-slices-") as temp:
+            png = Path(temp) / "canvas.png"
+            snapshot = await _snapshot_slices(source, slice_names, png)
+            with Image.open(png) as canvas:
+                images = [canvas.crop(item.box).convert("RGBA") for item in snapshot.slices]
+    else:
+        info = await read_sprite_info(source)
+        if frame_indices is None:
+            frames, _ = _select_frames(info, frame_index, tag_name)
+        else:
+            frames = frame_indices
+            for frame in frames:
+                if frame > info["frames"]:
+                    raise ToolError(f"Frame {frame} out of range (sprite has {info['frames']} frames)")
+        sources = [TextureSource(frame_index=frame, stage_index=i) for i, frame in enumerate(frames)]
+        images = await composite_frames(source, frames, (info["width"], info["height"]))
+
+    targets = texture_targets(sources, Path(source).stem, root, filename_pattern, filenames)
+    items = [Texture(Path(target.png), image) for target, image in zip(targets, images, strict=True)]
+    publication = await deliver_static(source, root, items, dry_run=dry_run, overwrite=overwrite)
+    receipt = StaticReceipt(filename=source, textures=targets, diagnostics=findings, **publication.model_dump())
+    warnings = sum(item.level == "warning" for item in findings)
+    return ToolOutput(summary=f"{publication.summary()}, {warnings} warning(s)", data=receipt)
+
+
 async def export_atlas(
     *,
     filename: str = "",
@@ -830,6 +907,34 @@ async def _export_slice_textures(
     return ToolOutput(summary="Exported Minecraft textures from slices" + _encoding_suffix(results), data=deliveries)
 
 
+async def export_minecraft_block(
+    *, filename: str = "", template: BlockTemplate, block_id: NonEmptyStr, output_directory: NonEmptyStr,
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION, particle_slot: NonEmptyStr | None = None,
+    dry_run: bool = False, overwrite: Overwrite = "textures",
+) -> ToolOutput[BlockExportReceipt]:
+    """Generate Java block PNGs, bind all six faces in the model and publish a default blockstate.
+
+    Args:
+        filename: Single-frame native project. Defaults to active.
+        template: Explicit full cube layout matching the named slices and groups.
+        block_id: Namespaced block resource ID, including optional resource subdirectories.
+        output_directory: Mod resource root containing assets.
+        minecraft_version: Verified Java Edition version.
+        particle_slot: Existing texture slot for particles. cube defaults to south.
+        dry_run: Compare planned resources without writing.
+        overwrite: none protects changes, textures allows PNG updates, all allows JSON changes too.
+    """
+    version = resolve_block_version(minecraft_version)
+    resource = parse_block_id(block_id)
+    block = await load_block(prepare_filename(filename), template)
+    receipt = await deliver_block(
+        block, version, resource, _output_path(output_directory), particle_slot=particle_slot,
+        dry_run=dry_run, overwrite=overwrite,
+    )
+    warnings = sum(item.level == "warning" for item in block.diagnostics)
+    return ToolOutput(summary=f"{receipt.summary()} for {block_id}, {warnings} warning(s)", data=receipt)
+
+
 class PlantExportStage(ContractModel):
     frame_index: int
     stage_index: int
@@ -840,7 +945,7 @@ class PlantExportStage(ContractModel):
     model_file: str
 
 
-class PlantExportReceipt(ContractModel):
+class PlantExportReceipt(Publication):
     filename: str
     block_id: str
     minecraft_version: str
@@ -849,7 +954,6 @@ class PlantExportReceipt(ContractModel):
     growth_property: str | None = None
     blockstate_file: str
     stages: list[PlantExportStage]
-    files: list[str]
     diagnostics: list[PlantDiagnostic]
 
 
@@ -864,6 +968,8 @@ async def export_minecraft_plant(
     tag_name: str = "",
     age_ranges: list[AgeRange] | None = None,
     growth_property: str = "age",
+    dry_run: bool = False,
+    overwrite: Overwrite = "textures",
 ) -> ToolOutput[PlantExportReceipt]:
     """Export Minecraft Java Edition static plant PNGs, block model JSONs, and blockstates JSON.
 
@@ -883,10 +989,11 @@ async def export_minecraft_plant(
         tag_name: Animation tag selecting frames left-to-right; omit both selectors for the full timeline.
         age_ranges: Optional inclusive integer [start, end] growth age ranges, one per selected frame.
         growth_property: Integer blockstate property name when growth stages are present (default 'age').
+        dry_run: Check pixel and JSON differences without writing to the resource root.
+        overwrite: none protects changed files, textures allows PNG changes, all also replaces differing JSON.
     """
     resolved_version = resolve_minecraft_version(minecraft_version)
     model = build_plant_model(model_template, resolved_version)
-    parse_block_id(block_id)
     output_root = _output_path(output_directory)
     resolved_filename = prepare_filename(filename)
 
@@ -905,7 +1012,9 @@ async def export_minecraft_plant(
         version=resolved_version,
         model=model,
     )
-    written_files = publish_plant_export(source, plan)
+    delivery = await deliver_static(
+        resolved_filename, output_root, plan.artifacts(), dry_run=dry_run, overwrite=overwrite,
+    )
 
     stage_receipts = [
         PlantExportStage(
@@ -928,14 +1037,14 @@ async def export_minecraft_plant(
         growth_property=source.growth_property,
         blockstate_file=str(plan.blockstate_file),
         stages=stage_receipts,
-        files=written_files,
+        **delivery.model_dump(),
         diagnostics=list(source.diagnostics),
     )
 
     warnings = sum(1 for item in source.diagnostics if item.level == "warning")
     summary = (
-        f"Exported Minecraft {resolved_version.version} plant '{plan.block_id.full_id}' "
-        f"({model_template}, {len(stage_receipts)} stage(s), {len(written_files)} file(s))"
+        f"{delivery.summary()} for Minecraft {resolved_version.version} plant '{plan.block_id.full_id}' "
+        f"({model_template}, {len(stage_receipts)} stage(s))"
     )
     if warnings:
         summary += f" [{warnings} warning(s)]"

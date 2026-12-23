@@ -8,7 +8,7 @@ from ..core.commands import parse_pixel_xy
 from ..core.contracts import FrameIndex, HexColor, LayerRef, NonEmptyStr, NonnegativeInt, Pixels, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
 from ..core.geometry import GeometryOperation, apply_geometry
-from ..core.results import EditReceipt
+from ..core.results import ClippedEditReceipt, EditReceipt
 from ..core.state import prepare_filename
 from ..core.ui_panel import (
     CornerStyle, NineSliceFillMode, PanelPreset, render_bevel_panel_image, render_nine_slice_image,
@@ -152,17 +152,21 @@ async def fill_area_at(*, filename: str='', layer_name: LayerRef, frame_index: F
 async def draw_geometry(
     *, filename: str = "", frame_index: FrameIndex,
     operations: Annotated[list[GeometryOperation], Field(min_length=1)],
-) -> ToolOutput[EditReceipt]:
+    slice_name: NonEmptyStr | None = None,
+) -> ToolOutput[ClippedEditReceipt]:
     """Draw polygons and paths in order on one frame with one native commit.
 
     Args:
         filename: Native project (defaults to the active file).
         frame_index: Frame shared by the operations, starting at 1.
+        slice_name: Optional slice-local origin and clipping boundary for all operations.
         operations: Ordered polygon and path operations. Set kind to polygon or path, then give a layer and canvas-global points. Later operations can draw over earlier ones.
     """
     filename = prepare_filename(filename)
-    execution = await apply_geometry(filename, frame_index, operations)
-    return edit_output("Geometry operations applied in order", filename, execution, frame_index)
+    execution, clipped = await apply_geometry(filename, frame_index, operations, slice_name)
+    receipt = ClippedEditReceipt(filename=filename, frame=frame_index, layer_paths=execution.layer_paths,
+                                 slice_name=slice_name, outside_slice=clipped)
+    return ToolOutput(summary="Geometry operations applied in order", data=receipt)
 
 
 async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: HexColor, color_end: HexColor, horizontal: bool=True, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:
