@@ -4,7 +4,7 @@ Each JSON block below is a complete `call_tool` request targeting the active pro
 
 ## Polygons and paths
 
-Use `polygon` for a closed contour with at least three points. Set `fill=true` for a solid. A `path` connects at least two points in order. Combine operations in the same `operations` array to draw on one frame in one commit.
+Use `polygon` for a closed contour with at least three points. Set `fill=true` for a solid. A `path` connects at least two points in order. Combine operations in the same `operations` array to draw on one frame in one commit. Pass optional `slice_name` on `draw_geometry` to interpret `points` in slice-local coordinates and clip pixels to that slice (`outside_slice` reports clipped points); `draw_ellipse_at`, `draw_pixels_at`, `apply_dither_gradient`, and `outline_native` remain canvas-global.
 
 ```json
 {"name":"draw_geometry","arguments":{"frame_index":1,"operations":[{"kind":"polygon","layer_name":"ink","points":[{"x":1,"y":1},{"x":5,"y":5},{"x":5,"y":1}]}]}}

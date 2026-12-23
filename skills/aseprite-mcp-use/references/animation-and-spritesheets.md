@@ -12,6 +12,7 @@ Use this guide when authoring multi-frame pixel animations, applying eased motio
 - **Reuse cels across frames** (`call_tool`):
   - `propagate_cels` to copy static layers (e.g., shadow, torso, background) across a frame range without redrawing.
   - `copy_frame`, `propagate_frame_to_range`, or `duplicate_frame_range` to build base cycles before adding breakdown/follow-through edits.
+- **Assemble or copy across projects** (`call_tool`): Use `merge_sprites_as_frames` to merge ordered RGB projects into a new layered timeline preserving nested groups and missing cels, or `copy_layers_between_sprites` with `source_frame_indices` / `target_start_frame` for mapped frame updates; see [Assemble or Update Layered Timelines](minecraft-textures.md#assemble-or-update-layered-timelines).
 
 ## 2. Keyframing & Eased Motion
 
@@ -57,6 +58,7 @@ Hide or remove only scratch/reference layers created for this task (`set_layer_v
 | **Separate GIFs for layer groups or named slices** | `call_tool` | `export_animation_gifs` (`targets=[...]`, optional `tag_name` or `start_frame`+`end_frame`) |
 | **Spritesheet + optional Aseprite JSON** | `call_tool` | `export_spritesheet` (`output_filename`, `sheet_type` in `horizontal`/`vertical`/`rows`/`columns`/`packed`, optional `data_filename`, `data_format`, `list_tags`, `padding`, `scale`, `tag_name`) |
 | **Per-layer PNGs** | `call_tool` | `export_layers` (`output_directory`, `include_hidden=false`) |
+| **Static per-frame or per-slice PNGs preserving JSON/sidecars** | `call_tool` | `export_static_textures` (`dry_run` / `overwrite` safety; see [Maintain Existing Textures](minecraft-textures.md#maintain-existing-textures)) |
 | **Minecraft Java Edition animated strip + `.png.mcmeta`** | `call_tool` | `export_minecraft_texture` (see [Minecraft Textures](minecraft-textures.md) for 50ms tick rules) |
 
 Pure PNG exporters (`export_spritesheet`, `export_layers`, etc.) accept `png_encoding` (`"default"` / `"auto"` / `"indexed"`); see [SKILL.md](../SKILL.md) for the lossless indexed rules and 256-entry limit.
