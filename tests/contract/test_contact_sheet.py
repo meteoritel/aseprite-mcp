@@ -197,3 +197,38 @@ def test_contact_sheet_large_renders_downscale_and_bare_font_name(sheet_session,
     if Path("C:/Windows/Fonts/msyh.ttc").is_file():
         labeled, _ = render(filenames=sheets[:2], labels=["换鞋凳", "玄关柜"], scale=0.25, label_font="msyh.ttc")
         assert [entry["display_label"] for entry in labeled["entries"]] == ["换鞋凳", "玄关柜"]
+
+
+def test_contact_sheet_panel_size_downscales_with_fit_scale(sheet_session, tmp_path):
+    render, reject = sheet_session
+    large = tmp_path / "chair_480.png"
+    small = tmp_path / "swatch_64.png"
+    Image.new("RGBA", (480, 480), (40, 120, 90, 255)).save(large)
+    Image.new("RGBA", (64, 64), (180, 140, 60, 255)).save(small)
+
+    # Default wrap policy protects pixel art at >=1x and suggests fit_scale for oversized items.
+    wrap_error = reject(filenames=[str(large), str(small)], panel_size=300)
+    assert "panel_size >= 480" in wrap_error and "fit_scale" in wrap_error
+    assert "show_grid requires scale >= 1" in reject(
+        filenames=[str(large)], panel_size=300, overflow_policy="fit_scale", show_grid=True,
+    )
+    assert "panel_size >= 48" in reject(
+        filenames=[str(large)], panel_size=40, overflow_policy="fit_scale",
+    )
+
+    # fit_scale downscales oversized renders into panel_size while keeping smaller sprites at whole-number scales.
+    data, image = render(
+        filenames=[str(large), str(small)],
+        labels=["Chair", "Swatch"],
+        panel_size=300,
+        columns=2,
+        overflow_policy="fit_scale",
+        backgrounds=["#FFFFFF"],
+    )
+    assert data["columns"] == 2 and data["preview_scale"] is None
+    chair_entry, swatch_entry = data["entries"]
+    assert chair_entry["effective_scale"] == pytest.approx(300 / 480)
+    assert chair_entry["content_boxes"][0]["width"] == 300 and chair_entry["content_boxes"][0]["height"] == 300
+    assert swatch_entry["effective_scale"] == 4
+    assert swatch_entry["content_boxes"][0]["width"] == 256 and swatch_entry["content_boxes"][0]["height"] == 256
+    assert image.width <= 2560 and image.height <= 2560

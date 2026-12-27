@@ -665,8 +665,27 @@ def plan_contact_sheet(
     if panel_size is not None:
         longest = max(max(size) for size in sizes)
         if longest > panel_size:
-            raise ToolError(f"An item cannot fit at 1x. Use panel_size >= {longest} or select a smaller source.")
-        factors: list[int | float] = [min(MAX_SHEET_SCALE, panel_size // max(size)) for size in sizes]
+            if not fixed_columns:
+                raise ToolError(
+                    f"An item cannot fit at 1x. Use panel_size >= {longest}, "
+                    "pass overflow_policy='fit_scale' (without show_grid) to downscale oversized items, "
+                    "or select a smaller source."
+                )
+            if show_grid:
+                raise ToolError(
+                    f"show_grid requires scale >= 1; omit show_grid to downscale into panel_size={panel_size}, "
+                    f"or use panel_size >= {longest}."
+                )
+            min_panel = math.ceil(longest * MIN_SHEET_DOWNSCALE)
+            if panel_size < min_panel:
+                raise ToolError(
+                    f"An item ({longest}px) cannot downscale into panel_size={panel_size} "
+                    f"(minimum scale {MIN_SHEET_DOWNSCALE:g}x). Use panel_size >= {min_panel} or select a smaller source."
+                )
+        factors: list[int | float] = [
+            min(MAX_SHEET_SCALE, panel_size // max(size)) if max(size) <= panel_size else panel_size / max(size)
+            for size in sizes
+        ]
         layout, _, failed = measure(factors, fixed_columns=fixed_columns)
         if layout is None:
             detail = budget_details(failed, suggest_downscale=False)

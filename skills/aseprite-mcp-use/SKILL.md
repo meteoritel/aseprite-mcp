@@ -50,9 +50,9 @@ Use `review_frame` for the visible composite or `preview_mode="layer"` for raw c
 
 ### Contact sheets
 
-Compare projects, GIFs or external rasters with `review_contact_sheet`. Pass exactly one selector (`filenames`, `frame_indices` or `slice_names`) and choose either `scale` (`"auto"` or 1–16; default 8 preserves relative source dimensions) or `panel_size` (uniform output panels scaled by whole numbers up to 16×), never both.
+Compare projects, GIFs or external rasters with `review_contact_sheet`. Pass exactly one selector (`filenames`, `frame_indices` or `slice_names`) and choose either `scale` (`"auto"` or 1–16; default 8 preserves relative source dimensions) or `panel_size` (uniform output panels; integer 1–16× under default `overflow_policy="wrap"`, or downscaled to fit oversized renders when `overflow_policy="fit_scale"` without `show_grid`), never both.
 
-- `columns` sets items per background group. Default `overflow_policy="wrap"` reduces columns to fit budget; `"fit_scale"` keeps columns aligned and shrinks scale. Split sources or backgrounds if 1× still exceeds budget.
+- `columns` sets items per background group. Default `overflow_policy="wrap"` keeps `>=1x` and wraps columns to fit budget; `"fit_scale"` keeps columns aligned and downscales below 1× (including oversized `panel_size` items when `show_grid=false`). Split sources or backgrounds if budget is still exceeded.
 - Find installed fonts with `list_text_fonts` and pass `label_font` (such as `msyh.ttc` or `NotoSansCJK-Regular.ttc`) for non-ASCII titles. Titles preserve case and fall back to numbered `display_label` values when glyphs are missing.
 
 Requires existing source files; replace `<local_cjk_font_from_list_text_fonts>` with a font name or `.ttf`/`.otf`/`.ttc` path installed on this host, and omit `save_preview_to` unless a persistent PNG was requested:
