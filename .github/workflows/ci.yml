@@ -13,12 +13,18 @@ concurrency:
 
 jobs:
   fast-tests:
-    name: Unit & Contract Tests
-    runs-on: ubuntu-latest
+    name: Unit & Contract Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
+          version: "0.11.2"
           enable-cache: true
+      - run: uv lock --check
       - run: uv sync --locked
       - run: uv run --locked python -B -m pytest -p no:cacheprovider
