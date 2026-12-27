@@ -11,8 +11,10 @@ from ..tool_catalog import TOOL_CATALOG, sprite_map_example
 from .contracts import MAX_SHEET_ITEMS, LayerPath, NextStep
 from .gif import is_gif
 from .image_read import is_raster_image
-from .pixel_metrics import PixelQualityReport
+from .pixel_metrics import DEFAULT_QUALITY_CHECKS, LARGE_REGION_CHECKS, PixelQualityReport, quality_pixel_limit
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS
+from .preview_render import PreviewBudgetError
+from .sheets import parse_backgrounds
 from .state import resolve_filename, resolve_path
 
 if TYPE_CHECKING:
@@ -111,6 +113,12 @@ def _inline_review_next(
                 args={"filename": filename, **target},
             )]
         target = requested.model_dump(exclude_none=True, exclude={"save_preview_to", "before_id"})
+        if review.preview_budget is not None:
+            target.pop("region", None)
+            return [_next_step(
+                "review_frame", when="choose a smaller region and review separately without the previous baseline",
+                args={"filename": filename, **target, "preview_scale": "auto"}, missing=("region",),
+            )]
         return [_next_step(
             "review_frame", when="correct the failed inline review target and retry separately",
             args={"filename": filename, **target},
@@ -124,46 +132,51 @@ def _inline_review_next(
 
 
 def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
-    target = {"filename": report.filename, "frame_index": report.frame, "region": report.region.model_dump(),
-              "preview_scale": "auto", "grid_mode": "none"}
+    from .frame_review import EditReview
+
+    region = report.region
+    target: dict[str, Any] = {"filename": report.filename, "frame_index": report.frame}
     if report.layer_name is not None:
-        target.update(layer_name=report.layer_name, preview_mode="layer")
+        target["layer_name"] = report.layer_name
+
+    def review(when: str, **options: Any) -> NextStep:
+        request = EditReview(frame_index=report.frame, preview_scale="auto", grid_mode="none", **options)
+        args = {**target, **request.model_dump(exclude_unset=True)}
+        if report.layer_name is not None:
+            args["preview_mode"] = "layer"
+        # A raw cel review also reads the composite, unlike a single-cel quality check.
+        needs_crop = report.layer_name is not None and 2 * region.width * region.height > MAX_LAYER_REVIEW_PIXELS
+        if not needs_crop:
+            try:
+                request.preview_layouts(region, parse_backgrounds(request.backgrounds), 1)
+            except PreviewBudgetError:
+                needs_crop = True
+        if needs_crop:
+            return _next_step("review_frame", when=f"choose a smaller region to {when}", args=args, missing=("region",))
+        return _next_step("review_frame", when=when, args={**args, "region": region.model_dump()})
+
     steps = []
     if report.alpha is not None and report.alpha.semi_transparent:
-        steps.append(_next_step("review_frame", when="check intended alpha on contrasting backgrounds",
-                                args={**target, "backgrounds": ["dark", "light"]}))
+        steps.append(review("check intended alpha on contrasting backgrounds", backgrounds=["dark", "light"]))
     if report.isolated is not None and report.isolated.count:
-        steps.append(_next_step(
-            "review_frame",
-            when="inspect same-color isolated opaque pixels to separate intentional highlights/tips from stray noise",
-            args={**target, "show_grid": True},
-        ))
+        steps.append(review("inspect same-color isolated opaque pixels to separate intentional highlights/tips from stray noise",
+                            show_grid=True))
         if report.components is None:
-            component_args = {"filename": report.filename, "frame_index": report.frame, "region": report.region.model_dump(),
-                              "checks": ["components"]}
-            if report.layer_name is not None:
-                component_args["layer_name"] = report.layer_name
             steps.append(_next_step(
                 "inspect_pixel_quality",
                 when="check non-transparent connected components to distinguish floating specks from attached accents",
-                args=component_args,
+                args={**target, "region": region.model_dump(), "checks": ["components"]},
             ))
         if report.source == "composite":
             steps.append(_next_step("get_sprite_info", when="identify the original cel before patching",
                                     args={"filename": report.filename}))
     if report.components is not None and report.components.count > 1:
-        steps.append(_next_step(
-            "review_frame",
-            when="inspect disconnected non-transparent islands and single-pixel specks",
-            args={**target, "show_grid": True},
-        ))
+        steps.append(review("inspect disconnected non-transparent islands and single-pixel specks", show_grid=True))
     if report.seams is not None and (report.seams.left_right.max_delta or report.seams.top_bottom.max_delta):
-        steps.append(_next_step("review_frame", when="check the appearance of these tile edges in repetition",
-                                args={**target, "tile_preview": True}))
+        steps.append(review("check the appearance of these tile edges in repetition", tile_preview=True))
     if report.symmetry is not None and report.symmetry.deviations:
-        steps.append(_next_step("review_frame", when="check the silhouette near the reported extent deviations",
-                                args={**target, "diagnostic_views": ["silhouette"]}))
-    return steps or [_next_step("review_frame", when="review the sampled artwork in context", args=target)]
+        steps.append(review("check the silhouette near the reported extent deviations", diagnostic_views=["silhouette"]))
+    return steps or [review("review the sampled artwork in context")]
 
 
 def _model_shape(arguments: Mapping[str, Any], data: ModelCanvas | ModelReviewResult) -> dict[str, Any]:
@@ -287,12 +300,16 @@ def build_next_steps(
             cel.layer_name == first_preview.layer_name and cel.status != "missing_cel" for cel in selections
         )
         inspections = []
-        if has_source and region.width * region.height <= MAX_LAYER_REVIEW_PIXELS:
+        area = region.width * region.height
+        if has_source and area <= quality_pixel_limit(LARGE_REGION_CHECKS):
             quality_args = {"filename": filename, "frame_index": frame, "region": region.model_dump()}
             if first_preview.layer_name is not None:
                 quality_args["layer_name"] = first_preview.layer_name
-            inspections.append(_next_step("inspect_pixel_quality", when="measure alpha, isolated colors, or outline values",
-                                          args=quality_args))
+            when = "measure alpha, isolated colors, or outline values"
+            if area > quality_pixel_limit(DEFAULT_QUALITY_CHECKS):
+                quality_args["checks"] = list(LARGE_REGION_CHECKS)
+                when = "measure alpha and connected components across the full region"
+            inspections.append(_next_step("inspect_pixel_quality", when=when, args=quality_args))
         if is_raster_image(filename):
             size = {"width": region.width, "height": region.height}
             return [*_reference_steps(filename, size), *inspections]

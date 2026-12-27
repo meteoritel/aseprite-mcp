@@ -228,6 +228,61 @@ def test_call_contracts_choices_and_short_contract_fidelity(search):
         assert complete["outputSchema"] and short["next"] == full["next"] == []
 
 
+def test_preview_and_quality_defaults_and_shared_frame_guidance(search):
+    def contract(name):
+        return search(name, detail="call", limit=1)["data"]["tools"][0]
+
+    draw = contract("draw_sprite_maps")
+    assert "frame_index" in draw["description"] and "every map" in draw["description"]
+    assert draw["example"]["frame_index"] == 1
+    assert "frame_index" not in draw["example"]["maps"][0]
+    assert contract("review_frame")["inputSchema"]["properties"]["preview_scale"]["default"] == "auto"
+    quality = contract("inspect_pixel_quality")
+    fields = quality["inputSchema"]["properties"]
+    for text in (quality["description"], fields["region"]["description"]):
+        assert "262144" in text and "65536" in text
+    assert "not pixels scanned" in fields["sample_limit"]["description"]
+
+
+def test_exact_quality_workflow_and_budget_error_recovery_over_stdio(tmp_path):
+    path = tmp_path / "angles.png"
+    image = Image.new("RGBA", (512, 512))
+    image.paste("#ffffff80", (254, 254, 258, 258))
+    image.save(path)
+    with connected_server() as (send, receive):
+        reviewed = call(send, receive, "review_frame", {
+            "filename": str(path), "frame_index": 1, "grid_mode": "none",
+        })["structuredContent"]
+        step = next(item for item in reviewed["next"] if item["tool"] == "call_tool")
+        assert step["args"]["arguments"]["checks"] == ["alpha", "components"]
+        args = {"name": "inspect_pixel_quality", "arguments": {"filename": str(path), "sample_limit": 4}}
+        failed = call(send, receive, "call_tool", args)
+        assert failed["isError"]
+        message = failed["content"][0]["text"]
+        assert message.count("Error executing tool") == 1
+        assert "call_tool → inspect_pixel_quality" in message and "512x512 (262144 pixels)" in message
+        assert "65536" in message and "local result only" in message
+        crop = json.loads(message.split("region=", 1)[1].split(" ", 1)[0])
+        args["arguments"]["region"] = crop
+        assert call(send, receive, "call_tool", args)["structuredContent"]["data"]["region"] == crop
+
+        for request in (step["args"], {"name": args["name"], "arguments": {
+            "filename": str(path), "checks": ["alpha", "components"], "sample_limit": 4,
+        }}):
+            document = call(send, receive, "call_tool", request)["structuredContent"]
+            report = document["data"]
+            assert report["alpha"]["semi_transparent"] == 16
+            assert report["components"]["count"] == 1 and report["components"]["largest_area"] == 16
+        preview, = document["next"]
+        assert preview["tool"] == "review_frame" and preview["args"]["backgrounds"] == ["dark", "light"]
+        assert not call(send, receive, preview["tool"], preview["args"])["isError"]
+
+        long_strip = {"filename": str(path), "checks": ["alpha"], "region": {"width": 2001, "height": 1}}
+        result = call(send, receive, "call_tool", {"name": args["name"], "arguments": long_strip})
+        crop_step, = result["structuredContent"]["next"]
+        assert crop_step["missing_args"] == ["region"] and "region" not in crop_step["args"]
+
+
 def test_discovery_ranking_and_slice_export_distinctions(search):
     export_slices = search("export_slices")["data"]
     assert export_slices["tools"][0]["name"] == "export_static_textures"
@@ -644,11 +699,11 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
         assert structured["tool"] == tool
         assert any(issue["field"] == location for issue in structured["issues"])
 
-    for direct_tool in ("draw_sprite_maps", "run_lua_script"):
-        review_scale = schemas[direct_tool]["inputSchema"]["properties"]["review"]["properties"]["preview_scale"]
-        assert "1-8" in review_scale["description"] and "review_contact_sheet" in review_scale["description"]
     frame_scale = schemas["review_frame"]["inputSchema"]["properties"]["preview_scale"]
     assert "1-8" in frame_scale["description"] and "review_contact_sheet" in frame_scale["description"]
+    assert "2000px" in frame_scale["description"] and "1048576px" in frame_scale["description"]
+    for name in ("draw_sprite_maps", "run_lua_script"):
+        assert schemas[name]["inputSchema"]["properties"]["review"]["properties"]["preview_scale"] == frame_scale
 
     deep_group = {
         "filename": str(tmp_path / "nested.aseprite"),
@@ -691,6 +746,13 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
     assert missing_frames["isError"] is True
     assert "Missing frame_index for 10 map(s)" in missing_frames["content"][0]["text"]
     assert "+2 more" in missing_frames["content"][0]["text"]
+
+    partial = call(send, receive, "draw_sprite_maps", {
+        "filename": str(existing_dummy), "palette": {"A": "#ff0000"},
+        "maps": [{"layer_name": "base", "frame_index": 1, "rows": ["A"]}, {"layer_name": "top", "rows": ["A"]}],
+    })
+    message = partial["content"][0]["text"]
+    assert partial["isError"] and "maps[1]" in message and "maps[0]" not in message
 
     missing_ref_err = call(send, receive, "review_frame", {"filename": missing_png, "frame_index": 1})
     assert missing_ref_err["isError"] is True

@@ -1,5 +1,6 @@
 """Structural and pixel diagnostics, with explicit repairs."""
 
+from math import ceil, isqrt
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -10,21 +11,47 @@ from ..core.editing import edit_output, execute_edit_operation, execute_edit_wit
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
 from ..core.pixel_metrics import (
+    DEFAULT_QUALITY_CHECKS,
     PixelGrid, PixelQualityReport, QualityCheck, SymmetryAxis, alpha_counts, connected_components, isolated_pixels,
-    isolated_replacements, luminance_values, outline_values, seam_values, symmetry_values,
+    isolated_replacements, luminance_values, outline_values, quality_pixel_limit, seam_values, symmetry_values,
 )
 from ..core.pixel_sample import MAX_LAYER_REVIEW_PIXELS, sample_cels, sample_frame
-from ..core.region_read import check_region_budget
+from ..core.region_read import RegionBudgetError, check_region_budget
 from ..core.results import AnimationAudit, EditReceipt, PixelEditReceipt, SanitizeReport, SceneValidation
 from ..core.state import prepare_filename
-
-_DEFAULT_QUALITY_CHECKS: tuple[QualityCheck, ...] = ("alpha", "isolated", "outline")
 
 
 QualityChecks = Annotated[
     list[QualityCheck], Field(min_length=1, max_length=7, json_schema_extra={"uniqueItems": True}),
     AfterValidator(unique_items),
 ]
+
+
+def _check_axis(region: Region, axis: SymmetryAxis) -> None:
+    vertical = axis.orientation == "vertical"
+    origin = region.x if vertical else region.y
+    length = region.width if vertical else region.height
+    if not origin <= axis.coordinate <= origin + length - 1:
+        raise ToolError("symmetry_axis.coordinate is outside the sampled region")
+
+
+def _quality_budget_error(region: Region, limit: int, axis: SymmetryAxis | None) -> ToolError:
+    width = min(region.width, isqrt(limit))
+    height = min(region.height, limit // width)
+    width = min(region.width, limit // height)
+    x, y = region.x, region.y
+    if axis is not None:
+        _check_axis(region, axis)
+        if axis.orientation == "vertical":
+            x = max(x, ceil(axis.coordinate) - width + 1)
+        else:
+            y = max(y, ceil(axis.coordinate) - height + 1)
+    window = Region(x=x, y=y, width=width, height=height)
+    return ToolError(
+        f"Pixel region {region.width}x{region.height} ({region.width * region.height} pixels) exceeds the read budget "
+        f"of {limit} pixels for these checks. Retry with region={window.model_dump_json()} for a local result only. "
+        "Reducing sample_limit does not reduce the read area."
+    )
 
 
 async def inspect_pixel_quality(
@@ -38,7 +65,7 @@ async def inspect_pixel_quality(
     component_connectivity: Literal[4, 8] = 8,
     sample_limit: Annotated[int, Field(ge=0, le=128)] = 32,
 ) -> ToolOutput[PixelQualityReport]:
-    """Measure pixel properties in a native frame or an external raster for visual review.
+    """Measure a frame or raster: 262144 pixels for alpha/components only, 65536 otherwise.
 
     Note: `isolated` counts fully opaque (alpha==255) pixels with no same-RGBA 8-neighbor
     (so highlights touching other colors still count). Request `components` to find
@@ -49,43 +76,42 @@ async def inspect_pixel_quality(
         filename: Native project (defaults to the active file) or an explicit PNG, BMP or WebP path.
         frame_index: Frame number, starting at 1. Raster references support only frame 1.
         layer_name: Exact image layer path for raw RGB cel pixels. Omit for the visible composite.
-        region: Bounded measurement window with transparent padding outside the source. Its borders count as exterior for outline, so cropping can expose new edges.
+        region: Omit for the whole canvas. Width × height includes transparent padding outside the source. Limit: 262144 pixels for alpha and/or components alone; 65536 otherwise. Cropping changes outline edges and connectivity.
         checks: Distinct checks. Defaults to alpha, isolated and outline. Add components for disconnected non-transparent islands, seams for repeat-unit edge jumps with interior baselines, luminance for sRGB perceptual luminance span, or symmetry for symmetric extents.
         symmetry_axis: Required with symmetry. Use a vertical or horizontal axis at an integer or half-integer source coordinate.
         component_connectivity: Neighborhood for the components check: 8 (default, keeps diagonal tips connected) or 4.
-        sample_limit: Maximum source-coordinate samples or components per check/direction. For outline, limits top_colors with one location per RGB. Zero keeps aggregates only.
+        sample_limit: Limits returned samples or components per check/direction, not pixels scanned. For outline, limits top_colors with one location per RGB. Zero keeps aggregates only.
     """
-    selected_checks = _DEFAULT_QUALITY_CHECKS if checks is None else tuple(checks)
+    selected_checks = DEFAULT_QUALITY_CHECKS if checks is None else tuple(checks)
     if ("symmetry" in selected_checks) != (symmetry_axis is not None):
         raise ToolError("Select the symmetry check and provide symmetry_axis together")
-    if region is not None and layer_name is None:
-        check_region_budget(region, MAX_LAYER_REVIEW_PIXELS)
-
+    limit = quality_pixel_limit(selected_checks)
     raster = is_raster_image(filename)
     if raster and (layer_name is not None or frame_index != 1):
         raise ToolError("Raster references support only frame_index=1 and no layer_name")
     filename = prepare_filename(filename, anchor=not raster)
-    if raster:
-        selected, rgba = read_raster_rgba(filename, region, max_pixels=MAX_LAYER_REVIEW_PIXELS)
-        report = PixelQualityReport(filename=filename, frame=frame_index, region=selected, source="raster")
-    elif layer_name is None:
-        sample, rgba, _ = await sample_frame(filename, frame_index, region, [], max_pixels=MAX_LAYER_REVIEW_PIXELS)
-        report = PixelQualityReport(filename=filename, frame=frame_index, region=sample.region, source="composite")
-    else:
-        cels = await sample_cels(filename, layer_name, frame_index, frame_index, region, max_pixels=MAX_LAYER_REVIEW_PIXELS)
-        if frame_index not in cels.frames:
-            raise ToolError(f"No cel on layer {cels.layer_name!r} at frame {frame_index}")
-        rgba = cels.frames[frame_index]
-        report = PixelQualityReport(filename=filename, frame=frame_index, region=cels.region,
-                                    source="cel", layer_name=cels.layer_name)
+    try:
+        if raster:
+            selected, rgba = read_raster_rgba(filename, region, max_pixels=limit)
+            report = PixelQualityReport(filename=filename, frame=frame_index, region=selected, source="raster")
+        elif layer_name is None:
+            if region is not None:
+                check_region_budget(region, limit)
+            sample, rgba, _ = await sample_frame(filename, frame_index, region, [], max_pixels=limit)
+            report = PixelQualityReport(filename=filename, frame=frame_index, region=sample.region, source="composite")
+        else:
+            cels = await sample_cels(filename, layer_name, frame_index, frame_index, region, max_pixels=limit)
+            if frame_index not in cels.frames:
+                raise ToolError(f"No cel on layer {cels.layer_name!r} at frame {frame_index}")
+            rgba = cels.frames[frame_index]
+            report = PixelQualityReport(filename=filename, frame=frame_index, region=cels.region,
+                                        source="cel", layer_name=cels.layer_name)
+    except RegionBudgetError as exc:
+        raise _quality_budget_error(exc.region, limit, symmetry_axis) from exc
 
     grid = PixelGrid(report.region, rgba)
     if symmetry_axis is not None:
-        vertical = symmetry_axis.orientation == "vertical"
-        origin = report.region.x if vertical else report.region.y
-        length = report.region.width if vertical else report.region.height
-        if not origin <= symmetry_axis.coordinate <= origin + length - 1:
-            raise ToolError("symmetry_axis.coordinate is outside the sampled region")
+        _check_axis(report.region, symmetry_axis)
         report.symmetry = symmetry_values(grid, symmetry_axis, sample_limit)
     if "alpha" in selected_checks:
         report.alpha = alpha_counts(grid, sample_limit)

@@ -19,6 +19,8 @@ Aseprite MCP 将绘制、审阅和导出请求转换为本机 Aseprite 批处理
 
 `draw_sprite_maps` 成功后才将显式指定的工程设为活动文件，包含合法的无变更批次和写入成功但内联预览失败的批次。多工程调用始终显式传 `filename`。用 `write_status` 判断批次是否提交，用 `patches` 查看逐步变化。已提交批次的 `layer_paths` 包含各步发生变化的目标，即使后续操作还原了该层。未提交时该列表为空。工程树由 `get_sprite_info` 提供。
 
-新建单帧用 `add_frames(count=1)`，指定帧定时用扩展 `set_frame_durations(frames=[{"frame_index": 8, "duration_ms": 150}])`。修改单层时把 `review_frame` 返回的 `cel.edit` 副本改好后传入 `draw_sprite_maps(maps=[...])`。复审沿用原始帧、区域、图层与 `before_id`。`preview_scale` 接受整数 1–8 或 `"auto"`。跨帧差异用 `compare_frames`。
+新建单帧用 `add_frames(count=1)`，指定帧定时用扩展 `set_frame_durations(frames=[{"frame_index": 8, "duration_ms": 150}])`。修改单层时把 `review_frame` 返回的 `cel.edit` 副本改好后传入 `draw_sprite_maps(maps=[...])`。复审沿用原始帧、区域、图层与 `before_id`。帧审阅与内联审阅默认用 `preview_scale="auto"` 选取能容纳全部视图的最大整数倍率（1–8），显式整数不降级。跨帧差异用 `compare_frames`。
+
+只看图时设 `grid_mode="none"`。`inspect_pixel_quality` 按原始区域面积判断是否超限，省略 `region` 时按完整画布计算。仅检查 `alpha`、`components` 中的一项或两项时上限为 262,144 像素，其他组合为 65,536。`sample_limit` 只限制返回明细。
 
 `review_contact_sheet` 按整张 PNG 的边长与像素预算排版。默认统一放大 8 倍，`scale="auto"` 选可用的最大共同整数倍率。等格展示时单独传 `panel_size`，每项的 `effective_scale` 和 `content_boxes` 给出实际倍率及各背景下的画面范围。中文标题通过 `label_font` 指定本机字体，字体集合使用首个字面。详见[联系表示例](../skills/aseprite-mcp-use/SKILL.md#contact-sheets)。

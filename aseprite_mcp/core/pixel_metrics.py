@@ -2,6 +2,7 @@
 
 from collections import Counter, deque
 from collections.abc import Iterator
+from heapq import heappush, heapreplace
 from typing import Literal
 
 from pydantic import Field
@@ -13,8 +14,15 @@ type RGBA = tuple[int, int, int, int]
 type Coordinate = tuple[int, int]
 type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry", "components", "luminance"]
 
+DEFAULT_QUALITY_CHECKS: tuple[QualityCheck, ...] = ("alpha", "isolated", "outline")
+LARGE_REGION_CHECKS: tuple[QualityCheck, ...] = ("alpha", "components")
+
 CARDINAL_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 _DIAGONALS = ((-1, -1), (1, -1), (-1, 1), (1, 1))
+
+
+def quality_pixel_limit(checks: tuple[QualityCheck, ...]) -> int:
+    return 262_144 if all(check in LARGE_REGION_CHECKS for check in checks) else 65_536
 
 
 class PixelGrid:
@@ -406,21 +414,24 @@ def connected_components(grid: PixelGrid, connectivity: Literal[4, 8], limit: in
     if connectivity == 8:
         offsets += _DIAGONALS
 
-    visited: set[Coordinate] = set()
-    found: list[ComponentInfo] = []
+    width, height = grid.region.width, grid.region.height
+    remaining = bytearray(grid.rgba[3::4])
+    ranked: list[tuple[tuple[int, int, int, int], ComponentInfo]] = []
+    count = largest_area = 0
     single_pixel_samples: list[Coordinate] = []
     single_pixel_count = 0
 
-    for start in grid.positions():
-        if start in visited or grid.at(*start)[3] == 0:
+    for start, alpha in enumerate(remaining):
+        if not alpha:
             continue
         pending = deque([start])
-        visited.add(start)
+        remaining[start] = 0
         area = 0
-        min_x = max_x = start[0]
-        min_y = max_y = start[1]
+        start_y, start_x = divmod(start, width)
+        min_x = max_x = start_x
+        min_y = max_y = start_y
         while pending:
-            x, y = pending.popleft()
+            y, x = divmod(pending.popleft(), width)
             area += 1
             if x < min_x:
                 min_x = x
@@ -431,31 +442,43 @@ def connected_components(grid: PixelGrid, connectivity: Literal[4, 8], limit: in
             if y > max_y:
                 max_y = y
             for dx, dy in offsets:
-                neighbor = x + dx, y + dy
-                if neighbor not in visited and grid.contains(*neighbor) and grid.at(*neighbor)[3] > 0:
-                    visited.add(neighbor)
+                nx, ny = x + dx, y + dy
+                if not (0 <= nx < width and 0 <= ny < height):
+                    continue
+                neighbor = ny * width + nx
+                if remaining[neighbor]:
+                    remaining[neighbor] = 0
                     pending.append(neighbor)
 
-        sample = grid.source(*start)
+        count += 1
+        largest_area = max(largest_area, area)
         if area == 1:
             single_pixel_count += 1
             if len(single_pixel_samples) < limit:
-                single_pixel_samples.append(sample)
-        found.append(ComponentInfo(
+                single_pixel_samples.append(grid.source(start_x, start_y))
+
+        # The heap root is the worst retained island. Break identical bounds by scan order.
+        rank = (area, -min_y, -min_x, -start)
+        if not limit or (len(ranked) == limit and rank <= ranked[0][0]):
+            continue
+        info = ComponentInfo(
             area=area,
             bounds=Region(x=grid.region.x + min_x, y=grid.region.y + min_y, width=max_x - min_x + 1, height=max_y - min_y + 1),
-            sample=sample,
-        ))
+            sample=grid.source(start_x, start_y),
+        )
+        if len(ranked) < limit:
+            heappush(ranked, (rank, info))
+        else:
+            heapreplace(ranked, (rank, info))
 
-    found.sort(key=lambda info: (-info.area, info.bounds.y, info.bounds.x))
     return ComponentsReport(
         connectivity=connectivity,
-        count=len(found),
-        largest_area=found[0].area if found else 0,
+        count=count,
+        largest_area=largest_area,
         single_pixel_count=single_pixel_count,
         single_pixel_samples=single_pixel_samples,
-        components=found[:limit],
-        truncated=len(found) > limit,
+        components=[info for _, info in sorted(ranked, reverse=True)],
+        truncated=count > limit,
     )
 
 

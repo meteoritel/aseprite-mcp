@@ -167,6 +167,21 @@ def test_isolated_criteria_and_connected_components_distinguish_attached_accents
     assert summary_only.components == [] and summary_only.truncated is True
 
 
+@pytest.mark.parametrize("limit", [0, 4, 128])
+def test_component_ranking_counts_every_island_and_keeps_largest_in_scan_order(limit):
+    clear, ink = bytes(4), bytes((50, 30, 20, 128))
+    checker = ((ink + clear) * 16 + (clear + ink) * 16) * 8
+    rgba = checker + clear * 32 + ink * 32
+    grid = PixelGrid(Region(x=-8, y=10, width=32, height=18), rgba)
+    report = connected_components(grid, 4, limit)
+    assert (report.count, report.single_pixel_count, report.largest_area) == (257, 256, 32)
+    positions = [(x - 8, y + 10) for y in range(16) for x in range(32) if (x + y) % 2 == 0]
+    assert report.single_pixel_samples == positions[:limit]
+    assert [c.sample for c in report.components] == [(-8, 27), *positions][:limit]
+    assert report.truncated
+    assert connected_components(grid, 8, limit).count == 2
+
+
 def test_relative_seam_baseline_and_srgb_luminance_metrics():
     # High-contrast seamless alternating checkerboard tile: seam delta equals interior neighbor delta (ratio ~ 1.0).
     light, dark = (220, 220, 220, 255), (60, 60, 60, 255)

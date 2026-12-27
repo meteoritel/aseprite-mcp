@@ -10,6 +10,7 @@ function review.sample(sprite, args)
     local region = args.region or {x = 0, y = 0, width = sprite.width, height = sprite.height}
     local area = region.width * region.height
     if args.max_layer_pixels and area * (1 + #args.refs) > args.max_layer_pixels then
+        if #args.refs == 0 then return {oversized_region = region} end
         error("Layer review exceeds the pixel budget. Choose a smaller region or fewer layers.")
     end
     local selected, seen, raw_pixels = {}, {}, 0

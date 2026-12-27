@@ -12,12 +12,13 @@ from pydantic import Field, StrictFloat, StrictInt, ValidationError, WrapValidat
 from .colors import encode_srgb_channel, relative_luminance
 from .contracts import Region
 from .sheets import (
-    AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS, CHROME_BG, CHROME_HEADER, CHROME_TEXT,
-    ParsedBackground, SheetText,
+    CHROME_BG, CHROME_HEADER, CHROME_TEXT, ParsedBackground, SheetText,
 )
 from .ui_panel import render_bevel_panel_image
 
 DEFAULT_PREVIEW_SCALE = 8
+FRAME_PREVIEW_MAX_EDGE = 2_000
+FRAME_PREVIEW_MAX_PIXELS = 1_048_576
 _PREVIEW_PADDING = 8
 _PREVIEW_HEADER = 13
 MAX_SHEET_SCALE = 16
@@ -39,6 +40,11 @@ def _validate_preview_scale(value, handler):
 type PreviewScale = Annotated[
     Annotated[StrictInt, Field(ge=1, le=DEFAULT_PREVIEW_SCALE)] | Literal["auto"],
     WrapValidator(_validate_preview_scale),
+    Field(description=(
+        f"'auto' (default) chooses the largest fitting scale 1-{DEFAULT_PREVIEW_SCALE}. Integers are exact. "
+        f"Auto, diagnostic and tile previews: {FRAME_PREVIEW_MAX_EDGE}px max edge. "
+        f"All views combined: {FRAME_PREVIEW_MAX_PIXELS}px total. Use review_contact_sheet for 1-16x."
+    )),
 ]
 type SheetScale = (
     Annotated[StrictInt, Field(ge=1, le=MAX_SHEET_SCALE)]
@@ -314,6 +320,8 @@ def plan_frame_preview(
     extra_views: tuple[PreviewView, ...],
 ) -> dict[PreviewView, FramePreviewLayout]:
     """Fit the complete preview request before allocating any rendered images."""
+    enforce_edge = scale == "auto" or bool(extra_views)
+
     def layouts_for(candidate: int) -> dict[PreviewView, FramePreviewLayout]:
         width, height = size
         longest = max(size)
@@ -357,47 +365,39 @@ def plan_frame_preview(
             "largest_width": largest_width,
             "largest_height": largest_height,
             "total_pixels": total_pixels,
-            "max_edge": AUTO_PREVIEW_MAX_EDGE,
-            "max_pixels": AUTO_PREVIEW_MAX_PIXELS,
-            "edge_exceeded": max(largest_width, largest_height) > AUTO_PREVIEW_MAX_EDGE,
-            "pixels_exceeded": total_pixels > AUTO_PREVIEW_MAX_PIXELS,
+            "max_edge": FRAME_PREVIEW_MAX_EDGE,
+            "max_pixels": FRAME_PREVIEW_MAX_PIXELS,
+            "edge_exceeded": enforce_edge and max(largest_width, largest_height) > FRAME_PREVIEW_MAX_EDGE,
+            "pixels_exceeded": total_pixels > FRAME_PREVIEW_MAX_PIXELS,
         }
         return layouts, metrics
 
-    def fits(metrics: dict[str, Any], enforce_edge: bool) -> bool:
-        return (not enforce_edge or not metrics["edge_exceeded"]) and not metrics["pixels_exceeded"]
+    def fits(metrics: dict[str, Any]) -> bool:
+        return not metrics["edge_exceeded"] and not metrics["pixels_exceeded"]
 
-    enforce_edge = scale == "auto" or bool(extra_views)
-    candidates = range(DEFAULT_PREVIEW_SCALE, 0, -1) if scale == "auto" else (scale,)
-    for candidate in candidates:
-        layouts, metrics = measure(candidate)
-        if fits(metrics, enforce_edge):
-            return layouts
-    if scale == "auto":
-        measured_scale, layouts, metrics = 1, *measure(1)
-        retry_scale = None
-    else:
-        measured_scale, layouts, metrics = scale, *measure(scale)
-        retry_scale = next((candidate for candidate in range(scale - 1, 0, -1)
-                            if fits(measure(candidate)[1], enforce_edge)), None)
-    metrics = {**metrics, "requested_scale": "auto" if scale == "auto" else measured_scale,
-               "retry_preview_scale": retry_scale}
+    measured_scale = DEFAULT_PREVIEW_SCALE if scale == "auto" else scale
+    layouts, metrics = measure(measured_scale)
+    while scale == "auto" and not fits(metrics) and measured_scale > 1:
+        measured_scale -= 1
+        layouts, metrics = measure(measured_scale)
+    if fits(metrics):
+        return layouts
+
+    retry_scale = next((candidate for candidate in range(measured_scale - 1, 0, -1)
+                        if fits(measure(candidate)[1])), None)
+    metrics.update(requested_scale=scale, retry_preview_scale=retry_scale)
+    reasons = []
+    if metrics["edge_exceeded"]:
+        reasons.append(f"max_edge={FRAME_PREVIEW_MAX_EDGE} exceeded ({metrics['largest_width']}x{metrics['largest_height']})")
+    if metrics["pixels_exceeded"]:
+        reasons.append(f"max_pixels={FRAME_PREVIEW_MAX_PIXELS} exceeded ({metrics['total_pixels']} total pixels)")
     if retry_scale is not None:
-        message = (f"Frame preview exceeds the image budget at {measured_scale}x. "
-                   f"Retry with preview_scale={retry_scale}; keep all other arguments unchanged. "
-                   f"Largest image {metrics['largest_width']}x{metrics['largest_height']}, "
-                   f"total {metrics['total_pixels']} pixels.")
-    elif scale == "auto":
-        message = ("Frame preview exceeds the image budget even at 1x. Keep 1x and split backgrounds or layers, "
-                   "or reduce the region. "
-                   f"Largest image {metrics['largest_width']}x{metrics['largest_height']}, "
-                   f"total {metrics['total_pixels']} pixels.")
+        advice = f"Retry with preview_scale={retry_scale}; keep all other arguments unchanged."
     else:
-        message = (f"Frame preview exceeds the image budget at {measured_scale}x and 1x still does not fit. "
-                   "Keep 1x and split backgrounds or layers, or reduce the region. "
-                   f"Largest image {metrics['largest_width']}x{metrics['largest_height']}, "
-                   f"total {metrics['total_pixels']} pixels.")
-    raise PreviewBudgetError(message, metrics)
+        advice = "Even 1x does not fit. Reduce the region or split backgrounds or layers."
+    raise PreviewBudgetError(
+        f"Frame preview exceeds the image budget at {measured_scale}x: {'; '.join(reasons)}. {advice}", metrics,
+    )
 
 
 @dataclass(frozen=True, slots=True)

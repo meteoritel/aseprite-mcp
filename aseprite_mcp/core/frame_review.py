@@ -25,7 +25,7 @@ from .operations import read_operation_result
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS, LayerSample, ReviewSample, read_frame_sample, review_sample_arguments, sample_frame
 from .sheets import ParsedBackground, parse_backgrounds
 from .preview_render import (
-    DiagnosticView, PreviewBudgetError, PreviewScale, PreviewView, ThumbnailSize,
+    DiagnosticView, FramePreviewLayout, PreviewBudgetError, PreviewScale, PreviewView, ThumbnailSize,
     plan_frame_preview,
 )
 from .region_read import region_pixels
@@ -116,16 +116,24 @@ class EditReview(ContractModel):
     palette: Palette | None = None
     before_id: str | None = Field(default=None, description="Session snapshot ID for the same file, frame, and region.")
     backgrounds: ReviewBackgrounds | None = Field(default=None, description="1-6 backgrounds: presets, 'transparent', 'checker', or #RRGGBB.")
-    preview_scale: PreviewScale = Field(
-        default="auto",
-        description="Inline scale 1-8 or 'auto' (default). Use review_contact_sheet for 1-16x.",
-    )
+    preview_scale: PreviewScale = "auto"
     thumbnail_sizes: list[ThumbnailSize] | None = None
     diagnostic_views: DiagnosticViews | None = None
     tile_preview: bool = False
     show_grid: bool = False
     grid_mode: GridMode = Field(default="none", description="'none' (default), 'composite', or 'full' (includes cel.edit).")
     save_preview_to: str = Field(default="", description="Optional persistent PNG path.")
+
+    def preview_layouts(
+        self, region: Region, backgrounds: list[ParsedBackground], target_count: int,
+    ) -> dict[PreviewView, FramePreviewLayout]:
+        extra_views: tuple[PreviewView, ...] = tuple(self.diagnostic_views or ())
+        if self.tile_preview:
+            extra_views += ("tile",)
+        return plan_frame_preview(
+            (region.width, region.height), scale=self.preview_scale, backgrounds=backgrounds, show_grid=self.show_grid,
+            origin=(region.x, region.y), thumbnails=self.thumbnail_sizes, image_count=target_count, extra_views=extra_views,
+        )
 
 
 class FrameReviewOptions(EditReview):
@@ -299,7 +307,14 @@ def _render_sample(
     previews: list[ReviewPreview] = []
     try:
         selected = sample.region
-        size = selected.width, selected.height
+        preview_targets: list[tuple[LayerPath | None, bytes | None]] = []
+        if preview_mode != "layer":
+            preview_targets.append((None, rgba))
+        if preview_mode != "composite":
+            preview_targets.extend((layer.layer_name, raw) for layer, raw in zip(sample.layers, cel_rgba, strict=True))
+
+        layouts = options.preview_layouts(selected, request.backgrounds, len(preview_targets))
+
         baseline_comp_palette = baseline.composite_palette if isinstance(baseline, ReviewBaseline) else None
         baseline_cel_palettes = baseline.cel_palettes if isinstance(baseline, ReviewBaseline) else {}
 
@@ -345,25 +360,11 @@ def _render_sample(
         if baseline is not None:
             changes = _review_changes(baseline, selected, layer_paths, rgba, current_cels, batch=layer_names is not None)
 
-        preview_targets: list[tuple[LayerPath | None, bytes | None]] = []
-        if preview_mode != "layer":
-            preview_targets.append((None, rgba))
-        if preview_mode != "composite":
-            preview_targets.extend((layer.layer_name, raw) for layer, raw in zip(sample.layers, cel_rgba, strict=True))
-
-        extra_views: tuple[PreviewView, ...] = tuple(options.diagnostic_views or ())
-        if options.tile_preview:
-            extra_views += ("tile",)
-        layouts = plan_frame_preview(
-            size, scale=options.preview_scale, backgrounds=request.backgrounds, show_grid=options.show_grid,
-            origin=(selected.x, selected.y), thumbnails=options.thumbnail_sizes, image_count=len(preview_targets),
-            extra_views=extra_views,
-        )
         targets: list[tuple[PreviewView, LayerPath | None, bytes | None]] = [
             ("color", path, raw) for path, raw in preview_targets
         ]
         for layer_path, raw in preview_targets:
-            targets.extend((view, layer_path, raw) for view in extra_views)
+            targets.extend((view, layer_path, raw) for view in layouts if view != "color")
         images: list[bytes] = []
         for index, (view, layer_path, raw) in enumerate(targets):
             layout = layouts[view]

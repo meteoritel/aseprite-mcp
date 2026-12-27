@@ -258,7 +258,7 @@ def test_edit_review_reports_saved_result_and_recovers_inline_budget_retry_over_
         assert Path(unchanged["review"]["saved_preview_png"]) == saved and saved.is_file()
 
         seed = {"layer_name": "ink", "frame_index": 1, "rows": ["X"], "palette": {"X": "#ff0000"}}
-        invoke("create_canvas", filename=str(wide), width=144, height=54, initial_layers=["ink"])
+        invoke("create_canvas", filename=str(wide), width=256, height=54, initial_layers=["ink"])
         after_write = invoke_doc("draw_sprite_maps", filename=str(project), maps=[seed], review={"frame_index": 2})
         assert after_write["data"]["write_status"] == "committed"
         assert "out of range" in after_write["data"]["review"]["error"]
@@ -314,6 +314,53 @@ def test_edit_review_reports_saved_result_and_recovers_inline_budget_retry_over_
             "changed_bounds": {"x": 10, "y": 5, "width": 2, "height": 2},
         }
         assert digest(wide) == committed_digest
+
+        no_fit = invoke_doc("draw_sprite_maps", filename=str(wide), frame_index=1,
+                            maps=[{"layer_name": "ink", "rows": ["B"], "palette": {"B": "#0000ff"}}],
+                            review={"frame_index": 1, "region": {"width": 2001, "height": 1}})
+        assert no_fit["data"]["write_status"] == "committed"
+        crop, = no_fit["next"]
+        assert crop["tool"] == "review_frame" and crop["missing_args"] == ["region"]
+        assert not {"before_id", "region"} & crop["args"].keys()
+        assert invoke("review_frame", **crop["args"], region={"width": 16, "height": 16})["preview_scale"] == 8
+
+
+def test_native_quality_limits_on_composite_and_cel_with_implicit_canvas(tmp_path):
+    path = str(tmp_path / "quality.aseprite")
+    with connected_server() as (send, receive):
+        def invoke(tool, **arguments):
+            result = call(send, receive, tool, arguments)
+            assert not result["isError"], result
+            return result["structuredContent"]
+
+        invoke("create_canvas", filename=path, width=512, height=512, initial_layers=["ink"])
+        invoke("add_frames", count=1)
+        receipt = invoke("draw_sprite_maps", frame_index=1, palette={"A": "#ffaa0080"}, maps=[
+            {"layer_name": "ink", "x": 255, "y": 255, "rows": ["AA", "AA"]},
+            {"layer_name": "ink", "frame_index": 2, "rows": ["A"]},
+        ])
+        assert [p["frame_index"] for p in receipt["data"]["patches"]] == [1, 2]
+        for layer in (None, ["ink"]):
+            source = {"filename": path, "frame_index": 1, "layer_name": layer}
+            request = {"name": "inspect_pixel_quality", "arguments": source}
+            failed = call(send, receive, "call_tool", request)
+            assert failed["isError"]
+            message = failed["content"][0]["text"]
+            assert "512x512 (262144 pixels)" in message and "65536" in message
+            crop = json.loads(message.split("region=", 1)[1].split(" ", 1)[0])
+            local = invoke("call_tool", name=request["name"], arguments={**source, "region": crop})
+            assert local["data"]["alpha"]["semi_transparent"] == 1
+            doc = invoke("call_tool", name=request["name"], arguments={**source, "checks": ["alpha", "components"]})
+            assert doc["data"]["alpha"]["semi_transparent"] == 4
+            assert doc["data"]["components"]["largest_area"] == 4
+            oversized = {**source, "checks": ["alpha"], "region": {"width": 262145, "height": 1}}
+            over = call(send, receive, "call_tool", {"name": request["name"], "arguments": oversized})
+            assert over["isError"] and "262145x1 (262145 pixels)" in over["content"][0]["text"]
+            preview, = doc["next"]
+            if layer:
+                assert preview["missing_args"] == ["region"] and "region" not in preview["args"]
+                preview["args"]["region"] = {"x": 250, "y": 250, "width": 12, "height": 12}
+            assert invoke(preview["tool"], **preview["args"])["data"]["frame"] == 1
 
 
 def test_edit_review_uses_the_committed_version_and_pins_implicit_target(tmp_path):
@@ -550,9 +597,9 @@ def test_review_backgrounds_diagnostics_quality_next_and_persistent_preview(tmp_
             "review_frame", filename=str(icon), frame_index=1, preview_scale="auto",
             thumbnail_sizes=["native", 32, 64, 128], backgrounds=["mc_dark", "mc_slot", "light", "checker"],
         )
-        assert compact["preview_scale"] == 4
+        assert compact["preview_scale"] == 6
         with Image.open(BytesIO(b64decode(images[0]["data"]))) as strip:
-            assert strip.size == (1064, 423)
+            assert strip.size == (1576, 551)
 
         diag, diag_imgs = invoke(
             "review_frame", filename=str(icon), frame_index=1, region={"x": 0, "y": 0, "width": 2, "height": 1},

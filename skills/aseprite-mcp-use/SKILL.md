@@ -39,11 +39,14 @@ Use absolute paths unless `ASEPRITE_MCP_WORKSPACE` is set. Pass explicit paths f
 
 Frames start at 1. Use exact `layers[].path` arrays and reuse `region` objects with `x`, `y`, `width` and `height`. Omit `region` to filter a whole cel.
 
-`create_slice` preserves fixed padding. `create_group_slices` uses visible bounds. Set `maps[].slice_name` in `draw_sprite_maps` or `slice_name` in `draw_geometry`, `outline_cel` and `drop_shadow` for local coordinates and clipping. Check `outside_slice`. Other drawing tools use canvas coordinates.
+`create_slice` preserves fixed padding. `create_group_slices` uses visible bounds. Set `maps[].slice_name` in `draw_sprite_maps` or `slice_name` in `draw_geometry`, `outline_cel` and `drop_shadow` for local coordinates and clipping. Other drawing tools use canvas coordinates.
 
 ## Read-only review
 
-Use `review_frame` for the visible composite or `preview_mode="layer"` for raw cels. To change visibility for subset comparisons, work on a `copy_sprite` copy. Use `preview_scale="auto"` or 1–8 for frame and inline previews. Use `save_preview_to` for persistent output.
+Use `review_frame` for the visible composite or `preview_mode="layer"` for raw cels. To change visibility for subset comparisons, work on a `copy_sprite` copy. Use `save_preview_to` for persistent output.
+
+- For visual checks set `grid_mode="none"`. Frame and inline previews default to `preview_scale="auto"` (largest fitting integer 1–8). A fixed integer requests that exact scale. The combined limit is 1,048,576 pixels across all output images. Auto, diagnostic and tiled layouts also observe a 2,000 px longest edge.
+- For exact Alpha or connectivity checks up to 512×512, use [pixel quality checks](references/pixel-art-craft.md) with `checks=["alpha","components"]`. The preview scale does not affect measurements.
 
 - `get_palette` reads stored colors. `get_color_stats` counts visible colors. `extract_palette` replaces a native project's stored palette.
 - External PNG, BMP and WebP images open read-only on frame 1. Use `import_image_as_layer` to bring a raster into an RGB project.
@@ -72,10 +75,12 @@ Requires existing source files; replace `<local_cjk_font_from_list_text_fonts>` 
 
 ## Grid edits
 
+- Set `frame_index` once at the top level or on every map. Per-map values override the shared frame. A frame in `review` only selects the preview.
 - A project palette is an ordered color list. A drawing palette maps characters to colors. Each map's palette replaces the batch palette. Keep each readback's palette with its rows. To share a palette, pass the first read's palette to the next `get_sprite_map` and use the extended result.
 - `review_frame` defaults to `grid_mode="full"`. Request a small region and a specific layer for an editable grid. Copy a non-null `cel.edit` and preserve unchanged pixels in the rectangle. Its `erase_transparent=true` makes `.` clear pixels. New maps default to preserving pixels under `.`.
 - For comparison, save `snapshot_id` and reuse it as `before_id` in the same session, file, frame and region with a subset of the sampled layers. Capture a fresh baseline if it expires.
-- Inline `review` defaults to `grid_mode="none"`. Check `write_status` and `patches`. After a committed edit with a preview error, retry only `review_frame` with the suggested scale.
+- Read `data.write_status` and `data.patches[i].outside_slice` from the structured result. `get_sprite_info` reports dimensions, color mode, frames, durations, layers and tags; keep the source path separately.
+- Inline `review` defaults to `grid_mode="none"`. After a committed edit, retry only `review_frame` at the suggested scale. If even 1× fails, split views or shrink the region and take a fresh baseline.
 
 ## Core request templates
 
@@ -86,7 +91,7 @@ Requires an existing `.aseprite` project with frame 1 (creates top-level `"base"
 **Example (`draw_sprite_maps`)**:
 
 ```json
-{"filename": "D:/art/hero.aseprite", "palette": {"A": "#8B5A2B", "B": "#F2C48D"}, "sync_palette": true, "maps": [{"layer_name": "base", "frame_index": 1, "x": 0, "y": 0, "rows": [".AA.", "ABBA"]}]}
+{"filename": "D:/art/hero.aseprite", "frame_index": 1, "palette": {"A": "#8B5A2B", "B": "#F2C48D"}, "sync_palette": true, "maps": [{"layer_name": "base", "x": 0, "y": 0, "rows": [".AA.", "ABBA"]}]}
 ```
 
 Requires an existing `["base"]` cel on frame 1 (clears a 3×2 rectangle at `(4, 3)`):

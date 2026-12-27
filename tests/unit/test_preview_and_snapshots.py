@@ -8,16 +8,54 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from aseprite_mcp.core import review_snapshots
 from aseprite_mcp.core.contracts import Region
+from aseprite_mcp.core.preview_render import PreviewBudgetError, plan_frame_preview
 from aseprite_mcp.core.review_snapshots import ReviewBaseline, ReviewSnapshots
+from aseprite_mcp.core.sheets import parse_backgrounds
 from aseprite_mcp.tools import review
 from support import failure, payload, run
 
 pytestmark = pytest.mark.unit
 
 
+def test_default_scale_keeps_wide_backgrounds_and_diagnostics_at_8x(tmp_path):
+    strip = tmp_path / "strip.png"
+    Image.new("RGBA", (96, 16), "#cc8844").save(strip)
+    result = run(review.review_frame(
+        filename=str(strip), frame_index=1, grid_mode="none", thumbnail_sizes=["native"],
+        diagnostic_views=["grayscale", "silhouette"], backgrounds=["mc_dark", "mc_slot"],
+    ))
+    assert result.data.preview_scale == 8
+    assert [p.view for p in result.data.previews] == ["color", "grayscale", "silhouette"]
+    assert [Image.open(BytesIO(png)).size for png in result.pngs] == [(1560, 194), (1560, 157), (1560, 157)]
+
+
+def test_preview_bounds_are_inclusive_and_report_only_active_constraints():
+    def plan(size, scale="auto", targets=1):
+        return plan_frame_preview(size, scale=scale, backgrounds=parse_backgrounds(None), show_grid=False,
+                                  origin=(0, 0), thumbnails=None, image_count=targets, extra_views=())
+
+    assert plan((2000, 1))["color"].scale == 1
+    assert plan((512, 512), targets=4)["color"].scale == 1
+    assert plan((200, 200))["color"].scale == 5
+    for size, scale, edge, pixels in [
+        ((2001, 1), "auto", True, False),
+        ((1024, 1025), "auto", False, True),
+        ((2001, 525), "auto", True, True),
+        ((2001, 525), 1, False, True),
+    ]:
+        with pytest.raises(PreviewBudgetError) as error:
+            plan(size, scale)
+        assert error.value.metrics["edge_exceeded"] is edge
+        assert error.value.metrics["pixels_exceeded"] is pixels
+        assert ("max_edge=2000" in str(error.value)) is edge
+        assert ("max_pixels=1048576" in str(error.value)) is pixels
+        assert error.value.metrics["retry_preview_scale"] is None
+        assert "Even 1x" in str(error.value)
+
+
 def test_preview_budget_returns_one_scale_retry_and_preserves_3x_layout_on_external_png(tmp_path):
     wide_png = tmp_path / "wide.png"
-    source = Image.new("RGBA", (144, 54), (0, 0, 0, 0))
+    source = Image.new("RGBA", (256, 54), (0, 0, 0, 0))
     source.putpixel((0, 0), (255, 0, 0, 255))
     source.save(wide_png)
 
@@ -30,7 +68,8 @@ def test_preview_budget_returns_one_scale_retry_and_preserves_3x_layout_on_exter
         "show_grid": False,
     }
     message = failure(review.review_frame(**options, preview_scale=4))
-    assert "preview_scale=3" in message and "1176" in message
+    assert "preview_scale=3" in message and "2072" in message
+    assert "max_edge=2000" in message and "max_pixels" not in message
 
     retried_call = run(review.review_frame(**options, preview_scale=3))
     retried = payload(retried_call)
@@ -39,8 +78,7 @@ def test_preview_budget_returns_one_scale_retry_and_preserves_3x_layout_on_exter
     image_blocks = retried_call.pngs
     assert len(image_blocks) == 2
     with Image.open(BytesIO(image_blocks[0])) as color_strip:
-        # 2 columns of (144*3)=432px panels + 3*8px padding = 888px wide; 8+13+162+8 = 191px tall.
-        assert color_strip.size == (888, 191)
+        assert color_strip.size == (1560, 191)
         assert color_strip.getpixel((8, 21)) == (255, 0, 0, 255)
 
     single_view = payload(run(review.review_frame(

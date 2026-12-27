@@ -125,7 +125,7 @@ class SpriteMapEdit(SpriteMapFields):
 class BatchSpriteMapEdit(SpriteMapFields):
     frame_index: FrameIndex | None = Field(
         default=None,
-        description="1-based frame index; inherits top-level frame_index when omitted.",
+        description="Overrides the shared 1-based frame_index. Required on every map without a shared frame_index.",
     )
     slice_name: NonEmptyStr | None = Field(default=None, description="Origin and clip to this slice. x/y become slice-local.")
     palette: Palette | None = Field(default=None, description="Palette for this map. When omitted, use the batch palette. An explicit palette replaces it entirely.")
@@ -324,6 +324,13 @@ class ContractValidationPayload(ContractModel):
     issues: list[ContractValidationIssue]
 
 
+class _ToolFailure(ToolError):
+    def __init__(self, tool: str, detail: str):
+        super().__init__(f"Error executing tool {tool}: {detail}")
+        self.tool = tool
+        self.detail = detail
+
+
 class ContractValidationError(ToolError):
     """Structured pre-write argument validation error carrying write_status='not_started'."""
 
@@ -465,7 +472,7 @@ class ContractTool(Tool):
         except (MCPError, ContractValidationError):
             raise
         except (ValueError, ToolError) as exc:
-            raise ToolError(f"Error executing tool {self.name}: {exc}") from exc
+            raise _ToolFailure(self.name, str(exc)) from exc
         except Exception as exc:
             raise UnexpectedToolError(f"Error executing tool {self.name}") from exc
 
@@ -477,7 +484,9 @@ class ContractTool(Tool):
             raise
         except (UnexpectedToolError, UnexpectedResourceError) as exc:
             raise UnexpectedToolError(f"Error executing tool {self.name}: {exc}") from exc
+        except _ToolFailure as exc:
+            raise _ToolFailure(f"{self.name} → {exc.tool}", exc.detail) from exc
         except (ToolError, ResourceError) as exc:
-            raise ToolError(f"Error executing tool {self.name}: {exc}") from exc
+            raise _ToolFailure(self.name, str(exc)) from exc
         except Exception as exc:
             raise UnexpectedToolError(f"Error executing tool {self.name}") from exc

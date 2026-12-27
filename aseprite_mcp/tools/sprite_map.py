@@ -50,7 +50,7 @@ async def draw_sprite_maps(
     review: EditReview | None = None,
     ctx: Context[Session] | None = None,
 ) -> ToolOutput[SpriteMapReceipt | ReviewedMapEdit]:
-    """Draw ordered character-grid maps across layers/frames in one atomic commit.
+    """Draw grids atomically. Set frame_index at the top level or on every map.
 
     Transparent cells (`.`) skip by default; set `erase_transparent=True` to erase.
     A map's own `palette` replaces the batch `palette` instead of merging.
@@ -58,8 +58,8 @@ async def draw_sprite_maps(
 
     Args:
         filename: Project (defaults to active). Explicit targets become active on success, including unchanged batches.
-        maps: Ordered grid edits; target frames must exist. New top-level layers follow first occurrence.
-        frame_index: Shared 1-based frame index for maps that omit frame_index.
+        maps: Ordered edits on existing frames. Each map needs frame_index unless shared. New layers follow first occurrence.
+        frame_index: Shared 1-based frame, required unless every map has its own. Per-map values override it.
         palette: Shared mapping for maps without their own palette.
         sync_palette: Save used palette colors into the project palette (default False).
         review: Optional inline review (scale 1-8 or 'auto'). On post-write failure, retry review_frame only.

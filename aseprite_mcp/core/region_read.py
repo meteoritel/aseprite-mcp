@@ -11,9 +11,15 @@ MAX_REGION_BYTES = 16 * 1024 * 1024
 MAX_REGION_PIXELS = MAX_REGION_BYTES // 4
 
 
+class RegionBudgetError(ToolError):
+    def __init__(self, region: Region):
+        super().__init__("Pixel region exceeds the read budget. Choose a smaller region.")
+        self.region = region
+
+
 def check_region_budget(region: Region, max_pixels: int) -> None:
     if region.width * region.height > max_pixels:
-        raise ToolError("Pixel region exceeds the read budget. Choose a smaller region.")
+        raise RegionBudgetError(region)
 
 
 def read_region_rgba(filename: Path, region: Region) -> bytes:

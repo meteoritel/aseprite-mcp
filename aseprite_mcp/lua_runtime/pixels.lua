@@ -72,6 +72,7 @@ function pixels.sample_cels(args)
         if cel then populated = populated + 1 end
     end
     if area * math.max(1, populated) > args.max_pixels then
+        if margin == 0 and args.start_frame == last_frame then return {oversized_region = region} end
         error("Cel samples exceed the pixel budget. Choose a smaller region or frame range.")
     end
     for offset, exists in ipairs(frames) do

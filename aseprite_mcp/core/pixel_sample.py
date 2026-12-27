@@ -10,7 +10,7 @@ from pydantic import Field
 
 from .contracts import ContractModel, LayerPath, LayerRef, Region
 from .operations import run_operation
-from .region_read import MAX_REGION_PIXELS, check_region_budget, read_region_rgba
+from .region_read import MAX_REGION_PIXELS, RegionBudgetError, check_region_budget, read_region_rgba
 
 MAX_LAYER_REVIEW_PIXELS = 65_536
 
@@ -23,6 +23,10 @@ class LayerSample(ContractModel):
 class ReviewSample(ContractModel):
     region: Region
     layers: list[LayerSample] = Field(default_factory=list)
+
+
+class _OversizedRegion(ContractModel):
+    oversized_region: Region
 
 
 class _CelSampleMetadata(ContractModel):
@@ -52,7 +56,9 @@ async def sample_cels(
             "directory": staging, "layer_name": layer_name, "start_frame": start_frame,
             "end_frame": end_frame, "region": region.model_dump() if region is not None else None,
             "max_pixels": max_pixels, "margin": margin,
-        }, _CelSampleMetadata, filename=filename)
+        }, _CelSampleMetadata | _OversizedRegion, filename=filename)
+        if isinstance(metadata, _OversizedRegion):
+            raise RegionBudgetError(metadata.oversized_region)
         if region is not None and metadata.region != region:
             raise ToolError("Aseprite returned an unexpected cel region")
         if metadata.sampled_region != _with_margin(metadata.region, margin):
@@ -110,5 +116,7 @@ async def sample_frame(
     with tempfile.TemporaryDirectory(prefix="aseprite-frame-sample-") as staging:
         directory = Path(staging)
         arguments = review_sample_arguments(frame_index, region, refs, directory, max_pixels=max_pixels)
-        sample = await run_operation("sample_frame", arguments, ReviewSample, filename=filename)
+        sample = await run_operation("sample_frame", arguments, ReviewSample | _OversizedRegion, filename=filename)
+        if isinstance(sample, _OversizedRegion):
+            raise RegionBudgetError(sample.oversized_region)
         return read_frame_sample(sample, directory, region, len(refs))

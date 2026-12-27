@@ -53,7 +53,7 @@ from ..core.minecraft.version import DEFAULT_MINECRAFT_VERSION, resolve_minecraf
 from ..core.operations import run_operation
 from ..core.pixel_metrics import Coordinate, SeamReport
 from ..core.preview_render import (
-    DEFAULT_PREVIEW_SCALE, LayoutAdjustmentReason, PreviewScale, SheetOverflowPolicy, SheetScale, ThumbnailSize,
+    LayoutAdjustmentReason, PreviewScale, SheetOverflowPolicy, SheetScale, ThumbnailSize,
     measure_sheet_titles, plan_contact_sheet,
 )
 from ..core.region_read import MAX_REGION_PIXELS
@@ -596,7 +596,7 @@ async def review_frame(
     layer_names: ReviewLayers | None = None,
     preview_mode: PreviewMode = "composite",
     backgrounds: ReviewBackgrounds | None = None,
-    preview_scale: PreviewScale = DEFAULT_PREVIEW_SCALE,
+    preview_scale: PreviewScale = "auto",
     thumbnail_sizes: list[ThumbnailSize] | None = None,
     diagnostic_views: DiagnosticViews | None = None,
     tile_preview: bool = False,
@@ -620,7 +620,6 @@ async def review_frame(
         layer_names: RGB image layers read in request order.
         preview_mode: 'composite', 'layer' (raw selected cels), or 'both'.
         backgrounds: 1-6 backgrounds ('transparent', 'checker', presets dark/light/mc_hud/mc_slot/mc_slot_frame/mc_dark, or #RRGGBB).
-        preview_scale: Inline scale 1-8 (default 8) or 'auto'. Use review_contact_sheet for 1-16x.
         thumbnail_sizes: Optional shrunk rows ('native' or longest edge px).
         diagnostic_views: Optional 'silhouette' / 'grayscale' views.
         tile_preview: Append a 3x3 repeat on the first background.

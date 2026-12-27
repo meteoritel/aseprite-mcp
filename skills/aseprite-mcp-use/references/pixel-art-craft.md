@@ -60,6 +60,15 @@ Requires an existing `.aseprite` project with frame 1:
 
 - **Contrast backgrounds**: Add `backgrounds` to `review_frame` with the actual scene color (`#RRGGBB` or preset), a contrasting dark/light background, and `"checker"` whenever transparency matters. If a contour segment disappears against a background, adjust only the border value contrast along that segment.
 - **Interpreting `inspect_pixel_quality`** (default `checks=["alpha", "isolated", "outline"]`):
+  - Omitting `region` scans the whole canvas. Width × height includes transparent padding. The limit is 262,144 pixels for `alpha`, `components` or both alone; 65,536 for all other combinations. `sample_limit` limits returned details, not work. A suggested region is local: do not add component counts across crops.
+  - For independent images, keep each result even if another call fails. In a JavaScript MCP client, pass explicit paths in `filenames` and pair each outcome with its source:
+
+```js
+const outcomes = await Promise.allSettled(filenames.map(filename => tools.mcp__aseprite__call_tool({
+  name: "inspect_pixel_quality", arguments: {filename, checks: ["alpha", "components"], sample_limit: 4}
+})))
+const inspections = outcomes.map((outcome, i) => ({filename: filenames[i], outcome}))
+```
 
 Requires an existing `.aseprite` project or external raster image at frame 1:
 

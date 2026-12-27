@@ -7,7 +7,7 @@ from aseprite_mcp.core import state
 from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.core.contracts import Region
 from aseprite_mcp.tools import analysis, native_fx, quality, review, sprite_map
-from support import digest, payload, run
+from support import digest, failure, payload, run
 
 pytestmark = pytest.mark.unit
 
@@ -24,6 +24,38 @@ def _decode_map_pixels(grid: dict) -> dict[tuple[int, int], tuple[int, int, int,
                     raw_hex += "ff"
                 decoded[(col_idx, row_idx)] = tuple(bytes.fromhex(raw_hex))
     return decoded
+
+
+@pytest.mark.parametrize("checks,limit", [
+    (None, 65_536), (["alpha", "outline"], 65_536), (["components", "luminance"], 65_536),
+    (["alpha"], 262_144), (["components"], 262_144), (["components", "alpha"], 262_144),
+])
+def test_quality_area_includes_padding_but_not_sample_limit(tmp_path, checks, limit):
+    path = tmp_path / "pixel.png"
+    Image.new("RGBA", (1, 1), "#ffffff80").save(path)
+    options = {"filename": str(path), "checks": checks, "sample_limit": 0}
+    region = Region(x=-1, width=limit, height=1)
+    report = run(quality.inspect_pixel_quality(**options, region=region)).data
+    assert report.region == region
+    if report.alpha:
+        assert report.alpha.semi_transparent == 1 and report.alpha.samples == []
+    message = failure(quality.inspect_pixel_quality(**options, region=Region(x=-1, width=limit + 1, height=1)))
+    assert f"{limit + 1}x1" in message and f"of {limit} pixels" in message
+    assert f"region={region.model_dump_json()}" in message
+
+
+@pytest.mark.parametrize("orientation", ["vertical", "horizontal"])
+def test_suggested_quality_crop_preserves_half_pixel_symmetry_axis(tmp_path, orientation):
+    path = tmp_path / "asymmetric.png"
+    Image.new("RGBA", (512, 512)).save(path)
+    axis = quality.SymmetryAxis(orientation=orientation, coordinate=399.5)
+    options = {"filename": str(path), "checks": ["symmetry"], "symmetry_axis": axis}
+    message = failure(quality.inspect_pixel_quality(**options))
+    crop = Region.model_validate_json(message.split("region=", 1)[1].split(" ", 1)[0])
+    assert crop.width * crop.height == 65_536
+    assert run(quality.inspect_pixel_quality(**options, region=crop)).data.symmetry.axis == axis
+    outside = Region(x=500, y=500, width=512, height=512)
+    assert "outside the sampled region" in failure(quality.inspect_pixel_quality(**options, region=outside))
 
 
 def test_review_region_roundtrips_into_get_sprite_map_against_hardcoded_asymmetric_oracle(tmp_path):

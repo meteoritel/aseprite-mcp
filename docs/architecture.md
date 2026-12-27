@@ -44,7 +44,7 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 - [原生编辑](../aseprite_mcp/core/editing.py) 在工作副本上执行，验证后发布。网格绘制按输入顺序应用补丁，仅在最终状态变化时保存。网格、几何、描边和投影可按命名切片转换坐标并裁切写入。
 - [时间轴](../aseprite_mcp/lua_runtime/timeline.lua) 按图层路径合并工程或映射源帧。合并时核对每帧可见合成。复制时只修改映射范围内的目标 cel。
-- [帧审阅](../aseprite_mcp/core/frame_review.py) 从原生批处理或外部栅格读取合成与所选 cel。[像素度量](../aseprite_mcp/core/pixel_metrics.py) 和会话快照使用原始样本。[预览布局](../aseprite_mcp/core/preview_render.py) 与 Minecraft 视图共享[背景、字体和分页预算](../aseprite_mcp/core/sheets.py)。
+- [帧审阅](../aseprite_mcp/core/frame_review.py) 从原生批处理或外部栅格读取合成与所选 cel。[像素度量](../aseprite_mcp/core/pixel_metrics.py) 和会话快照使用原始样本。[预览布局](../aseprite_mcp/core/preview_render.py) 与 Minecraft 视图共享[背景和字体](../aseprite_mcp/core/sheets.py)，帧预览、联系表和 Minecraft 分页分别按各自的预算排版。
 - 网格编辑与托管 Lua 可在同一批处理中采样暂存结果。Python 在确认发布状态后生成审阅回执。提交后预览失败时保留写入结果，按回执提示单独重试审阅。
 
 ## Minecraft 与静态交付
