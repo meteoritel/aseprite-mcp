@@ -1,17 +1,155 @@
 import asyncio
+from dataclasses import dataclass
+import os
+from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import tempfile
-import os
 from weakref import WeakKeyDictionary
 import dotenv
 
 from anyio import CancelScope
 from mcp.server.mcpserver.exceptions import ToolError
 
-_ENV_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
-dotenv.load_dotenv(dotenv_path=_ENV_PATH)
+ASEPRITE_PATH_ENV_VAR = "ASEPRITE_PATH"
+_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+
+
+def _load_repo_dotenv(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    before = set(os.environ)
+    dotenv.load_dotenv(dotenv_path=path)
+    return {key: os.environ[key] for key in set(os.environ) - before}
+
+
+_DOTENV_LOADED = _load_repo_dotenv(_ENV_PATH)
+
+
+def env_var_source(var_name: str) -> str | None:
+    """Return where a non-blank environment variable came from: '.env', 'env', or None."""
+    value = os.getenv(var_name)
+    if value is None or not value.strip():
+        return None
+    if _DOTENV_LOADED.get(var_name) == value:
+        return ".env"
+    return "env"
+
+
+def validate_env_path(var_name: str, value: str) -> str:
+    """Fail fast when an environment path contains ASCII control characters (e.g. .env \\a escape)."""
+    if any(ord(ch) < 32 for ch in value):
+        raise ToolError(
+            f"Invalid {var_name} containing control characters ({value!r}). "
+            "In .env on Windows, do not wrap backslash paths in double quotes; "
+            "remove quotes or use forward slashes (e.g. C:/Program Files/Aseprite/aseprite.exe)."
+        )
+    return value
+
+
+def _steam_library_roots(steam_dir: Path) -> list[Path]:
+    roots = [steam_dir]
+    vdf_path = steam_dir / "steamapps" / "libraryfolders.vdf"
+    try:
+        content = vdf_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return roots
+    for raw in re.findall(r'"path"\s+"([^"]+)"', content):
+        candidate = Path(raw.replace("\\\\", "\\"))
+        if candidate not in roots:
+            roots.append(candidate)
+    return roots
+
+
+def _standard_aseprite_paths() -> list[Path]:
+    """Return common platform install paths for Aseprite when ASEPRITE_PATH is unset."""
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path) -> None:
+        key = os.path.normcase(str(path))
+        if key not in seen:
+            seen.add(key)
+            candidates.append(path)
+
+    if os.name == "nt":
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+            base = os.getenv(env_key)
+            if not base:
+                continue
+            root = Path(base)
+            add(root / "Aseprite" / "Aseprite.exe")
+            for library in _steam_library_roots(root / "Steam"):
+                add(library / "steamapps" / "common" / "Aseprite" / "Aseprite.exe")
+        local_app_data = os.getenv("LOCALAPPDATA")
+        if local_app_data:
+            add(Path(local_app_data) / "Programs" / "Aseprite" / "Aseprite.exe")
+        add(Path.home() / "scoop" / "apps" / "aseprite" / "current" / "Aseprite.exe")
+    elif sys.platform == "darwin":
+        add(Path("/Applications/Aseprite.app/Contents/MacOS/aseprite"))
+        add(Path.home() / "Applications/Aseprite.app/Contents/MacOS/aseprite")
+        add(
+            Path.home()
+            / "Library/Application Support/Steam/steamapps/common/Aseprite/Aseprite.app/Contents/MacOS/aseprite"
+        )
+    else:
+        for steam_root in (Path.home() / ".local/share/Steam", Path.home() / ".steam/steam"):
+            for library in _steam_library_roots(steam_root):
+                add(library / "steamapps/common/Aseprite/aseprite")
+
+    return candidates
+
+
+@dataclass(frozen=True, slots=True)
+class AsepriteLocation:
+    executable: str | None
+    source: str
+    configured: str | None = None
+
+
+def resolve_aseprite_executable(configured: str | None = None) -> AsepriteLocation:
+    """Resolve Aseprite executable: explicit arg/env/.env > PATH > standard install paths."""
+    if configured is not None:
+        raw = configured.strip()
+        source = "arg"
+        if not raw:
+            return AsepriteLocation(executable=None, source=source, configured=configured)
+    else:
+        env_value = os.getenv(ASEPRITE_PATH_ENV_VAR)
+        if env_value is not None and env_value.strip():
+            raw = env_value.strip()
+            source = env_var_source(ASEPRITE_PATH_ENV_VAR) or "env"
+        else:
+            raw = None
+            source = "missing"
+
+    if raw is not None:
+        validate_env_path(ASEPRITE_PATH_ENV_VAR, raw)
+        expanded = os.path.expanduser(raw)
+        resolved = shutil.which(expanded)
+        if resolved is None:
+            path = Path(expanded)
+            if path.is_dir():
+                raise ToolError(
+                    f"{ASEPRITE_PATH_ENV_VAR} points to a directory ({expanded!r}); "
+                    "specify the Aseprite executable file instead."
+                )
+            if path.is_file():
+                resolved = str(path)
+        return AsepriteLocation(executable=resolved, source=source, configured=raw)
+
+    from_path = shutil.which("aseprite")
+    if from_path:
+        return AsepriteLocation(executable=from_path, source="PATH")
+
+    for candidate in _standard_aseprite_paths():
+        if candidate.is_file():
+            return AsepriteLocation(executable=str(candidate), source="auto")
+
+    return AsepriteLocation(executable=None, source="missing")
 
 
 def reject_traversal(path: str) -> str | None:
@@ -99,7 +237,21 @@ class AsepriteCommand:
 
     @staticmethod
     async def _run_command_unbounded(args: list[str]) -> str:
-        cmd = [os.getenv("ASEPRITE_PATH", "aseprite"), *args]
+        try:
+            location = resolve_aseprite_executable()
+        except ToolError as exc:
+            raise ToolError(f"Could not start Aseprite: {exc}") from exc
+        if location.executable is None:
+            if location.configured is not None:
+                raise ToolError(
+                    f"Could not start Aseprite: {ASEPRITE_PATH_ENV_VAR}={location.configured!r} was not found. "
+                    "Verify the path in your MCP client config or repo .env."
+                )
+            raise ToolError(
+                "Could not start Aseprite: executable not found in PATH or standard install locations. "
+                "Set ASEPRITE_PATH in your MCP client config or repo .env, or add Aseprite to PATH."
+            )
+        cmd = [location.executable, *args]
         options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                    if os.name == "nt" else {"start_new_session": True})
         try:

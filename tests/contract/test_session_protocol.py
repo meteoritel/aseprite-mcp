@@ -1,6 +1,7 @@
 """Isolated MCP stdio session contracts: handshake, snapshot isolation, and startup fail-fast."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -132,3 +133,55 @@ def test_startup_reports_a_missing_instructions_file(copied_package_root):
     assert not result.stdout
     assert str(instructions) in result.stderr
     assert "Restore a readable, nonempty UTF-8 instructions.md" in result.stderr
+
+
+def test_installed_server_starts_from_external_cwd_and_preserves_workspace(tmp_path):
+    raster = tmp_path / "relative_target.png"
+    Image.new("RGBA", (2, 2), (20, 40, 60, 255)).save(raster)
+
+    # Launch without PYTHONPATH or ASEPRITE_MCP_WORKSPACE from an unrelated directory.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("PYTHONPATH", "ASEPRITE_MCP_WORKSPACE", "ASERITE_MCP_WORKSPACE")
+    }
+    env["ASEPRITE_PATH"] = "missing-aseprite"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    requests = [
+        {
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "cwd-test", "version": "1"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "review_frame",
+                "arguments": {"filename": "relative_target.png", "frame_index": 1, "grid_mode": "none"},
+            },
+        },
+    ]
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "aseprite_mcp"],
+        cwd=tmp_path,
+        env=env,
+        input="\n".join(json.dumps(item) for item in requests) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    replies = {msg["id"]: msg for msg in (json.loads(line) for line in result.stdout.splitlines() if line.strip()) if "id" in msg}
+    assert "result" in replies[0]
+    review = replies[1]["result"]
+    assert not review["isError"], review
+    assert Path(review["structuredContent"]["data"]["filename"]).resolve() == raster.resolve()

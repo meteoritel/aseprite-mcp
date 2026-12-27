@@ -17,7 +17,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .commands import reject_traversal
+from .commands import reject_traversal, validate_env_path
 from .image_read import is_raster_image
 
 _active_file: str | None = None
@@ -84,9 +84,11 @@ def get_configured_workspace_dir() -> str | None:
     Checks `ASEPRITE_MCP_WORKSPACE` first and falls back to the legacy
     `ASERITE_MCP_WORKSPACE` spelling for backwards compatibility.
     """
-    workspace = os.getenv(WORKSPACE_ENV_VAR) or os.getenv(LEGACY_WORKSPACE_ENV_VAR)
-    if workspace:
-        return os.path.abspath(os.path.expanduser(workspace))
+    for var_name in (WORKSPACE_ENV_VAR, LEGACY_WORKSPACE_ENV_VAR):
+        workspace = os.getenv(var_name)
+        if workspace and workspace.strip():
+            cleaned = validate_env_path(var_name, workspace.strip())
+            return os.path.abspath(os.path.expanduser(cleaned))
     return None
 
 

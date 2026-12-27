@@ -8,22 +8,14 @@ import pytest
 from aseprite_mcp.tools import animation, canvas, sprite_map
 from support import digest, map_edits, run, verify_aseprite_binary
 
-_VERIFIED_EXE: str | None = None
 
-
-@pytest.fixture(autouse=True)
+@pytest.fixture(scope="session", autouse=True)
 def require_working_aseprite():
-    global _VERIFIED_EXE
-    import os
-
-    current = os.getenv("ASEPRITE_PATH", "aseprite")
-    if _VERIFIED_EXE != current:
-        verify_aseprite_binary(current)
-        _VERIFIED_EXE = current
+    return verify_aseprite_binary()
 
 
 @pytest.fixture(scope="session")
-def master_animated_project(tmp_path_factory):
+def master_animated_project(require_working_aseprite, tmp_path_factory):
     """Build a 4-frame RGB master sprite in minimal batch commits and guard its immutability."""
     directory = tmp_path_factory.mktemp("master-animated")
     master_path = directory / "master_animated.aseprite"
