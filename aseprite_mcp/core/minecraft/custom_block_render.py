@@ -5,14 +5,21 @@ from dataclasses import dataclass
 import math
 from typing import Literal
 
+from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image, ImageDraw
 
+from ..contracts import ContractModel
 from ..preview_render import _draw_bitmap_text, _measure_bitmap_text
-from ..sheets import PAD, ParsedBackground, SheetText, checker_image, grid_pages, sheet_pages
+from ..sheets import (
+    AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS, PAD, ParsedBackground, SheetText, checker_image,
+    grid_pages_with_placements, sheet_pages,
+)
 from .custom_block import FaceUvMapping, ModelPlan
 from .geometry import FaceDirection
 from .model_textures import ModelSource
-from .render import FACE_CAMERAS, OrthoCamera, render_quad_scene, texture_bytes
+from .render import (
+    CORNER_CAMERAS, DEFAULT_MODEL_CORNERS, FACE_CAMERAS, ModelView, OrthoCamera, render_quad_scene, texture_bytes,
+)
 
 _FACE_COLORS: dict[FaceDirection, tuple[int, int, int, int]] = {
     "north": (255, 92, 92, 230),
@@ -27,11 +34,22 @@ _FACE_SHORT: dict[FaceDirection, str] = {
 }
 
 
+class ModelPreviewPanel(ContractModel):
+    view: str
+    label: str
+    background: str | None = None
+    x: int
+    y: int
+    width: int
+    height: int
+
+
 @dataclass(frozen=True, slots=True)
 class ModelPage:
     image: Image.Image
     views: list[str]
     cell_size: int
+    panels: list[ModelPreviewPanel]
     kind: Literal["views", "uv_overlay"] = "views"
 
 
@@ -124,58 +142,148 @@ def _render_uv_pages(plan: ModelPlan, source: ModelSource) -> list[ModelPage]:
     ):
         chunk = panels[group.start:group.stop]
         view_names: list[str] = []
+        panel_boxes: list[ModelPreviewPanel] = []
         cell_size = 0
         for index, (label, panel, size) in enumerate(chunk):
             x = PAD + (index % cols) * (max_w + PAD)
             y = 2 * PAD + line + (index // cols) * (max_h + line + PAD)
             text.draw(sheet, x, y, max_w, line, label)
-            sheet.paste(panel, (x + (max_w - panel.width) // 2, y + line + (max_h - panel.height) // 2))
-            view_names.append(f"uv:{label.split()[0]}")
+            paste_x = x + (max_w - panel.width) // 2
+            paste_y = y + line + (max_h - panel.height) // 2
+            sheet.paste(panel, (paste_x, paste_y))
+            view_id = f"uv:{label.split()[0]}"
+            view_names.append(view_id)
+            panel_boxes.append(ModelPreviewPanel(
+                view=view_id, label=label, background=None,
+                x=paste_x, y=paste_y, width=panel.width, height=panel.height,
+            ))
             cell_size = max(cell_size, size)
-        pages.append(ModelPage(sheet, view_names, cell_size, kind="uv_overlay"))
+        pages.append(ModelPage(sheet, view_names, cell_size, panel_boxes, kind="uv_overlay"))
     return pages
 
 
+def _resolve_model_cameras(
+    views: Sequence[ModelView], include_default_corners: bool,
+) -> list[tuple[ModelView, str, tuple[float, float]]]:
+    ordered: list[ModelView] = list(DEFAULT_MODEL_CORNERS) if include_default_corners else []
+    for view in views:
+        if view not in ordered:
+            ordered.append(view)
+    if not ordered:
+        raise ToolError("include_default_corners=false requires at least one entry in views")
+    resolved: list[tuple[ModelView, str, tuple[float, float]]] = []
+    for view in ordered:
+        if view in CORNER_CAMERAS:
+            label, angles = CORNER_CAMERAS[view]
+            resolved.append((view, label, angles))
+        else:
+            resolved.append((view, view, FACE_CAMERAS[view]))
+    return resolved
+
+
 def render_model_pages(
-    plan: ModelPlan, source: ModelSource, views: list[FaceDirection], backgrounds: list[ParsedBackground],
-    *, uv_overlay: bool = False,
+    plan: ModelPlan,
+    source: ModelSource,
+    views: Sequence[ModelView],
+    backgrounds: list[ParsedBackground],
+    *,
+    include_default_corners: bool = True,
+    bare: bool = False,
+    panel_size: int | None = None,
+    uv_overlay: bool = False,
 ) -> list[ModelPage]:
-    cameras = {"SE / above": (45, 35.264), "NW / below": (-135, -35.264)}
-    cameras.update({view: FACE_CAMERAS[view] for view in views})
+    cameras = _resolve_model_cameras(views, include_default_corners)
     textures = {name: texture_bytes(image) for name, image in source.images.items()}
     opaque, translucent = [], []
-    offsets = []
+    vertices = []
     for element in plan.elements:
         for face in element.faces:
             batch = translucent if source.report.slots[face.slot].render_layer == "translucent" else opaque
             batch.append((face.quad, textures[face.slot]))
-            offsets.extend((x - 8, y - 8, z - 8) for x, y, z in face.quad.vertices)
+            vertices.extend(face.quad.vertices)
 
-    names = list(cameras)
-    renders = {}
+    xs = [pt[0] for pt in vertices]
+    ys = [pt[1] for pt in vertices]
+    zs = [pt[2] for pt in vertices]
+    inside_unit_block = (
+        min(xs) >= 0.0 and max(xs) <= 16.0
+        and min(ys) >= 0.0 and max(ys) <= 16.0
+        and min(zs) >= 0.0 and max(zs) <= 16.0
+    )
+    if inside_unit_block:
+        # Preserve the unit block center for standard single-block geometry.
+        target = (8.0, 8.0, 8.0)
+    else:
+        # Center oversized / multiblock geometry (-16..32) symmetrically on its AABB midpoint.
+        target = ((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0, (min(zs) + max(zs)) / 2.0)
+    offsets = [(x - target[0], y - target[1], z - target[2]) for x, y, z in vertices]
+
+    labels = [label for _, label, _ in cameras]
+    renders: dict[tuple[int, int], Image.Image] = {}
 
     def panel(row: int, column: int, edge: int) -> Image.Image:
-        if column not in renders:
-            camera = OrthoCamera.from_angles(*cameras[names[column]])
-            # Preserve the block center and leave room for protruding elements.
+        key = (column, edge)
+        if key not in renders:
+            _, _, angles = cameras[column]
+            camera = OrthoCamera.from_angles(*angles)
             span = max(abs(math.sumprod(pt, axis)) for pt in offsets for axis in (camera.right, camera.up))
-            renders[column] = render_quad_scene(
-                opaque, translucent_items=translucent, camera=camera, target=(8, 8, 8),
-                width=edge, height=edge, px_per_unit=(edge - 16) / (2 * max(8, span)),
+            renders[key] = render_quad_scene(
+                opaque, translucent_items=translucent, camera=camera, target=target,
+                width=edge, height=edge, px_per_unit=(edge - 16) / (2 * max(8.0, span)),
                 alpha_cutoff=0.1, background=(0, 0, 0, 0),
             )
         canvas = backgrounds[row].image(edge, edge)
-        canvas.alpha_composite(renders[column])
+        canvas.alpha_composite(renders[key])
         return canvas
 
-    shape_name = plan.model_path.name if plan.model_path is not None else (plan.preset or "custom")
-    title = f"Java {plan.version.version}   {shape_name}   {plan.uv_mode}   {source.report.render_layer}"
-    pages = [
-        ModelPage(sheet, names[group.start:group.stop], edge, kind="views")
-        for sheet, group, edge in grid_pages(
-            title, names, [bg.label for bg in backgrounds], SheetText.load(None, 1), panel, preferred=288,
+    preferred = panel_size or 288
+    pages: list[ModelPage] = []
+    if bare:
+        row_count = len(backgrounds)
+        edge = min(
+            preferred,
+            AUTO_PREVIEW_MAX_EDGE // row_count,
+            math.isqrt(AUTO_PREVIEW_MAX_PIXELS // row_count),
         )
-    ]
+        max_cols = min(
+            len(cameras),
+            AUTO_PREVIEW_MAX_EDGE // edge,
+            AUTO_PREVIEW_MAX_PIXELS // (edge * edge * row_count),
+        )
+        for start in range(0, len(cameras), max_cols):
+            group = range(start, min(len(cameras), start + max_cols))
+            sheet = Image.new("RGBA", (len(group) * edge, row_count * edge), (0, 0, 0, 0))
+            panel_boxes: list[ModelPreviewPanel] = []
+            for position, column in enumerate(group):
+                view_id, label, _ = cameras[column]
+                for row, bg in enumerate(backgrounds):
+                    tile_x, tile_y = position * edge, row * edge
+                    sheet.paste(panel(row, column, edge), (tile_x, tile_y))
+                    panel_boxes.append(ModelPreviewPanel(
+                        view=view_id, label=label, background=bg.label,
+                        x=tile_x, y=tile_y, width=edge, height=edge,
+                    ))
+            pages.append(ModelPage(sheet, labels[group.start:group.stop], edge, panel_boxes, kind="views"))
+    else:
+        shape_name = plan.model_path.name if plan.model_path is not None else (plan.preset or "custom")
+        title = f"Java {plan.version.version}   {shape_name}   {plan.uv_mode}   {source.report.render_layer}"
+        for sheet, group, edge, placements in grid_pages_with_placements(
+            title, labels, [bg.label for bg in backgrounds], SheetText.load(None, 1), panel, preferred=preferred,
+        ):
+            panel_boxes = [
+                ModelPreviewPanel(
+                    view=cameras[item.column][0],
+                    label=cameras[item.column][1],
+                    background=backgrounds[item.row].label,
+                    x=item.x,
+                    y=item.y,
+                    width=item.width,
+                    height=item.height,
+                )
+                for item in placements
+            ]
+            pages.append(ModelPage(sheet, labels[group.start:group.stop], edge, panel_boxes, kind="views"))
+
     if uv_overlay:
         pages.extend(_render_uv_pages(plan, source))
     return pages

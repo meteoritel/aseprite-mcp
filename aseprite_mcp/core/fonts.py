@@ -45,6 +45,7 @@ baseline.
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 from dataclasses import dataclass, field
@@ -335,8 +336,26 @@ def _iter_user_fonts():
             yield os.path.splitext(entry)[0], full, "truetype"
 
 
+def _system_font_dirs() -> list[str]:
+    candidates = list(_SYSTEM_FONT_DIRS)
+    windir = os.environ.get("WINDIR")
+    if windir:
+        candidates.append(os.path.join(windir, "Fonts"))
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(os.path.join(local_app_data, "Microsoft", "Windows", "Fonts"))
+    dirs: list[str] = []
+    seen: set[str] = set()
+    for directory in candidates:
+        key = os.path.normcase(os.path.normpath(directory))
+        if key not in seen:
+            seen.add(key)
+            dirs.append(directory)
+    return dirs
+
+
 def _iter_system_fonts():
-    for directory in _SYSTEM_FONT_DIRS:
+    for directory in _system_font_dirs():
         if not os.path.isdir(directory):
             continue
         try:
@@ -361,34 +380,67 @@ def available_fonts() -> list[dict]:
     return found
 
 
+def _suggest_fonts(spec: str) -> list[str]:
+    entries = available_fonts()
+    if not entries:
+        return []
+    target = os.path.basename(spec).lower()
+    target_stem = os.path.splitext(target)[0]
+    by_key: dict[str, dict] = {}
+    for entry in entries:
+        by_key.setdefault(entry["name"].lower(), entry)
+        by_key.setdefault(os.path.basename(entry["path"]).lower(), entry)
+    matched_keys = difflib.get_close_matches(target, by_key.keys(), n=3, cutoff=0.6)
+    if not matched_keys and target_stem != target:
+        matched_keys = difflib.get_close_matches(target_stem, by_key.keys(), n=3, cutoff=0.6)
+    suggestions: list[str] = []
+    seen_paths: set[str] = set()
+    for key in matched_keys:
+        entry = by_key[key]
+        if entry["path"] not in seen_paths:
+            seen_paths.add(entry["path"])
+            suggestions.append(f"{entry['name']} ({entry['path']})")
+    return suggestions
+
+
 _loaded: dict[str, BitmapFont | TrueTypeFont] = {}
 
 
 def load_font(spec: str) -> BitmapFont | TrueTypeFont:
-    """Resolve a font by name, or by path to a font file/bitmap font directory."""
+    """Resolve a font by name, bare filename (e.g. msyh.ttc), or file/bitmap-directory path."""
     if spec in _loaded:
         return _loaded[spec]
 
     path: str | None = None
     kind: str | None = None
+    has_sep = os.path.sep in spec or (os.path.altsep is not None and os.path.altsep in spec)
 
-    if os.path.sep in spec or spec.lower().endswith(_TTF_EXT):
+    if has_sep or spec.lower().endswith(_TTF_EXT):
         expanded = os.path.expanduser(spec)
         if os.path.isdir(expanded) and os.path.exists(os.path.join(expanded, "font.json")):
             path, kind = expanded, "bitmap"
         elif os.path.isfile(expanded):
             path, kind = expanded, "truetype"
 
-    if path is None:
-        for entry in available_fonts():
-            if entry["name"].lower() == spec.lower():
-                path, kind = entry["path"], entry["kind"]
+    if path is None and not has_sep:
+        lower = spec.lower()
+        all_entries = [item for iterator in (_iter_user_fonts(), _iter_system_fonts()) for item in iterator]
+        for _, candidate_path, candidate_kind in all_entries:
+            if os.path.basename(candidate_path).lower() == lower:
+                path, kind = candidate_path, candidate_kind
                 break
+        if path is None:
+            for candidate_name, candidate_path, candidate_kind in all_entries:
+                if candidate_name.lower() == lower:
+                    path, kind = candidate_path, candidate_kind
+                    break
 
     if path is None:
+        suggestions = _suggest_fonts(spec)
+        hint = f" Closest installed fonts: {', '.join(suggestions)}." if suggestions else ""
         raise FontError(
             f"Font '{spec}' not found. Call list_text_fonts to see what is available, "
-            f"or pass a path to a .ttf/.otf file or to a bitmap font directory."
+            f"or pass a path to a .ttf/.otf/.ttc file or to a bitmap font directory.{hint}"
         )
 
     font = BitmapFont(path) if kind == "bitmap" else TrueTypeFont(path)

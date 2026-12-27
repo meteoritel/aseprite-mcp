@@ -5,16 +5,35 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
+from typing import Literal
 
 from PIL import Image
 
 from ..sheets import BACKGROUND_PRESETS
-from .geometry import Quad, Vec3
+from .geometry import FaceDirection, Quad, Vec3
 
 TexturedQuad = tuple[Quad, tuple[bytes, int, int]]
 PANEL_BG = BACKGROUND_PRESETS["dark"]
-FACE_CAMERAS = {"south": (0, 0), "north": (180, 0), "east": (90, 0), "west": (-90, 0),
-                "up": (0, 90), "down": (0, -90)}
+FACE_CAMERAS: dict[FaceDirection, tuple[float, float]] = {
+    "south": (0, 0), "north": (180, 0), "east": (90, 0), "west": (-90, 0),
+    "up": (0, 90), "down": (0, -90),
+}
+CornerView = Literal[
+    "se_above", "sw_above", "ne_above", "nw_above",
+    "se_below", "sw_below", "ne_below", "nw_below",
+]
+ModelView = FaceDirection | CornerView
+CORNER_CAMERAS: dict[CornerView, tuple[str, tuple[float, float]]] = {
+    "se_above": ("SE / above", (45.0, 35.264)),
+    "sw_above": ("SW / above", (-45.0, 35.264)),
+    "ne_above": ("NE / above", (135.0, 35.264)),
+    "nw_above": ("NW / above", (-135.0, 35.264)),
+    "se_below": ("SE / below", (45.0, -35.264)),
+    "sw_below": ("SW / below", (-45.0, -35.264)),
+    "ne_below": ("NE / below", (135.0, -35.264)),
+    "nw_below": ("NW / below", (-135.0, -35.264)),
+}
+DEFAULT_MODEL_CORNERS: tuple[CornerView, ...] = ("se_above", "nw_below")
 
 
 @dataclass(frozen=True, slots=True)

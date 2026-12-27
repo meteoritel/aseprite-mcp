@@ -235,21 +235,44 @@ def lock_model_create(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks(locks)
 
 
+def _model_texture_locks(textures: Mapping[str, Any] | None) -> tuple[ResourceLocks, bool, bool]:
+    if not textures:
+        return [], False, False
+    png_locks: ResourceLocks = []
+    has_native = False
+    all_png = True
+    for binding in textures.values():
+        png_path = getattr(binding, "png_path", None)
+        if png_path is not None:
+            png_locks.append((_canonical_key(png_path, allow_active=False), False))
+        else:
+            all_png = False
+        if getattr(binding, "slice_name", None) is not None or getattr(binding, "group", None) is not None:
+            has_native = True
+    return png_locks, has_native, all_png
+
+
 def lock_model_review(args: Mapping[str, Any]) -> ResourceLocks:
     locks: ResourceLocks = [_preview_lock(args["save_preview_to"])]
     model_path = args.get("model_path")
     filename = args.get("filename", "")
-    textures = args.get("textures")
-    has_native_override = bool(textures) and any(
-        getattr(binding, "slice_name", None) is not None or getattr(binding, "group", None) is not None
-        for binding in textures.values()
-    )
-    if filename or not model_path or has_native_override:
+    png_locks, has_native_override, all_png = _model_texture_locks(args.get("textures"))
+    locks.extend(png_locks)
+    if filename or (not model_path and not all_png) or has_native_override:
         locks.append((_canonical_key(filename), False))
     if model_path:
         locks.append((_canonical_key(model_path, allow_active=False), False))
     for root in args.get("resource_roots") or ():
         locks.append((_canonical_key(root, allow_active=False), False))
+    return _merge_locks(locks)
+
+
+def lock_model_export(args: Mapping[str, Any]) -> ResourceLocks:
+    filename = args.get("filename", "")
+    png_locks, has_native_override, all_png = _model_texture_locks(args.get("textures"))
+    locks: ResourceLocks = list(png_locks)
+    if filename or not all_png or has_native_override:
+        locks.append((_canonical_key(filename), False))
     return _merge_locks(locks)
 
 

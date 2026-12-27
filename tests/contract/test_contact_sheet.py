@@ -93,19 +93,20 @@ def test_per_item_scales_and_whole_sheet_budget(sheet_session, tmp_path):
         assert block.getcolors() == [(256 * height * factor, (width, height, 7, 255))]
 
     options = dict(filenames=paths, backgrounds=["dark", "light"], show_grid=True, labels=["Sample " * 4] * 3)
-    assert "scale=5" in reject(**options, scale=6)
+    assert "scale=12" in reject(**options, scale=13)
     fitted, preview = render(**options, scale="auto")
-    assert fitted["preview_scale"] == 5 and fitted["columns"] == 3
-    assert preview.width * preview.height <= 1_048_576 and max(preview.size) <= 1152
+    assert fitted["preview_scale"] == 12 and fitted["columns"] == 3
+    assert preview.width * preview.height <= 4_194_304 and max(preview.size) <= 2560
     for entry in fitted["entries"]:
         dark, light = entry["content_boxes"]
         assert dark["x"] == light["x"] and dark["y"] < light["y"]
         assert preview.getpixel((dark["x"], dark["y"])) == (entry["width"], entry["height"], 7, 255)
 
     huge = tmp_path / "huge.png"
-    Image.new("RGB", (600, 600)).save(huge)
+    Image.new("RGB", (1300, 1300)).save(huge)
     error = reject(filenames=[str(huge)], scale="auto", backgrounds=["dark", "light"])
     assert "even at 1x" in error and "Split items or backgrounds" in error
+    assert "max_edge=2560" in error and "max_pixels=4194304" in error and "fit_scale" in error
     assert [digest(path) for path in paths] == originals
 
 
@@ -134,19 +135,16 @@ def test_contact_sheet_wrap_reports_reason_and_fit_scale_preserves_columns(sheet
     for row in ("a", "b"):
         for index in range(1, 8):
             path = tmp_path / f"{row}{index}.png"
-            Image.new("RGBA", (16, 16), (30 * index, 80 if row == "a" else 180, 90, 255)).save(path)
+            Image.new("RGBA", (32, 32), (30 * index, 80 if row == "a" else 180, 90, 255)).save(path)
             paths.append(str(path))
 
-    # review_contact_sheet supports up to 12 filenames; reuse 14 slices logic via 12 items with columns=7 -> wraps at scale=12.
-    # Use scale=12, columns=7, backgrounds=["dark"]: width at 7 cols is 1422 > 1152, wraps to 5 cols (1018 <= 1152).
+    # 12 items of 32x32 at scale=12, columns=7: width is ~2766 > 2560, wraps to 6 cols; fit_scale lowers scale.
     twelve = paths[:12]
-    with Image.new("RGBA", (16, 16), (10, 20, 30, 255)) as dummy:
-        pass
     wrapped, wrapped_image = render(filenames=twelve, columns=7, scale=12, backgrounds=["dark"])
-    assert wrapped["columns"] == 5
+    assert wrapped["columns"] == 6
     assert wrapped["requested_columns"] == 7
     assert wrapped["layout_adjustment_reason"] == "max_edge"
-    assert wrapped_image.width <= 1152
+    assert wrapped_image.width <= 2560
 
     aligned, aligned_image = render(
         filenames=twelve, columns=7, scale=12, backgrounds=["dark"], overflow_policy="fit_scale",
@@ -154,12 +152,48 @@ def test_contact_sheet_wrap_reports_reason_and_fit_scale_preserves_columns(sheet
     assert aligned["columns"] == 7
     assert aligned["requested_columns"] == 7
     assert aligned["requested_scale"] == 12
-    assert aligned["preview_scale"] == 9
+    assert aligned["preview_scale"] == 11
     assert aligned["layout_adjustment_reason"] == "max_edge"
-    assert aligned_image.width <= 1152
+    assert aligned_image.width <= 2560
     a_first, b_first = aligned["entries"][0], aligned["entries"][7]
     assert a_first["content_boxes"][0]["x"] == b_first["content_boxes"][0]["x"]
     assert b_first["content_boxes"][0]["y"] > a_first["content_boxes"][0]["y"]
 
     # Confirm invalid overflow_policy is rejected cleanly at contract validation boundary.
     assert "overflow_policy" in reject(filenames=twelve, columns=7, overflow_policy="drop")
+
+
+def test_contact_sheet_large_renders_downscale_and_bare_font_name(sheet_session, tmp_path):
+    render, reject = sheet_session
+    sheets = []
+    for index in range(9):
+        path = tmp_path / f"model-{index}.png"
+        Image.new("RGBA", (983, 376), (40 + index * 20, 90, 140, 255)).save(path)
+        sheets.append(str(path))
+
+    # 4 standard 983x376 model sheets now fit 2x2 at 1x under the 2560 / 4MP contact-sheet budget.
+    quad, quad_img = render(filenames=sheets[:4], columns=2, scale=1, backgrounds=["#22262B"])
+    assert quad["columns"] == 2 and quad["preview_scale"] == 1
+    assert quad_img.width <= 2560 and quad_img.width * quad_img.height <= 4_194_304
+
+    # 9 sheets in 3x3 exceed 2560 at 1x -> fit_scale automatically downscales cleanly below 1x.
+    nine, nine_img = render(
+        filenames=sheets, columns=3, scale=1, backgrounds=["#22262B"], overflow_policy="fit_scale",
+    )
+    assert nine["columns"] == 3
+    assert isinstance(nine["preview_scale"], float) and 0.1 <= nine["preview_scale"] < 1.0
+    assert nine["layout_adjustment_reason"] == "max_edge"
+    assert nine_img.width <= 2560 and nine_img.width * nine_img.height <= 4_194_304
+
+    # Explicit fractional downscale works, while non-integer upscales and show_grid with <1x are rejected.
+    half, _ = render(filenames=sheets[:4], columns=2, scale=0.5, backgrounds=["#22262B"])
+    assert half["preview_scale"] == 0.5
+    assert half["entries"][0]["content_boxes"][0]["width"] == round(983 * 0.5)
+    assert "scale" in reject(filenames=sheets[:2], scale=1.5)
+    assert "scale" in reject(filenames=sheets[:2], scale=5.0)
+    assert "show_grid requires scale >= 1" in reject(filenames=sheets[:2], scale=0.5, show_grid=True)
+
+    # Bare system font filename (e.g. msyh.ttc) resolves without needing the full Windows path.
+    if Path("C:/Windows/Fonts/msyh.ttc").is_file():
+        labeled, _ = render(filenames=sheets[:2], labels=["换鞋凳", "玄关柜"], scale=0.25, label_font="msyh.ttc")
+        assert [entry["display_label"] for entry in labeled["entries"]] == ["换鞋凳", "玄关柜"]

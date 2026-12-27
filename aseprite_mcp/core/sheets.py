@@ -180,10 +180,20 @@ def sheet_pages(
         yield sheet, group, columns
 
 
-def grid_pages(
+@dataclass(frozen=True, slots=True)
+class GridTilePlacement:
+    row: int
+    column: int
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+def grid_pages_with_placements(
     title: str, columns: Sequence[str], rows: Sequence[str], text: SheetText,
     panel: Callable[[int, int, int], Image.Image], *, preferred: int = 192,
-) -> Iterator[tuple[Image.Image, range, int]]:
+) -> Iterator[tuple[Image.Image, range, int, list[GridTilePlacement]]]:
     left = max((text.width(label) for label in rows), default=0) + 2 * PAD
     top = 2 * text.height + 3 * PAD
     edge = min(preferred, (AUTO_PREVIEW_MAX_EDGE - top) // len(rows) - PAD)
@@ -194,10 +204,24 @@ def grid_pages(
     ):
         for row, label in enumerate(rows):
             text.draw(sheet, PAD, top + row * (edge + PAD), left - 2 * PAD, edge, label)
+        placements: list[GridTilePlacement] = []
         for position, column in enumerate(group):
             x = left + position * (cell_width + PAD)
             text.draw(sheet, x, top - text.height - PAD, cell_width, text.height, columns[column])
             for row in range(len(rows)):
                 tile = panel(row, column, edge)
-                sheet.paste(tile, (x + (cell_width - edge) // 2, top + row * (edge + PAD)))
+                tile_x = x + (cell_width - edge) // 2
+                tile_y = top + row * (edge + PAD)
+                sheet.paste(tile, (tile_x, tile_y))
+                placements.append(GridTilePlacement(row, column, tile_x, tile_y, edge, edge))
+        yield sheet, group, edge, placements
+
+
+def grid_pages(
+    title: str, columns: Sequence[str], rows: Sequence[str], text: SheetText,
+    panel: Callable[[int, int, int], Image.Image], *, preferred: int = 192,
+) -> Iterator[tuple[Image.Image, range, int]]:
+    for sheet, group, edge, _ in grid_pages_with_placements(
+        title, columns, rows, text, panel, preferred=preferred,
+    ):
         yield sheet, group, edge

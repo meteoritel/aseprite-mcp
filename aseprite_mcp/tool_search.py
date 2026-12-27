@@ -8,7 +8,9 @@ from typing import Literal
 
 from .tool_catalog import ToolSpec
 
-type MatchKind = Literal["exact", "intent", "ambiguous", "fallback", "browse"]
+type MatchKind = Literal["exact", "intent", "ambiguous", "fallback", "not_found", "browse"]
+
+_TOOL_NAME_QUERY = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 
 _STOP_WORDS = frozenset({
     "a", "an", "and", "at", "by", "for", "from", "in", "into", "is", "of",
@@ -97,6 +99,12 @@ def rank_tools(index: list[SearchEntry], query: str, category: str) -> tuple[Mat
         if name == entry.spec.name:
             return "exact", [entry.spec]
 
+    is_tool_name_query = bool(_TOOL_NAME_QUERY.fullmatch(name))
+    if is_tool_name_query and category:
+        for entry in index:
+            if name == entry.spec.name:
+                return "not_found", [entry.spec]
+
     normalized = _normalize(name)
     tokens = _tokens(normalized)
     export = bool(_EXPORT_INTENT.search(normalized)) and not _READ_INTENT.search(normalized)
@@ -126,6 +134,15 @@ def rank_tools(index: list[SearchEntry], query: str, category: str) -> tuple[Mat
         if export and entry.spec.effect == "write_artifact":
             score += 4
         scored.append(_Match(entry.spec, score, len(hits | context), phrases))
+
+    if is_tool_name_query:
+        if scored:
+            scored.sort(key=attrgetter("score"), reverse=True)
+            top_score = scored[0].score
+            candidates = [match.spec for match in scored if match.score * 3 >= top_score][:5]
+        else:
+            candidates = _fallback(entries, normalized, tokens, read, export)
+        return "not_found", candidates
 
     if not scored:
         return "fallback", _fallback(entries, normalized, tokens, read, export)

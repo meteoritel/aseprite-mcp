@@ -3,6 +3,9 @@
 from pathlib import Path
 from typing import Literal
 
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
 from ..concurrency import reserve_artifacts
 from ..png_encoding import PngEncoding
 from ..static_delivery import Definition, Overwrite, Publication, Texture, deliver_static
@@ -18,7 +21,7 @@ StateMode = Literal["default", "facing"]
 
 class ModelExportReceipt(ModelReport, Publication):
     block_id: str
-    model: str
+    model: str = Field(description="Namespaced Minecraft model resource ID, e.g. 'example:block/window'.")
     model_file: str
     blockstate_file: str
     blockstate: StateMode
@@ -118,6 +121,12 @@ async def deliver_model(
 
     await reserve_artifacts([*paths.values(), model_file, state_file], read_only=dry_run, sidecars=True)
     source = await load_model(filename, plan)
+    destination_paths = {p.resolve() for p in (*paths.values(), model_file, state_file)}
+    for slot_name, slot in source.report.slots.items():
+        if slot.texture_file and Path(slot.texture_file).resolve() in destination_paths:
+            raise ToolError(
+                f"Output path collides with input texture for slot '{slot_name}': {slot.texture_file}"
+            )
     layer = source.report.render_layer
     items: list[Texture | Definition] = [Texture(path, source.images[key]) for key, path in paths.items()]
     items.append(Definition(model_file, model_document(plan, textures, mod_loader, layer)))

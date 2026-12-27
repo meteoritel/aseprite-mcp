@@ -28,10 +28,11 @@ from ..core.minecraft.block import BlockTemplate, load_block
 from ..core.static_textures import TextureDiagnostic
 from ..core.minecraft.block_render import PageKind, WallMode, render_block_pages
 from ..core.minecraft.custom_block import Bindings, Elements, ModelPreset, plan_model
-from ..core.minecraft.custom_block_render import render_model_pages
+from ..core.minecraft.custom_block_render import ModelPreviewPanel, render_model_pages
 from ..core.minecraft.geometry import FaceDirection, UVMode
 from ..core.minecraft.model_loader import load_model_json_plan
 from ..core.minecraft.model_textures import ModelReport, load_model
+from ..core.minecraft.render import ModelView
 from ..core.minecraft.seams import EdgeComparison, compare_seams
 from ..core.minecraft.plant import (
     DEFAULT_MODEL_TEMPLATES,
@@ -69,7 +70,7 @@ class ContactSheetEntry(ContractModel):
     slice_name: str | None = None
     width: int
     height: int
-    effective_scale: int
+    effective_scale: int | float
     content_boxes: list[Region] = Field(description="Scaled artwork rectangles in PNG pixels, in background order, excluding rulers and borders.")
 
 
@@ -78,12 +79,12 @@ class ContactSheetReview(ContractModel):
     backgrounds: list[str]
     preview_png: str
     saved_preview_png: str | None = None
-    preview_scale: int | None = Field(description="Common integer scale, null for mixed scales. See entries[].effective_scale.")
+    preview_scale: int | float | None = Field(description="Common scale factor, null for mixed scales. See entries[].effective_scale.")
     preview_width: int
     preview_height: int
     columns: int
     requested_columns: int | None = None
-    requested_scale: int | Literal["auto"] | None = None
+    requested_scale: int | float | Literal["auto"] | None = None
     layout_adjustment_reason: LayoutAdjustmentReason | None = None
     preview_lifetime: Literal["session"] = "session"
 
@@ -383,6 +384,7 @@ class BlockReviewResult(ContractModel):
 
 
 BlockViews = Annotated[list[FaceDirection], Field(json_schema_extra={"uniqueItems": True}), AfterValidator(unique_items)]
+ModelViews = Annotated[list[ModelView], Field(json_schema_extra={"uniqueItems": True}), AfterValidator(unique_items)]
 WallModes = Annotated[list[WallMode], Field(json_schema_extra={"uniqueItems": True}), AfterValidator(unique_items)]
 
 
@@ -390,6 +392,7 @@ class ModelPreviewArtifact(_SavedSheet):
     kind: Literal["views", "uv_overlay"] = "views"
     views: list[str]
     cell_size: int
+    panels: list[ModelPreviewPanel]
 
 
 class ModelReviewResult(ModelReport):
@@ -402,21 +405,26 @@ async def review_minecraft_model(
     *, filename: str = "", preset: ModelPreset | None = None, elements: Elements | None = None,
     model_path: NonEmptyStr | None = None, resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
     textures: Bindings | None = None, uv_mode: UVMode = "auto_relative",
-    minecraft_version: str = DEFAULT_MINECRAFT_VERSION, views: BlockViews | None = None,
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION, views: ModelViews | None = None,
+    include_default_corners: bool = True, bare: bool = False,
+    panel_size: Annotated[StrictInt, Field(ge=32, le=512)] | None = None,
     backgrounds: ReviewBackgrounds | None = None, uv_overlay: bool = False, save_preview_to: str = "",
 ) -> ToolOutput[ModelReviewResult]:
-    """Preview a static Java block model with UV mappings and Alpha blending from two opposite corners.
+    """Preview a static Java block model with UV mappings, texel density checks, and Alpha blending.
 
     Args:
-        filename: Native .aseprite/.ase (defaults to active unless model_path reads pack PNGs directly) or a static PNG.
+        filename: Native .aseprite/.ase (defaults to active unless model_path or per-slot png_path reads PNGs directly) or a static PNG.
         preset: Default cube. Slab, stairs and pane use all. framed_glass uses frame and glass.
         elements: Custom boxes in -16..32 units, e.g. [{"to":[16,8,16]}]. Defaults to all faces and texture all.
         model_path: Existing static Java block model .json to load with parent and #texture resolution (read-only).
         resource_roots: Optional local resource root directories (containing assets/) searched in order for parents and PNGs.
-        textures: Optional slot settings. Sample matching slices or the whole canvas for one slot; untouched slots on model_path fall back to pack PNGs.
+        textures: Optional slot settings (slice_name, group, or standalone png_path). Untouched slots on model_path fall back to pack PNGs.
         uv_mode: Project by block position (default), fit local size from UV zero, or stretch the whole sprite. Ignored for explicit UVs in model_path.
         minecraft_version: Java release, default 1.21.1. Multi-axis rotation needs 1.21.11+, force_translucent 26.1+.
-        views: Extra orthographic faces after the two corner views.
+        views: Camera views: orthographic faces (north/south/east/west/up/down) or 3D corners (se_above, sw_above, ne_above, nw_above, se_below, sw_below, ne_below, nw_below).
+        include_default_corners: Prepend the default SE/above and NW/below corners before views (default True). Set False with views (e.g. ['ne_above', 'north']) for custom camera sets.
+        bare: Render 3D view pages without chrome titles, headers, or legend bars so single-view previews can be composed directly (default False).
+        panel_size: Target square pixel edge per 3D view panel, 32-512 (default 288, bounded by preview limits).
         backgrounds: Row backgrounds, e.g. checker (default), dark, light, transparent or hex.
         uv_overlay: Append a 2D per-slot UV wireframe overlay page showing face regions and orientation.
         save_preview_to: Optional persistent PNG. Extra pages use -pageN and -uv suffixes.
@@ -432,7 +440,16 @@ async def review_minecraft_model(
     parsed = parse_backgrounds(backgrounds or ["checker"])
     target = resolve_save_preview_path(save_preview_to)
     source = await load_model(filename, plan)
-    pages = render_model_pages(plan, source, views or [], parsed, uv_overlay=uv_overlay)
+    pages = render_model_pages(
+        plan,
+        source,
+        views or [],
+        parsed,
+        include_default_corners=include_default_corners,
+        bare=bare,
+        panel_size=panel_size,
+        uv_overlay=uv_overlay,
+    )
     destinations: list[Path | None] = []
     kind_counts: dict[str, int] = {}
     kind_totals = {kind: sum(1 for page in pages if page.kind == kind) for kind in ("views", "uv_overlay")}
@@ -451,13 +468,16 @@ async def review_minecraft_model(
 
     saved, pngs = await _publish_sheets(source.report.filename, [page.image for page in pages], destinations)
     previews = [
-        ModelPreviewArtifact(**artifact.model_dump(), kind=page.kind, views=page.views, cell_size=page.cell_size)
+        ModelPreviewArtifact(
+            **artifact.model_dump(), kind=page.kind, views=page.views, cell_size=page.cell_size, panels=page.panels,
+        )
         for page, artifact in zip(pages, saved, strict=True)
     ]
     receipt = ModelReviewResult(
         **source.report.model_dump(), backgrounds=[bg.label for bg in parsed], previews=previews,
     )
-    selection = ", ".join(["two corners", *(views or []), *(["uv_overlay"] if uv_overlay else [])])
+    rendered_views = [view for page in pages if page.kind == "views" for view in page.views]
+    selection = ", ".join([*rendered_views, *(["uv_overlay"] if uv_overlay else [])])
     summary = f"{receipt.settings()}, views={selection}, backgrounds={','.join(receipt.backgrounds)}"
     return ToolOutput(summary=summary, data=receipt, pngs=pngs)
 
@@ -726,7 +746,7 @@ async def review_contact_sheet(
     overflow_policy: SheetOverflowPolicy = "wrap",
     save_preview_to: str = "",
 ) -> ToolOutput[ContactSheetReview]:
-    """Compare sprites, frames or slices in one labeled PNG. Keeps the active project unchanged.
+    """Compare sprites, frames or slices in one labeled PNG (budget: 2560px max edge, 4,194,304 total px). Keeps the active project unchanged.
 
     Args:
         filenames: 1-12 native projects, GIFs or PNG/BMP/WebP references in display order.
@@ -735,13 +755,13 @@ async def review_contact_sheet(
         frame_indices: 1-16 frames from one source.
         slice_names: 1-16 named slices from one project.
         labels: One title per item. Unsupported automatic titles use numbered keys.
-        label_font: Font name or .ttf/.otf/.ttc path for characters missing from the default font.
-        scale: Common integer 1-16 (default 8), or 'auto' for the largest fit.
+        label_font: Font name, filename (e.g. msyh.ttc) or .ttf/.otf/.ttc path for missing glyphs.
+        scale: Integer 1-16 (default 8), downscale float 0.1-0.99 (without show_grid), or 'auto'.
         panel_size: Square display area in pixels. Fit each item independently at 1-16x.
         backgrounds: 1-4 backgrounds, one aligned row per background in each group.
-        show_grid: Overlay pixel grid and rulers.
+        show_grid: Overlay pixel grid and rulers (requires scale >= 1).
         columns: Target items per group across all backgrounds.
-        overflow_policy: 'wrap' reduces columns to fit the budget (default); 'fit_scale' keeps columns aligned and shrinks scale if needed.
+        overflow_policy: 'wrap' reduces columns at >=1x (default); 'fit_scale' keeps columns and shrinks scale (down to 0.1x without show_grid).
         save_preview_to: Persistent PNG path.
     """
     targets = _sheet_targets(filenames, filename, frame_index, frame_indices, slice_names)
@@ -781,9 +801,16 @@ async def review_contact_sheet(
             f". Wrapped from {layout.requested_columns} to {layout.columns} columns "
             f"({layout.layout_adjustment_reason}); use overflow_policy='fit_scale' to keep rows aligned."
         )
-    elif isinstance(layout.requested_scale, int) and layout.common_scale is not None and layout.common_scale < layout.requested_scale:
+    elif isinstance(layout.requested_scale, (int, float)) and layout.common_scale is not None and layout.common_scale < layout.requested_scale:
+        req_text = f"{layout.requested_scale}x" if isinstance(layout.requested_scale, int) else f"{layout.requested_scale:g}x"
+        eff_text = f"{layout.common_scale}x" if isinstance(layout.common_scale, int) else f"{layout.common_scale:g}x"
         summary += (
-            f". Scaled from {layout.requested_scale}x to {layout.common_scale}x "
+            f". Scaled from {req_text} to {eff_text} "
+            f"to keep {layout.columns} columns ({layout.layout_adjustment_reason})."
+        )
+    elif layout.requested_scale == "auto" and isinstance(layout.common_scale, float) and layout.common_scale < 1:
+        summary += (
+            f". Downscaled to {layout.common_scale:g}x "
             f"to keep {layout.columns} columns ({layout.layout_adjustment_reason})."
         )
     if titles.numbered:

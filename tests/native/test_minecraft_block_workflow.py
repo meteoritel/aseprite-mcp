@@ -366,3 +366,86 @@ def test_create_minecraft_model_end_to_end_with_uv_guide_and_existing_json(invok
     with Image.open(cap_png) as updated:
         assert updated.convert("RGBA").getpixel((0, 0)) == (255, 238, 34, 255)
         assert updated.convert("RGBA").getpixel((15, 15)) == (60, 70, 80, 255)
+
+
+def test_model_multi_slot_slices_pure_groups_export_and_sorted_slices(invoke, tmp_path):
+    # 1) Single-slot default slice matching ("all") and alphabetical list_slices ordering.
+    single = str(tmp_path / "single.aseprite")
+    invoke("create_canvas", filename=single, width=16, height=16, initial_layers=["paint"])
+    invoke("draw_sprite_maps", filename=single, frame_index=1, palette={"a": "#44AA66"}, maps=[
+        {"layer_name": "paint", "rows": ["a" * 16] * 16},
+    ])
+    for name in ("zebra", "all", "alpha"):
+        invoke("create_slice", filename=single, name=name, x=0, y=0, width=16, height=16)
+    listed = invoke("list_slices", filename=single)
+    assert [item["name"] for item in listed] == ["all", "alpha", "zebra"]
+    single_review = invoke("review_minecraft_model", filename=single, preset="cube")
+    assert single_review["slots"]["all"]["slice_name"] == "all"
+    assert single_review["slots"]["all"]["alpha"]["opaque"] == 256
+
+    # 2) Pure top-level layer groups with NO slices: verify pixel isolation in 3D preview and multi-slot export.
+    grouped = str(tmp_path / "groups_only.aseprite")
+    invoke("create_canvas", filename=grouped, width=16, height=16, layer_groups=[
+        {"name": "mat_a", "layers": ["base"]},
+        {"name": "alt_group_b", "layers": ["base"]},
+    ])
+    invoke("draw_sprite_maps", filename=grouped, frame_index=1, maps=[
+        {"layer_name": ["mat_a", "base"], "palette": {"r": "#FF0000"}, "rows": ["r" * 16] * 16},
+        {"layer_name": ["alt_group_b", "base"], "palette": {"b": "#0000FF"}, "rows": ["b" * 16] * 16},
+    ])
+    boxes = [
+        {"from": [0, 0, 0], "to": [8, 16, 16], "texture": "mat_a"},
+        {"from": [8, 0, 0], "to": [16, 16, 16], "texture": "mat_b"},
+    ]
+    group_bindings = {"mat_a": {"group": "mat_a"}, "mat_b": {"group": "alt_group_b"}}
+    group_review = invoke(
+        "review_minecraft_model",
+        filename=grouped,
+        elements=boxes,
+        textures=group_bindings,
+        views=["south"],
+        include_default_corners=False,
+        bare=True,
+        panel_size=128,
+        backgrounds=["transparent"],
+    )
+    assert group_review["slots"]["mat_a"]["slice_name"] is None
+    assert group_review["slots"]["mat_b"]["group"] == "alt_group_b"
+    with Image.open(group_review["previews"][0]["preview_png"]) as rendered:
+        # Left half is mat_a (red * 0.8 = 204,0,0), right half is mat_b (blue * 0.8 = 0,0,204).
+        left_colors = {px[:3] for _, px in rendered.crop((0, 0, 64, 128)).getcolors() if px[3] > 0}
+        right_colors = {px[:3] for _, px in rendered.crop((64, 0, 128, 128)).getcolors() if px[3] > 0}
+        assert left_colors == {(204, 0, 0)}
+        assert right_colors == {(0, 0, 204)}
+
+    # 3) Multi-slice explicit textures + export_minecraft_model producing per-slot PNGs and #slot JSON bindings.
+    sliced = str(tmp_path / "atlas_slices.aseprite")
+    invoke("create_canvas", filename=sliced, width=32, height=16, initial_layers=["paint"])
+    invoke("create_slice", filename=sliced, name="wood_tile", x=0, y=0, width=16, height=16)
+    invoke("create_slice", filename=sliced, name="brass_tile", x=16, y=0, width=16, height=16)
+    invoke("draw_sprite_maps", filename=sliced, frame_index=1, maps=[
+        {"layer_name": "paint", "slice_name": "wood_tile", "palette": {"w": "#8B5A2B"}, "rows": ["w" * 16] * 16},
+        {"layer_name": "paint", "slice_name": "brass_tile", "palette": {"g": "#D4AF37"}, "rows": ["g" * 16] * 16},
+    ])
+    slice_bindings = {"mat_a": {"slice_name": "wood_tile"}, "mat_b": {"slice_name": "brass_tile"}}
+    slice_review = invoke("review_minecraft_model", filename=sliced, elements=boxes, textures=slice_bindings)
+    assert slice_review["diagnostics"] == []
+    pack_root = tmp_path / "exported_pack"
+    exported = invoke(
+        "export_minecraft_model",
+        filename=sliced,
+        block_id="demo:bench",
+        output_directory=str(pack_root),
+        elements=boxes,
+        textures=slice_bindings,
+        blockstate="facing",
+    )
+    model_doc = json.loads(Path(exported["model_file"]).read_text(encoding="utf-8"))
+    assert model_doc["textures"]["mat_a"] == "demo:block/bench_mat_a"
+    assert model_doc["textures"]["mat_b"] == "demo:block/bench_mat_b"
+    assert model_doc["elements"][0]["faces"]["south"]["texture"] == "#mat_a"
+    assert model_doc["elements"][1]["faces"]["south"]["texture"] == "#mat_b"
+    with Image.open(exported["textures"]["mat_a"]["texture_file"]) as wood_img:
+        assert wood_img.convert("RGBA").getpixel((0, 0)) == (139, 90, 43, 255)
+    with Image.open(exported["textures"]["mat_b"]["texture_file"]) as brass_img:
+        assert brass_img.convert("RGBA").getpixel((0, 0)) == (212, 175, 55, 255)

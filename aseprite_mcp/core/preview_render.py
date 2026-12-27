@@ -7,7 +7,7 @@ import math
 from typing import Annotated, Any, Literal
 from PIL import Image, ImageDraw, ImageFont
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field, StrictInt, ValidationError, WrapValidator
+from pydantic import Field, StrictFloat, StrictInt, ValidationError, WrapValidator
 
 from .colors import encode_srgb_channel, relative_luminance
 from .contracts import Region
@@ -15,11 +15,15 @@ from .sheets import (
     AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS, CHROME_BG, CHROME_HEADER, CHROME_TEXT,
     ParsedBackground, SheetText,
 )
+from .ui_panel import render_bevel_panel_image
 
 DEFAULT_PREVIEW_SCALE = 8
 _PREVIEW_PADDING = 8
 _PREVIEW_HEADER = 13
 MAX_SHEET_SCALE = 16
+MIN_SHEET_DOWNSCALE = 0.1
+CONTACT_SHEET_MAX_EDGE = 2560
+CONTACT_SHEET_MAX_PIXELS = 4_194_304
 
 
 def _validate_preview_scale(value, handler):
@@ -36,7 +40,11 @@ type PreviewScale = Annotated[
     Annotated[StrictInt, Field(ge=1, le=DEFAULT_PREVIEW_SCALE)] | Literal["auto"],
     WrapValidator(_validate_preview_scale),
 ]
-type SheetScale = Annotated[StrictInt, Field(ge=1, le=MAX_SHEET_SCALE)] | Literal["auto"]
+type SheetScale = (
+    Annotated[StrictInt, Field(ge=1, le=MAX_SHEET_SCALE)]
+    | Annotated[StrictFloat, Field(ge=MIN_SHEET_DOWNSCALE, lt=1.0)]
+    | Literal["auto"]
+)
 type SheetOverflowPolicy = Literal["wrap", "fit_scale"]
 type LayoutAdjustmentReason = Literal["max_edge", "max_pixels"]
 type ThumbnailSize = Annotated[StrictInt, Field(ge=1)] | Literal["native"]
@@ -427,9 +435,23 @@ def measure_sheet_titles(labels: list[str], label_font: str | None, *, automatic
     return SheetTitles(displayed, font, boxes, 4 - top, bottom - top + 8, width + 8, numbered)
 
 
+def _scaled_dimensions(width: int, height: int, factor: int | float) -> tuple[int, int]:
+    if isinstance(factor, int):
+        return width * factor, height * factor
+    return max(1, round(width * factor)), max(1, round(height * factor))
+
+
+def _slot_bevel_width(factor: int | float) -> int:
+    return factor if isinstance(factor, int) else 1
+
+
+def _format_scale(factor: int | float) -> str:
+    return f"{factor}x" if isinstance(factor, int) else f"{factor:g}x"
+
+
 @dataclass(frozen=True, slots=True)
 class SheetPanel:
-    scale: int
+    scale: int | float
     x: int
     header_y: int
     ruler: tuple[int, int]
@@ -448,11 +470,11 @@ class ContactSheetLayout:
     titles: SheetTitles
     backgrounds: list[ParsedBackground]
     show_grid: bool
-    requested_scale: int | Literal["auto"] | None = None
+    requested_scale: int | float | Literal["auto"] | None = None
     layout_adjustment_reason: LayoutAdjustmentReason | None = None
 
     @property
-    def common_scale(self) -> int | None:
+    def common_scale(self) -> int | float | None:
         scales = {panel.scale for panel in self.panels}
         return self.panels[0].scale if len(scales) == 1 else None
 
@@ -466,10 +488,12 @@ class ContactSheetLayout:
             self.titles.draw(sheet, index, x, header_y, self.cell_width)
 
             first = placement.content_boxes[0]
-            scaled = sprite.convert("RGBA").resize((first.width, first.height), Image.Resampling.NEAREST)
+            resampling = Image.Resampling.NEAREST if isinstance(placement.scale, int) else Image.Resampling.LANCZOS
+            scaled = sprite.convert("RGBA").resize((first.width, first.height), resampling)
             ruler_x, ruler_y = placement.ruler
+            bevel = _slot_bevel_width(placement.scale)
             slot_margin = (
-                placement.scale
+                bevel
                 if not self.show_grid and any(item.kind == "slot_frame" for item in self.backgrounds)
                 else 0
             )
@@ -485,25 +509,33 @@ class ContactSheetLayout:
                     fill=bg.rgba if bg.kind == "solid" else CHROME_BG, outline=_CHROME_BORDER,
                 )
                 if bg.kind == "slot_frame" and not self.show_grid:
-                    panel = _composite_background(scaled, bg, placement.scale, source_size=sprite.size)
-                    sheet.paste(panel, (box.x - placement.scale, box.y - placement.scale))
+                    if isinstance(placement.scale, int):
+                        panel = _composite_background(scaled, bg, placement.scale, source_size=sprite.size)
+                    else:
+                        panel = render_bevel_panel_image(
+                            scaled.width + 2, scaled.height + 2, preset="mc_slot", bevel_width=1,
+                        )
+                        panel.alpha_composite(scaled, (1, 1))
+                    sheet.paste(panel, (box.x - bevel, box.y - bevel))
                 else:
                     effective_bg = (
                         ParsedBackground(label="mc_slot", kind="solid", rgba=bg.rgba)
                         if bg.kind == "slot_frame"
                         else bg
                     )
-                    panel = _composite_background(scaled, effective_bg, placement.scale)
+                    bg_tile_scale = placement.scale if isinstance(placement.scale, int) else 1
+                    panel = _composite_background(scaled, effective_bg, bg_tile_scale)
                     if self.show_grid:
+                        assert isinstance(placement.scale, int)
                         panel = _apply_grid_and_ruler(panel, sprite.size, placement.scale, effective_bg, (0, 0))
                     sheet.paste(panel, (box.x - ruler_x, box.y - ruler_y))
         return sheet
 
 
 def _budget_reason(width: int, height: int) -> LayoutAdjustmentReason | None:
-    if max(width, height) > AUTO_PREVIEW_MAX_EDGE:
+    if max(width, height) > CONTACT_SHEET_MAX_EDGE:
         return "max_edge"
-    if width * height > AUTO_PREVIEW_MAX_PIXELS:
+    if width * height > CONTACT_SHEET_MAX_PIXELS:
         return "max_pixels"
     return None
 
@@ -513,7 +545,7 @@ def plan_contact_sheet(
     show_grid: bool, columns: int | None, scale: SheetScale | None, panel_size: int | None,
     overflow_policy: SheetOverflowPolicy = "wrap",
 ) -> ContactSheetLayout:
-    """Fit the whole sheet, keeping every background of a group aligned."""
+    """Fit the whole sheet within the contact-sheet budget, keeping every background aligned."""
     pad = _PREVIEW_PADDING
     legend = 0
     if len(backgrounds) > 1:
@@ -525,23 +557,25 @@ def plan_contact_sheet(
     has_slot_frame = not show_grid and any(bg.kind == "slot_frame" for bg in backgrounds)
 
     def measure(
-        scales: list[int],
+        scales: list[int | float],
         *,
         fixed_columns: bool,
-        requested_scale: int | Literal["auto"] | None = None,
+        requested_scale: int | float | Literal["auto"] | None = None,
         override_reason: LayoutAdjustmentReason | None = None,
-    ) -> tuple[ContactSheetLayout | None, LayoutAdjustmentReason | None]:
+    ) -> tuple[ContactSheetLayout | None, LayoutAdjustmentReason | None, tuple[int, int, int, LayoutAdjustmentReason] | None]:
         cell_w = max(40, titles.width)
         cell_h = 5 if legend else 1
         for (width, height), factor, (left, top) in zip(sizes, scales, rulers, strict=True):
-            slot_pad = 2 * factor if has_slot_frame else 0
-            cell_w = max(cell_w, (panel_size or width * factor) + left + rim + slot_pad)
-            cell_h = max(cell_h, (panel_size or height * factor) + top + rim + slot_pad)
+            art_w, art_h = _scaled_dimensions(width, height, factor)
+            slot_pad = 2 * _slot_bevel_width(factor) if has_slot_frame else 0
+            cell_w = max(cell_w, (panel_size or art_w) + left + rim + slot_pad)
+            cell_h = max(cell_h, (panel_size or art_h) + top + rim + slot_pad)
 
         column_pitch, row_pitch = cell_w + 2 + pad, cell_h + 2 + pad
         group_h = titles.height + len(backgrounds) * row_pitch
         candidates = (target_columns,) if fixed_columns else range(target_columns, 0, -1)
         initial_reason: LayoutAdjustmentReason | None = None
+        last_failed: tuple[int, int, int, LayoutAdjustmentReason] | None = None
         for count in candidates:
             w = pad + legend + count * column_pitch
             h = pad + math.ceil(len(sizes) / count) * group_h
@@ -550,16 +584,17 @@ def plan_contact_sheet(
                 break
             if initial_reason is None:
                 initial_reason = reason
+            last_failed = (w, h, count, reason)
         else:
-            return None, initial_reason
+            return None, initial_reason, last_failed
 
         panels = []
         for index, ((width, height), factor, ruler) in enumerate(zip(sizes, scales, rulers, strict=True)):
             group, column = divmod(index, count)
             x = pad + legend + column * column_pitch + 1
             header_y = pad + group * group_h
-            art_w, art_h = width * factor, height * factor
-            slot_margin = factor if has_slot_frame else 0
+            art_w, art_h = _scaled_dimensions(width, height, factor)
+            slot_margin = _slot_bevel_width(factor) if has_slot_frame else 0
             art_x = x + (cell_w - art_w - ruler[0] - rim) // 2 + ruler[0]
             art_y = header_y + titles.height + 1 + cell_h - art_h - rim - slot_margin
             boxes = [
@@ -571,30 +606,116 @@ def plan_contact_sheet(
         return ContactSheetLayout(
             (w, h), count, target_columns, cell_w, cell_h, legend, panels, titles, backgrounds, show_grid,
             requested_scale=requested_scale, layout_adjustment_reason=reason,
-        ), reason
+        ), reason, None
+
+    def find_downscale(
+        *,
+        fixed_columns: bool,
+        max_percent: int,
+        requested_scale: int | float | Literal["auto"] | None,
+        reason: LayoutAdjustmentReason | None,
+    ) -> ContactSheetLayout | None:
+        if show_grid:
+            return None
+        lo = round(MIN_SHEET_DOWNSCALE * 100)
+        hi = min(99, max_percent)
+        best: ContactSheetLayout | None = None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            factor = mid / 100.0
+            candidate_layout, _, _ = measure(
+                [factor] * len(sizes),
+                fixed_columns=fixed_columns,
+                requested_scale=requested_scale,
+                override_reason=reason,
+            )
+            if candidate_layout is not None:
+                best = candidate_layout
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+    def budget_details(
+        attempt: tuple[int, int, int, LayoutAdjustmentReason] | None,
+        *,
+        suggest_downscale: bool,
+    ) -> str:
+        parts: list[str] = []
+        if attempt is not None:
+            est_w, est_h, est_cols, reason = attempt
+            parts.append(
+                f"Estimated {est_w}x{est_h} ({est_w * est_h} px) at {est_cols} column(s) exceeds {reason} "
+                f"(limits: max_edge={CONTACT_SHEET_MAX_EDGE}, max_pixels={CONTACT_SHEET_MAX_PIXELS})."
+            )
+        else:
+            parts.append(f"Limits: max_edge={CONTACT_SHEET_MAX_EDGE}, max_pixels={CONTACT_SHEET_MAX_PIXELS}.")
+        if suggest_downscale and not show_grid:
+            downscaled = find_downscale(
+                fixed_columns=fixed_columns, max_percent=99, requested_scale=None, reason=None,
+            )
+            if downscaled is not None and downscaled.common_scale is not None:
+                parts.append(
+                    f"Try overflow_policy='fit_scale' or scale={downscaled.common_scale:g} "
+                    f"({downscaled.size[0]}x{downscaled.size[1]})."
+                )
+        return " ".join(parts)
 
     fixed_columns = overflow_policy == "fit_scale"
     if panel_size is not None:
         longest = max(max(size) for size in sizes)
         if longest > panel_size:
             raise ToolError(f"An item cannot fit at 1x. Use panel_size >= {longest} or select a smaller source.")
-        factors = [min(MAX_SHEET_SCALE, panel_size // max(size)) for size in sizes]
-        layout, _ = measure(factors, fixed_columns=fixed_columns)
+        factors: list[int | float] = [min(MAX_SHEET_SCALE, panel_size // max(size)) for size in sizes]
+        layout, _, failed = measure(factors, fixed_columns=fixed_columns)
         if layout is None:
+            detail = budget_details(failed, suggest_downscale=False)
             if fixed_columns:
                 raise ToolError(
                     f"Contact sheet cannot keep {target_columns} columns within the image budget at panel_size={panel_size}. "
-                    "Reduce panel_size, split items/backgrounds, or use overflow_policy='wrap'."
+                    f"{detail} Reduce panel_size, split items/backgrounds, or use overflow_policy='wrap'."
                 )
-            raise ToolError("Contact sheet exceeds the image budget. Reduce panel_size, split items/backgrounds or use scale='auto'.")
+            raise ToolError(
+                f"Contact sheet exceeds the image budget. {detail} "
+                "Reduce panel_size, split items/backgrounds or use scale='auto'."
+            )
         return layout
 
-    requested = DEFAULT_PREVIEW_SCALE if scale is None else scale
+    requested: int | float | Literal["auto"] = DEFAULT_PREVIEW_SCALE if scale is None else scale
+    if isinstance(requested, float):
+        if show_grid:
+            raise ToolError("show_grid requires scale >= 1; omit show_grid to downscale large sources.")
+        layout, reason, failed = measure(
+            [requested] * len(sizes), fixed_columns=fixed_columns, requested_scale=requested,
+        )
+        if layout is not None:
+            return layout
+        if fixed_columns:
+            downscaled = find_downscale(
+                fixed_columns=True,
+                max_percent=int(math.floor(requested * 100)) - 1,
+                requested_scale=requested,
+                reason=reason,
+            )
+            if downscaled is not None:
+                return downscaled
+            detail = budget_details(failed, suggest_downscale=False)
+            raise ToolError(
+                f"Contact sheet cannot keep {target_columns} columns within the image budget even at {MIN_SHEET_DOWNSCALE:g}x. "
+                f"{detail} Reduce columns, split items/backgrounds, or use overflow_policy='wrap'."
+            )
+        detail = budget_details(failed, suggest_downscale=True)
+        raise ToolError(
+            f"Contact sheet exceeds the image budget at {_format_scale(requested)}. {detail} "
+            "Split items or backgrounds, or use a smaller scale."
+        )
+
     maximum = MAX_SHEET_SCALE if requested == "auto" else requested
     first_reason: LayoutAdjustmentReason | None = None
+    last_failed: tuple[int, int, int, LayoutAdjustmentReason] | None = None
     for candidate in range(maximum, 0, -1):
         adjusted_reason = first_reason if fixed_columns and requested != "auto" and candidate < requested else None
-        layout, reason = measure(
+        layout, reason, failed = measure(
             [candidate] * len(sizes),
             fixed_columns=fixed_columns,
             requested_scale=requested,
@@ -603,19 +724,36 @@ def plan_contact_sheet(
         if layout is None:
             if first_reason is None:
                 first_reason = reason
+            last_failed = failed
             continue
         if requested != "auto" and candidate < requested and not fixed_columns:
             raise ToolError(
                 f"Contact sheet exceeds the image budget at {requested}x. Retry with scale={candidate} "
-                f"({layout.size[0]}x{layout.size[1]}), use overflow_policy='fit_scale', or split items/backgrounds."
+                f"({layout.size[0]}x{layout.size[1]}), use overflow_policy='fit_scale', or split items/backgrounds. "
+                f"Limits: max_edge={CONTACT_SHEET_MAX_EDGE}, max_pixels={CONTACT_SHEET_MAX_PIXELS}."
             )
         return layout
+
     if fixed_columns:
-        raise ToolError(
-            f"Contact sheet cannot keep {target_columns} columns within the image budget even at 1x. "
-            "Reduce columns, split items/backgrounds, omit the grid, or use overflow_policy='wrap'."
+        downscaled = find_downscale(
+            fixed_columns=True,
+            max_percent=99,
+            requested_scale=requested,
+            reason=first_reason,
         )
+        if downscaled is not None:
+            return downscaled
+        detail = budget_details(last_failed, suggest_downscale=False)
+        hint = "Omit show_grid to allow downscaling below 1x, or reduce columns / split items." if show_grid else (
+            "Reduce columns, split items/backgrounds, or use overflow_policy='wrap'."
+        )
+        raise ToolError(
+            f"Contact sheet cannot keep {target_columns} columns within the image budget even at "
+            f"{'1x' if show_grid else f'{MIN_SHEET_DOWNSCALE:g}x'}. {detail} {hint}"
+        )
+
+    detail = budget_details(last_failed, suggest_downscale=True)
     raise ToolError(
-        "Contact sheet exceeds the image budget even at 1x. Split items or backgrounds, shorten labels, "
-        "omit the grid or use smaller sources."
+        f"Contact sheet exceeds the image budget even at 1x. {detail} "
+        "Split items or backgrounds, shorten labels, omit the grid or use smaller sources."
     )

@@ -123,6 +123,10 @@ class SpriteMapEdit(SpriteMapFields):
 
 
 class BatchSpriteMapEdit(SpriteMapFields):
+    frame_index: FrameIndex | None = Field(
+        default=None,
+        description="1-based frame index; inherits top-level frame_index when omitted.",
+    )
     slice_name: NonEmptyStr | None = Field(default=None, description="Origin and clip to this slice. x/y become slice-local.")
     palette: Palette | None = Field(default=None, description="Palette for this map. When omitted, use the batch palette. An explicit palette replaces it entirely.")
 

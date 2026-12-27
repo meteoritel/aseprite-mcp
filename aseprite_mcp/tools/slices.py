@@ -98,18 +98,19 @@ async def set_slice_pivot(filename: str = "", *, name: NonEmptyStr, x: int, y: i
 
 
 async def list_slices(filename: str = "") -> ToolOutput[list[SliceInfo]]:
-    """List all slices with their bounds, 9-patch centers, and pivots.
+    """List all slices ordered alphabetically by name with their bounds, 9-patch centers, and pivots.
 
     Args:
         filename: Aseprite file to read (optional; defaults to the
             session's active file)
 
     Returns:
-        JSON array of {name, x, y, width, height, center?, pivot?}.
+        JSON array of {name, x, y, width, height, center?, pivot?} ordered by name.
     """
     filename = prepare_filename(filename)
 
     slices = await run_operation("list_slices", {}, list[SliceInfo], filename=filename)
+    slices.sort(key=lambda item: (item["name"], item["x"], item["y"]))
     return ToolOutput(summary="List slices completed", data=slices)
 
 

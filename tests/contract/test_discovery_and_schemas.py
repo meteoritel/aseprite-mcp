@@ -164,11 +164,22 @@ def test_ambiguous_intents_show_choices_before_paging(search):
 
 def test_unmatched_browse_and_conditional_effects(search):
     assert search("")["data"]["match_kind"] == "browse"
-    for query in ("drawtexttt", "reviw_frame", "查找不存在的能力xyz", "check zzz", "检查未知项"):
+    for query in ("drawtexttt", "查找不存在的能力xyz", "check zzz", "检查未知项"):
         page = search(query)["data"]
         assert page["match_kind"] == "fallback", (query, page)
         if query.startswith(("check", "检查")):
             assert page["tools"][0]["effect"] == "read"
+    for missing_name in ("reviw_frame", "create_minecraft_cube"):
+        result = search(missing_name)
+        assert result["data"]["match_kind"] == "not_found", (missing_name, result)
+        assert f"No tool named '{missing_name}' is registered" in result["summary"] and result["data"]["tools"]
+        call_view = search(missing_name, detail="call", limit=1)
+        assert call_view["data"]["match_kind"] == "not_found"
+        assert "inputSchema" not in call_view["data"]["tools"][0]
+    wrong_cat = search("create_canvas", category="slices")
+    assert wrong_cat["data"]["match_kind"] == "not_found"
+    assert wrong_cat["data"]["tools"][0]["name"] == "create_canvas"
+    assert "category 'canvas'" in wrong_cat["summary"]
     scoped = search("drawtexttt", category="slices")["data"]
     assert scoped["tools"] and all(item["category"] == "slices" for item in scoped["tools"])
     for name, condition in (("extract_palette", "native"), ("animation_sanitize", "report_only=true")):
@@ -684,11 +695,24 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
 
     err = call(send, receive, "draw_sprite_maps", {
         "filename": missing_project,
-        "maps": [{"layer_name": "base", "frame_index": 1, "rows": ["A"]}],
+        "frame_index": 1,
+        "maps": [{"layer_name": "base", "rows": ["A"]}],
         "palette": {"A": "#ff0000"},
     })
     assert err["isError"] is True
     assert "create_canvas (step 1)" in err["content"][0]["text"]
+
+    # Missing frame_index across many maps collapses into one readable error when no top-level default is supplied.
+    existing_dummy = tmp_path / "dummy.aseprite"
+    existing_dummy.write_bytes(b"placeholder")
+    missing_frames = call(send, receive, "draw_sprite_maps", {
+        "filename": str(existing_dummy),
+        "palette": {"A": "#ff0000"},
+        "maps": [{"layer_name": "base", "rows": ["A"]} for _ in range(10)],
+    })
+    assert missing_frames["isError"] is True
+    assert "Missing frame_index for 10 map(s)" in missing_frames["content"][0]["text"]
+    assert "+2 more" in missing_frames["content"][0]["text"]
 
     missing_ref_err = call(send, receive, "review_frame", {"filename": missing_png, "frame_index": 1})
     assert missing_ref_err["isError"] is True

@@ -287,7 +287,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "export", "minecraft", "export_minecraft_model", "extension", Stage.EXPORT,
-        effect="write_artifact", intent_group="minecraft_model", resources=locks.lock_read, role="terminal",
+        effect="write_artifact", intent_group="minecraft_model", resources=locks.lock_model_export, role="terminal",
         exclusive_arguments=(_MODEL_SHAPE,),
         distinction="Export non-full boxes or glass with UVs, PNGs, blockstates and loader hints.",
         terms=(*_MODEL_TERMS, "导出非完整方块", "导出玻璃", "导出半透明方块", "导出模型", "export minecraft model",

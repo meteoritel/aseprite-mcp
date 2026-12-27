@@ -44,6 +44,7 @@ async def draw_sprite_maps(
     *,
     filename: str = "",
     maps: Annotated[list[BatchSpriteMapEdit], Field(min_length=1)],
+    frame_index: FrameIndex | None = None,
     palette: Palette | None = None,
     sync_palette: bool = False,
     review: EditReview | None = None,
@@ -58,6 +59,7 @@ async def draw_sprite_maps(
     Args:
         filename: Project (defaults to active). Explicit targets become active on success, including unchanged batches.
         maps: Ordered grid edits; target frames must exist. New top-level layers follow first occurrence.
+        frame_index: Shared 1-based frame index for maps that omit frame_index.
         palette: Shared mapping for maps without their own palette.
         sync_palette: Save used palette colors into the project palette (default False).
         review: Optional inline review (scale 1-8 or 'auto'). On post-write failure, retry review_frame only.
@@ -65,7 +67,7 @@ async def draw_sprite_maps(
     target = prepare_filename(filename, anchor=False)
     cache = ctx.request_context.lifespan_context.snapshots if ctx is not None else None
     prepared_review = prepare_edit_review(target, review, cache) if review is not None else None
-    frame, operation = _compile_sprite_maps(maps, palette, sync_palette)
+    frame, operation = _compile_sprite_maps(maps, palette, sync_palette, default_frame_index=frame_index)
     summary = "Sprite maps processed in order"
     result: SpriteMapResult
 
@@ -94,30 +96,49 @@ async def draw_sprite_maps(
 
 
 def _compile_sprite_maps(
-    maps: list[BatchSpriteMapEdit], palette: Palette | None, sync_palette: bool,
+    maps: list[BatchSpriteMapEdit],
+    palette: Palette | None,
+    sync_palette: bool,
+    *,
+    default_frame_index: int | None = None,
 ) -> tuple[int, dict[str, object]]:
     compiled = []
     errors: list[str] = []
+    missing_frames: list[int] = []
     used_palettes: list[Palette] = []
     if palette:
         used_palettes.append(palette)
     for index, item in enumerate(maps):
+        effective_frame = item.frame_index if item.frame_index is not None else default_frame_index
+        if effective_frame is None:
+            missing_frames.append(index)
         effective_palette = item.palette if item.palette is not None else palette
         try:
             width, height, pixels = compile_sprite_map(item, effective_palette)
         except ToolError as exc:
             layer_name = json.dumps(item.layer_name, ensure_ascii=False)
-            errors.append(f"maps[{index}] (layer_name={layer_name}) frame_index={item.frame_index}: {exc}")
+            frame_label = f" frame_index={effective_frame}" if effective_frame is not None else ""
+            errors.append(f"maps[{index}] (layer_name={layer_name}){frame_label}: {exc}")
+            continue
+        if effective_frame is None:
             continue
 
         if item.palette:
             used_palettes.append(item.palette)
         compiled.append({
             "slice_name": item.slice_name,
-            "layer": item.layer_name, "frame": item.frame_index, "create": item.create_if_missing,
+            "layer": item.layer_name, "frame": effective_frame, "create": item.create_if_missing,
             "transparent_skipped": width * height - len(pixels),
             "pixels": [[item.x + x, item.y + y, *rgba] for (x, y), rgba in sorted(pixels.items())],
         })
+    if missing_frames:
+        shown_indices = ", ".join(f"maps[{index}]" for index in missing_frames[:8])
+        remainder = f", ... (+{len(missing_frames) - 8} more)" if len(missing_frames) > 8 else ""
+        errors.insert(
+            0,
+            f"Missing frame_index for {len(missing_frames)} map(s) ({shown_indices}{remainder}). "
+            "Pass top-level frame_index or set frame_index on each map.",
+        )
     if errors:
         if len(errors) == 1:
             raise ToolError(errors[0])

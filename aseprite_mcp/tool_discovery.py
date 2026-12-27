@@ -106,7 +106,15 @@ def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]
         confident = kind in ("exact", "intent") and offset == 0
         view = detail
         summary = "Use invocation to choose direct or call_tool."
-        if kind == "fallback":
+        if kind == "not_found":
+            if category and matches and matches[0].name == query.casefold().strip():
+                summary = f"Tool '{matches[0].name}' is registered in category '{matches[0].category}', not '{category}'."
+            else:
+                summary = (
+                    f"No tool named '{query.strip()}' is registered. "
+                    "Choose an exact registered tool name from the closest candidates below."
+                )
+        elif kind == "fallback":
             summary = "No confident match. Check distinction or refine the query."
         elif kind == "ambiguous":
             summary = "Compare distinction and effect, then choose an exact tool name."
@@ -115,7 +123,10 @@ def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]
                 matches = matches[:1]
             else:
                 view = "brief"
-                summary = "Choose an exact tool name from the candidates, then request detail='call' with limit=1."
+                if kind == "not_found":
+                    summary += " Request detail='call' with limit=1 using an exact registered tool name."
+                else:
+                    summary = "Choose an exact tool name from the candidates, then request detail='call' with limit=1."
 
         selected = matches[offset:offset + limit]
         next_offset = offset + len(selected)

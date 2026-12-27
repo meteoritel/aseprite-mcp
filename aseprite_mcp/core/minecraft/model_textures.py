@@ -18,7 +18,9 @@ from ..pixel_metrics import AlphaCounts, PixelGrid, alpha_counts
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..state import prepare_filename, resolve_filename
 from ..static_textures import TextureDiagnostic
-from .custom_block import Bindings, ModelPlan, ModelPreset, RenderLayer, SlotUvSummary, build_uv_mappings
+from .custom_block import (
+    Bindings, ModelPlan, ModelPreset, RenderLayer, SlotUvSummary, build_uv_mappings, collect_uv_diagnostics,
+)
 from .geometry import FaceDirection, UVMode
 
 SlotSourceKind = Literal["native", "png", "pack"]
@@ -77,8 +79,12 @@ class ModelReport(ContractModel):
         sources = {slot.source for slot in self.slots.values()}
         if sources == {"pack"}:
             sampling = "pack PNGs"
-        elif "pack" in sources:
-            sampling = "hybrid native+pack"
+        elif sources == {"png"}:
+            sampling = "external PNGs" if len(self.slots) > 1 else "PNG"
+        elif sources == {"png", "pack"}:
+            sampling = "hybrid PNG+pack"
+        elif "native" in sources and sources - {"native"}:
+            sampling = "hybrid native+PNG" if "pack" not in sources else "hybrid native+pack"
         elif any(slot.group for slot in self.slots.values()):
             sampling = "group selection"
         elif len(self.slots) == 1:
@@ -179,46 +185,74 @@ async def _load_pack_slot(plan: ModelPlan, slot: str) -> tuple[Image.Image, Path
     return static_png(pack_path), pack_path
 
 
-def _has_native_binding(plan: ModelPlan) -> bool:
+def _has_native_binding(plan: ModelPlan, slot_names: set[str] | frozenset[str] | None = None) -> bool:
+    candidates = plan.explicit_slots if slot_names is None else (plan.explicit_slots & slot_names)
     return any(
         plan.bindings[name].slice_name is not None or plan.bindings[name].group is not None
-        for name in plan.explicit_slots
+        for name in candidates
     )
 
 
 async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
     is_json_model = plan.source_kind == "model_json"
-    pure_pack = is_json_model and not filename and not _has_native_binding(plan)
 
     slot_images: dict[str, Image.Image] = {}
     slot_meta: dict[str, tuple[SlotSourceKind, str | None, Region, str | None]] = {}
 
-    if pure_pack:
+    explicit_png_paths: dict[str, Path] = {}
+    for name, binding in plan.bindings.items():
+        if binding.png_path is None:
+            continue
+        resolved = Path(prepare_filename(binding.png_path, must_exist=True, anchor=False))
+        if resolved.suffix.lower() != ".png":
+            raise ToolError(f"textures.{name}.png_path must point to a .png file: '{resolved}'")
+        explicit_png_paths[name] = resolved
+    if explicit_png_paths:
+        await reserve_artifacts(list(explicit_png_paths.values()), read_only=True)
+    for name, png_file in explicit_png_paths.items():
+        image = static_png(png_file)
+        slot_images[name] = image
+        slot_meta[name] = ("png", None, Region(width=image.width, height=image.height), str(png_file))
+
+    remaining = {name: binding for name, binding in plan.bindings.items() if name not in slot_images}
+    remaining_names = set(remaining)
+
+    if not remaining:
+        source_kind: Literal["native", "png", "pack"] = "png"
+        if is_json_model:
+            assert plan.model_path is not None
+            source = str(plan.model_path)
+        else:
+            source = str(next(iter(explicit_png_paths.values())))
+    elif is_json_model and not filename and not _has_native_binding(plan, remaining_names):
         assert plan.model_path is not None
         source = str(plan.model_path)
-        source_kind: Literal["native", "png", "pack"] = "pack"
-        pack_paths = [plan.pack_textures[name] for name in plan.bindings if plan.pack_textures.get(name) is not None]
+        source_kind = "png" if explicit_png_paths else "pack"
+        pack_paths = [plan.pack_textures[name] for name in remaining if plan.pack_textures.get(name) is not None]
         if pack_paths:
             await reserve_artifacts([path for path in pack_paths if path is not None], read_only=True)
-        for name in plan.bindings:
+        for name in remaining:
             image, pack_path = await _load_pack_slot(plan, name)
             slot_images[name] = image
             slot_meta[name] = ("pack", None, Region(width=image.width, height=image.height), str(pack_path))
     else:
         suffix = Path(resolve_filename(filename) or "").suffix.lower()
         source = prepare_filename(filename, anchor=suffix != ".png")
+        if not filename:
+            await reserve_artifacts([Path(source)], read_only=True)
         if suffix == ".png":
             source_kind = "png"
-            if len(plan.bindings) == 1:
-                target_slot = next(iter(plan.bindings))
-            elif is_json_model and len(plan.explicit_slots) == 1:
-                target_slot = next(iter(plan.explicit_slots))
+            explicit_remaining = plan.explicit_slots & remaining_names
+            if len(remaining) == 1:
+                target_slot = next(iter(remaining))
+            elif is_json_model and len(explicit_remaining) == 1:
+                target_slot = next(iter(explicit_remaining))
             else:
                 raise ToolError(
                     "A single PNG supplies one slot. Use .aseprite for multi-slot slices/groups, "
-                    "or bind one explicit slot when overriding a model_path."
+                    "bind textures.<slot>.png_path per slot, or bind one explicit slot when overriding a model_path."
                 )
-            binding = plan.bindings[target_slot]
+            binding = remaining[target_slot]
             if binding.slice_name or binding.group:
                 raise ToolError("A PNG cannot select slices or groups. Use an .aseprite project.")
             image = static_png(source)
@@ -228,7 +262,7 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
                 "png", None, Region(width=image.width, height=image.height),
                 str(pack_target) if pack_target is not None else source,
             )
-            for name in plan.bindings:
+            for name in remaining:
                 if name == target_slot:
                     continue
                 pack_img, pack_path = await _load_pack_slot(plan, name)
@@ -237,14 +271,14 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
         elif suffix in NATIVE_EXTENSIONS:
             source_kind = "native"
             optional = frozenset(
-                name for name in plan.bindings
+                name for name in remaining
                 if is_json_model
                 and name not in plan.explicit_slots
                 and plan.pack_textures.get(name) is not None
             )
-            samples, native_imgs = await _native_samples(source, plan.bindings, optional_slots=optional)
-            if is_json_model and not native_imgs:
-                expected = ", ".join(plan.bindings)
+            samples, native_imgs = await _native_samples(source, remaining, optional_slots=optional)
+            if is_json_model and not native_imgs and not explicit_png_paths:
+                expected = ", ".join(remaining)
                 raise ToolError(
                     f"No matching slices found in '{source}' for model slots [{expected}]. "
                     "Add matching slices, bind textures, or omit filename to preview pack PNGs directly."
@@ -295,6 +329,7 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
         plan.elements,
         {name: (image.width, image.height) for name, image in slot_images.items()},
     )
+    diagnostics.extend(collect_uv_diagnostics(uv_mappings))
     faces = [face for element in plan.elements for face in element.faces]
     geometry = GeometrySummary(
         elements=len(plan.elements), faces=len(faces), auto_uv_faces=sum(face.auto_uv for face in faces),

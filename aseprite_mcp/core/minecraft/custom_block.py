@@ -36,8 +36,17 @@ SlotName = Annotated[str, Field(pattern=r"^[a-z0-9._-]+$"), AfterValidator(_slot
 class TextureSlotBinding(ContractModel):
     slice_name: NonEmptyStr | None = Field(default=None, description="Defaults to the slot name.")
     group: NonEmptyStr | None = Field(default=None, description="Isolate this top-level group before sampling.")
+    png_path: NonEmptyStr | None = Field(
+        default=None, description="Read this slot directly from a static PNG file instead of the project.",
+    )
     render_layer: RenderLayer | None = Field(default=None, description="Optional expected Alpha class for diagnostics.")
     force_translucent: bool = Field(default=False, description="Force the translucent pass on Java 26.1+.")
+
+    @model_validator(mode="after")
+    def check_source_exclusivity(self) -> Self:
+        if self.png_path is not None and (self.slice_name is not None or self.group is not None):
+            raise ValueError("png_path cannot be combined with slice_name or group")
+        return self
 
 
 class FaceOverride(ContractModel):
@@ -143,6 +152,11 @@ class ModelPlan:
     model_diagnostics: tuple[TextureDiagnostic, ...] = ()
 
 
+_NON_SQUARE_TEXEL_THRESHOLD = 1.25
+_MIXED_TEXEL_DENSITY_THRESHOLD = 1.5
+_SUBPIXEL_UV_EPSILON = 1e-4
+
+
 class FaceUvMapping(ContractModel):
     element_index: int
     direction: FaceDirection
@@ -152,6 +166,13 @@ class FaceUvMapping(ContractModel):
     mirrored_x: bool
     mirrored_y: bool
     auto_uv: bool
+    face_width: float
+    face_height: float
+    sample_width_px: float
+    sample_height_px: float
+    texel_density_x: float
+    texel_density_y: float
+    texel_aspect_ratio: float | None = None
 
 
 class SlotUvSummary(ContractModel):
@@ -184,12 +205,28 @@ def _uv_boxes_overlap(first: UV, second: UV) -> bool:
 def build_uv_mappings(
     elements: list[ModelElement], slot_sizes: dict[str, tuple[int, int]],
 ) -> dict[str, SlotUvSummary]:
-    """Project compiled model faces onto each slot's pixel coordinates and UV overlap flags."""
+    """Project compiled model faces onto each slot's pixel coordinates, texel density, and UV overlap flags."""
     per_slot: dict[str, list[FaceUvMapping]] = {slot: [] for slot in slot_sizes}
     for element_index, element in enumerate(elements):
         for face in element.faces:
             width, height = slot_sizes[face.slot]
             u1, v1, u2, v2 = face.uv
+            v0, v1_pt, _, v3 = face.quad.vertices
+            face_width = math.dist(v0, v3)
+            face_height = math.dist(v0, v1_pt)
+            u_span_px = abs(u2 - u1) * width / 16.0
+            v_span_px = abs(v2 - v1) * height / 16.0
+            if face.rotation in (90, 270):
+                sample_width_px, sample_height_px = v_span_px, u_span_px
+            else:
+                sample_width_px, sample_height_px = u_span_px, v_span_px
+            density_x = sample_width_px / face_width if face_width > 0 else 0.0
+            density_y = sample_height_px / face_height if face_height > 0 else 0.0
+            aspect = (
+                round(max(density_x, density_y) / min(density_x, density_y), 4)
+                if density_x > 0 and density_y > 0
+                else None
+            )
             per_slot[face.slot].append(FaceUvMapping(
                 element_index=element_index,
                 direction=face.quad.direction,
@@ -199,6 +236,13 @@ def build_uv_mappings(
                 mirrored_x=u1 > u2,
                 mirrored_y=v1 > v2,
                 auto_uv=face.auto_uv,
+                face_width=round(face_width, 4),
+                face_height=round(face_height, 4),
+                sample_width_px=round(sample_width_px, 4),
+                sample_height_px=round(sample_height_px, 4),
+                texel_density_x=round(density_x, 4),
+                texel_density_y=round(density_y, 4),
+                texel_aspect_ratio=aspect,
             ))
 
     summaries: dict[str, SlotUvSummary] = {}
@@ -218,6 +262,75 @@ def build_uv_mappings(
             has_mirrored_uv=mirrored,
         )
     return summaries
+
+
+def _has_subpixel_uv(face: FaceUvMapping, width: int, height: int) -> bool:
+    u1, v1, u2, v2 = face.uv
+    coords = (u1 * width / 16.0, v1 * height / 16.0, u2 * width / 16.0, v2 * height / 16.0)
+    return any(abs(value - round(value)) > _SUBPIXEL_UV_EPSILON for value in coords)
+
+
+def collect_uv_diagnostics(uv_mappings: dict[str, SlotUvSummary]) -> list[TextureDiagnostic]:
+    """Detect stretched non-square texels, mixed cross-face texel density, and fractional pixel UVs."""
+    findings: list[TextureDiagnostic] = []
+    density_samples: list[tuple[float, str, FaceUvMapping]] = []
+
+    for slot_name, summary in uv_mappings.items():
+        non_square = [
+            face for face in summary.faces
+            if face.texel_aspect_ratio is not None and face.texel_aspect_ratio > _NON_SQUARE_TEXEL_THRESHOLD
+        ]
+        if non_square:
+            worst = max(non_square, key=lambda face: face.texel_aspect_ratio or 0.0)
+            findings.append(TextureDiagnostic(
+                level="warning",
+                code="non_square_texels",
+                slot=slot_name,
+                message=(
+                    f"{len(non_square)} face(s) in slot '{slot_name}' have stretched non-square texels "
+                    f"(worst: elements[{worst.element_index}].{worst.direction} "
+                    f"aspect={worst.texel_aspect_ratio:.2f}x, "
+                    f"{worst.texel_density_x:.2f}x{worst.texel_density_y:.2f} texels/unit)."
+                ),
+            ))
+
+        subpixel = [face for face in summary.faces if _has_subpixel_uv(face, summary.width, summary.height)]
+        if subpixel:
+            first = subpixel[0]
+            findings.append(TextureDiagnostic(
+                level="info",
+                code="subpixel_uv",
+                slot=slot_name,
+                message=(
+                    f"{len(subpixel)} face(s) in slot '{slot_name}' have fractional pixel UV edges "
+                    f"(first: elements[{first.element_index}].{first.direction} "
+                    f"uv={list(first.uv)} on {summary.width}x{summary.height})."
+                ),
+            ))
+
+        for face in summary.faces:
+            if face.texel_density_x > 0 and face.texel_density_y > 0:
+                density_samples.append((math.sqrt(face.texel_density_x * face.texel_density_y), slot_name, face))
+
+    if len(density_samples) >= 2:
+        densest = max(density_samples, key=lambda item: item[0])
+        sparsest = min(density_samples, key=lambda item: item[0])
+        ratio = densest[0] / sparsest[0]
+        if ratio > _MIXED_TEXEL_DENSITY_THRESHOLD:
+            findings.append(TextureDiagnostic(
+                level="warning",
+                code="mixed_texel_density",
+                slot="model",
+                message=(
+                    f"Mixed texel density across model faces ({ratio:.2f}x): "
+                    f"densest {densest[1]} elements[{densest[2].element_index}].{densest[2].direction} "
+                    f"({densest[0]:.2f} texels/unit) vs sparsest "
+                    f"{sparsest[1]} elements[{sparsest[2].element_index}].{sparsest[2].direction} "
+                    f"({sparsest[0]:.2f} texels/unit)."
+                ),
+            ))
+
+    return findings
 
 
 def _compile_box(box: ModelElementSpec, mode: UVMode, version: MinecraftRelease) -> ModelElement:

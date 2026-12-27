@@ -158,3 +158,192 @@ def test_dry_run_checks_alpha_palette_capacity(tmp_path):
             png_encoding="indexed", dry_run=True,
         ))
     assert not (tmp_path / "out").exists()
+
+
+def test_uv_mappings_texel_density_mixed_diagnostics_and_multiblock(tmp_path):
+    from aseprite_mcp.tools.review import review_minecraft_model
+
+    tex_16 = tmp_path / "mat16.png"
+    Image.new("RGBA", (16, 16), (200, 160, 90, 255)).save(tex_16)
+
+    # Report repro: 2x10 narrow leg and 16x14 cushion both stretched across full 16x16 texture.
+    leg = ModelElementSpec.model_validate({
+        "from": [0, 0, 0], "to": [2, 10, 2],
+        "faces": {"south": {"uv": [0, 0, 16, 16]}},
+    })
+    cushion = ModelElementSpec.model_validate({
+        "from": [0, 10, 0], "to": [16, 14, 14],
+        "faces": {"up": {"uv": [0, 0, 16, 16]}, "south": {"uv": [0, 0, 15.5, 4], "rotation": 90}},
+    })
+    reviewed = run(review_minecraft_model(filename=str(tex_16), elements=[leg, cushion], uv_mode="stretch")).data
+    faces = {(f.element_index, f.direction): f for f in reviewed.uv_mappings["all"].faces}
+
+    leg_south = faces[(0, "south")]
+    assert (leg_south.face_width, leg_south.face_height) == (2.0, 10.0)
+    assert (leg_south.sample_width_px, leg_south.sample_height_px) == (16.0, 16.0)
+    assert (leg_south.texel_density_x, leg_south.texel_density_y) == (8.0, 1.6)
+    assert leg_south.texel_aspect_ratio == 5.0
+
+    # 90-degree UV rotation swaps u and v spans across face width and height.
+    cushion_south = faces[(1, "south")]
+    assert (cushion_south.face_width, cushion_south.face_height) == (16.0, 4.0)
+    assert (cushion_south.sample_width_px, cushion_south.sample_height_px) == (4.0, 15.5)
+
+    diag_by_code = {item.code: item for item in reviewed.diagnostics}
+    assert diag_by_code["non_square_texels"].level == "warning"
+    assert diag_by_code["mixed_texel_density"].level == "warning"
+    assert diag_by_code["mixed_texel_density"].slot == "model"
+    assert diag_by_code["subpixel_uv"].level == "info"
+
+    # Multiblock 2-block model (-16..32) with per-slot png_path (32x32 + 16x16) achieves uniform 1.0 texel density.
+    sofa_png = tmp_path / "sofa32.png"
+    leg_png = tmp_path / "leg16.png"
+    Image.new("RGBA", (32, 32), (80, 120, 160, 255)).save(sofa_png)
+    Image.new("RGBA", (16, 16), (180, 140, 60, 255)).save(leg_png)
+    multiblock_elements = [
+        ModelElementSpec.model_validate({
+            "from": [0, 0, 0], "to": [32, 16, 16], "texture": "body",
+            "faces": {
+                "south": {"uv": [0, 0, 16, 8]},
+                "north": {"uv": [0, 0, 16, 8]},
+                "east": {"uv": [0, 0, 8, 8]},
+                "west": {"uv": [0, 0, 8, 8]},
+                "up": {"uv": [0, 0, 16, 8]},
+                "down": {"uv": [0, 0, 16, 8]},
+            },
+        }),
+        ModelElementSpec.model_validate({
+            "from": [0, -8, 0], "to": [2, 0, 2], "texture": "leg",
+            "faces": {
+                "south": {"uv": [0, 0, 2, 8]},
+                "north": {"uv": [0, 0, 2, 8]},
+                "east": {"uv": [0, 0, 2, 8]},
+                "west": {"uv": [0, 0, 2, 8]},
+                "up": None,
+                "down": {"uv": [0, 0, 2, 2]},
+            },
+        }),
+    ]
+    slot_bindings = {
+        "body": TextureSlotBinding(png_path=str(sofa_png)),
+        "leg": TextureSlotBinding(png_path=str(leg_png)),
+    }
+    mb_out = run(review_minecraft_model(
+        elements=multiblock_elements,
+        textures=slot_bindings,
+        views=["south"],
+        include_default_corners=False,
+        bare=True,
+        panel_size=128,
+        backgrounds=["transparent"],
+    ))
+    assert mb_out.data.source_kind == "png"
+    assert mb_out.data.diagnostics == []
+    assert all(
+        face.texel_density_x == 1.0 and face.texel_density_y == 1.0 and face.texel_aspect_ratio == 1.0
+        for summary in mb_out.data.uv_mappings.values()
+        for face in summary.faces
+    )
+    # Verify multiblock camera centers symmetrically on the 32-wide model instead of locking to (8,8,8).
+    with Image.open(mb_out.data.previews[0].preview_png) as rendered:
+        assert rendered.size == (128, 128)
+        bbox = rendered.getbbox()
+        assert bbox is not None
+        left_margin = bbox[0]
+        right_margin = 128 - bbox[2]
+        assert abs(left_margin - right_margin) <= 2
+
+    # Per-slot png_path works in export_minecraft_model without filename and rejects input/output collisions.
+    export_root = tmp_path / "pack"
+    exported = run(export_minecraft_model(
+        block_id="demo:double_sofa",
+        output_directory=str(export_root),
+        elements=multiblock_elements,
+        textures=slot_bindings,
+    )).data
+    assert exported.source_kind == "png"
+    assert Path(exported.textures["body"].texture_file).is_file()
+    assert Path(exported.textures["leg"].texture_file).is_file()
+    with pytest.raises(ValueError, match="png_path"):
+        TextureSlotBinding(png_path=str(sofa_png), slice_name="body")
+    with pytest.raises(ToolError, match="collides"):
+        run(export_minecraft_model(
+            block_id="demo:double_sofa",
+            output_directory=str(export_root),
+            elements=multiblock_elements,
+            textures={
+                "body": TextureSlotBinding(png_path=exported.textures["body"].texture_file),
+                "leg": TextureSlotBinding(png_path=str(leg_png)),
+            },
+        ))
+
+
+def test_review_minecraft_model_corner_views_bare_mode_and_panels(tmp_path):
+    from aseprite_mcp.tools.review import review_minecraft_model
+
+    north_png = tmp_path / "north.png"
+    south_png = tmp_path / "south.png"
+    side_png = tmp_path / "side.png"
+    Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(north_png)
+    Image.new("RGBA", (16, 16), (0, 255, 0, 255)).save(south_png)
+    Image.new("RGBA", (16, 16), (0, 0, 255, 255)).save(side_png)
+    cube = [ModelElementSpec.model_validate({
+        "from": [0, 0, 0], "to": [16, 16, 16], "texture": "side",
+        "faces": {"north": {"texture": "north"}, "south": {"texture": "south"}},
+    })]
+    bindings = {
+        "north": TextureSlotBinding(png_path=str(north_png)),
+        "south": TextureSlotBinding(png_path=str(south_png)),
+        "side": TextureSlotBinding(png_path=str(side_png)),
+    }
+
+    with pytest.raises(ToolError, match="include_default_corners=false"):
+        run(review_minecraft_model(elements=cube, textures=bindings, include_default_corners=False))
+
+    bare = run(review_minecraft_model(
+        elements=cube,
+        textures=bindings,
+        views=["ne_above", "se_above"],
+        include_default_corners=False,
+        bare=True,
+        panel_size=128,
+        backgrounds=["#384048"],
+    )).data
+    page, = bare.previews
+    assert (page.width, page.height) == (256, 128)
+    assert page.views == ["NE / above", "SE / above"]
+    assert [(p.view, p.x, p.y, p.width, p.height, p.background) for p in page.panels] == [
+        ("ne_above", 0, 0, 128, 128, "#384048"),
+        ("se_above", 128, 0, 128, 128, "#384048"),
+    ]
+    with Image.open(page.preview_png) as img:
+        ne_colors = {px[:3] for _, px in img.crop((0, 0, 128, 128)).getcolors()}
+        se_colors = {px[:3] for _, px in img.crop((128, 0, 256, 128)).getcolors()}
+        # NE/above sees north (red shaded by 0.8 = 204,0,0), SE/above sees south (green 0,204,0).
+        assert (204, 0, 0) in ne_colors and (0, 204, 0) not in ne_colors
+        assert (0, 204, 0) in se_colors and (204, 0, 0) not in se_colors
+
+    # Standard chrome layout + uv_overlay both report exact panel pixel rectangles.
+    framed = run(review_minecraft_model(
+        elements=cube,
+        textures=bindings,
+        views=["ne_above", "north"],
+        include_default_corners=False,
+        backgrounds=["dark", "light"],
+        uv_overlay=True,
+    )).data
+    views_page, uv_page = framed.previews
+    assert len(views_page.panels) == 4
+    assert {p.background for p in views_page.panels} == {"dark", "light"}
+    with Image.open(views_page.preview_png) as img:
+        for panel in views_page.panels:
+            assert 0 <= panel.x < panel.x + panel.width <= img.width
+            assert 0 <= panel.y < panel.y + panel.height <= img.height
+            # Corner pixel of each view tile matches its background color.
+            expected_rgb = (24, 24, 27) if panel.background == "dark" else (240, 240, 240)
+            assert img.getpixel((panel.x, panel.y))[:3] == expected_rgb
+    assert [p.view for p in uv_page.panels] == ["uv:side", "uv:north", "uv:south"]
+    with Image.open(uv_page.preview_png) as uv_img:
+        for panel in uv_page.panels:
+            assert 0 <= panel.x < panel.x + panel.width <= uv_img.width
+            assert 0 <= panel.y < panel.y + panel.height <= uv_img.height

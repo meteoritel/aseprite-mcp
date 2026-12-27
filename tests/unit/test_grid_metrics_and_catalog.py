@@ -347,3 +347,58 @@ def test_companion_skill_entrypoint_and_reference_links():
         _assert_relative_markdown_links(skill.parent / reference)
     _assert_relative_markdown_links(skill)
     _assert_relative_markdown_links(root / "README.md", scope_prefix="skills/aseprite-mcp-use/")
+
+
+def test_fonts_resolve_bare_filename_and_suggest_closest(tmp_path, monkeypatch):
+    from aseprite_mcp.core import fonts
+
+    font_dir = tmp_path / "sys_fonts"
+    font_dir.mkdir()
+    sample = font_dir / "SampleCJK.ttc"
+    sample.write_bytes(b"placeholder")
+    other = font_dir / "MonoPixel.ttf"
+    other.write_bytes(b"placeholder")
+
+    monkeypatch.setattr(fonts, "FONT_DIR", str(tmp_path / "no_user_fonts"))
+    monkeypatch.setattr(fonts, "_SYSTEM_FONT_DIRS", (str(font_dir),))
+    monkeypatch.delenv("WINDIR", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    fonts.clear_cache()
+    try:
+        resolved = fonts.load_font("samplecjk.ttc")
+        assert isinstance(resolved, fonts.TrueTypeFont)
+        assert Path(resolved.path) == sample
+
+        by_stem = fonts.load_font("MonoPixel")
+        assert Path(by_stem.path) == other
+
+        with pytest.raises(fonts.FontError) as exc:
+            fonts.load_font("SampleCJL.ttc")
+        assert str(sample) in str(exc.value)
+    finally:
+        fonts.clear_cache()
+
+
+def test_draw_sprite_maps_shared_frame_index_and_consolidated_missing_error(tmp_path):
+    dummy = tmp_path / "dummy.aseprite"
+    dummy.write_bytes(b"placeholder")
+
+    first_frame, compiled = sprite_map._compile_sprite_maps(
+        map_edits([
+            {"layer_name": "base", "rows": ["A"]},
+            {"layer_name": "shade", "frame_index": 3, "rows": ["A"]},
+        ]),
+        palette={"A": "#112233"},
+        sync_palette=False,
+        default_frame_index=2,
+    )
+    assert first_frame == 2
+    assert [edit["frame"] for edit in compiled["edits"]] == [2, 3]
+
+    err = failure(sprite_map.draw_sprite_maps(
+        filename=str(dummy),
+        palette={"A": "#112233"},
+        maps=map_edits([{"layer_name": "base", "rows": ["A"]} for _ in range(12)]),
+    ))
+    assert "Missing frame_index for 12 map(s)" in err
+    assert "+4 more" in err

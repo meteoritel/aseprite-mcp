@@ -318,9 +318,10 @@ def build_next_steps(
         if warning is not None:
             slot = data.slots[warning.slot]
             if slot.source != "pack":
+                inspect_file = slot.texture_file if slot.source == "png" and slot.texture_file else data.filename
                 steps.append(_next_step(
                     "review_frame", when=f"inspect {warning.slot} before editing: {warning.message}",
-                    args={"filename": data.filename, "frame_index": 1, "region": slot.region.model_dump()},
+                    args={"filename": inspect_file, "frame_index": 1, "region": slot.region.model_dump()},
                 ))
 
         if data.model_path is not None:
@@ -336,6 +337,12 @@ def build_next_steps(
                 again_args["resource_roots"] = list(arguments["resource_roots"])
             if arguments.get("uv_overlay"):
                 again_args["uv_overlay"] = True
+            if arguments.get("include_default_corners") is False:
+                again_args["include_default_corners"] = False
+            if arguments.get("bare"):
+                again_args["bare"] = True
+            if arguments.get("panel_size") is not None:
+                again_args["panel_size"] = arguments["panel_size"]
             if arguments["textures"]:
                 again_args["textures"] = {
                     name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
@@ -391,9 +398,14 @@ def build_next_steps(
                 ))
             return steps
 
+        all_slot_pngs = bool(arguments["textures"]) and all(
+            binding.png_path is not None for binding in arguments["textures"].values()
+        )
         base: dict[str, Any] = {
-            "filename": data.filename, "minecraft_version": data.minecraft_version, "uv_mode": data.uv_mode,
+            "minecraft_version": data.minecraft_version, "uv_mode": data.uv_mode,
         }
+        if arguments["filename"] or not all_slot_pngs:
+            base["filename"] = data.filename
         if data.preset:
             base["preset"] = data.preset
         else:
@@ -407,6 +419,12 @@ def build_next_steps(
         again_extra: dict[str, Any] = {"views": arguments["views"] or [], "backgrounds": data.backgrounds}
         if arguments.get("uv_overlay"):
             again_extra["uv_overlay"] = True
+        if arguments.get("include_default_corners") is False:
+            again_extra["include_default_corners"] = False
+        if arguments.get("bare"):
+            again_extra["bare"] = True
+        if arguments.get("panel_size") is not None:
+            again_extra["panel_size"] = arguments["panel_size"]
         steps.extend([
             _next_step("review_minecraft_model", when="compare the model after edits", args={**base, **again_extra}),
             _next_step("export_minecraft_model", when="preview model, textures and blockstate before writing",
