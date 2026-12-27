@@ -2,16 +2,17 @@
 
 ## 启动
 
-开发环境使用 Python 3.13+、uv 和本机 Aseprite。在仓库根目录运行以下命令。
+开发环境使用 uv（建议 `0.11+`，按 `.python-version` 自动管理 Python 3.13；离线主机预装 Python 3.13）和本机 Aseprite `1.3+`。在仓库根目录运行以下命令。
 
 ```sh
 uv sync --locked
-uv run --locked -m aseprite_mcp
+uv run --locked aseprite-mcp check
+uv run --locked aseprite-mcp
 ```
 
-服务通过 stdio 启动，读取仓库根目录的环境文件和包内运行指令。`ASEPRITE_PATH` 或 PATH 用来定位 Aseprite。`ASEPRITE_MCP_WORKSPACE`（兼容旧拼写 `ASERITE_MCP_WORKSPACE`）指定相对素材及新建工程路径的基准，默认使用服务工作目录；`ASEPRITE_MAX_CONCURRENCY` 控制并行 Aseprite 子进程上限（默认 4）。 [环境变量示例](../sample.env) · [运行指令](../aseprite_mcp/instructions.md) · [配套 Skill](../skills/aseprite-mcp-use/SKILL.md)
+服务通过 stdio 启动（也兼容 `uv run --locked -m aseprite_mcp`），读取仓库根目录 `.env`（可从 `sample.env` 复制创建）和包内运行指令。Aseprite 定位顺序为：进程 / 客户端 `env` > 仓库根 `.env` > `PATH` > 常见默认安装位置。`ASEPRITE_MCP_WORKSPACE`（兼容旧拼写 `ASERITE_MCP_WORKSPACE`）指定相对素材及新建工程路径的基准，默认使用服务工作目录；`ASEPRITE_MAX_CONCURRENCY` 控制并行 Aseprite 子进程上限（默认 4）。 [环境变量示例](../sample.env) · [运行指令](../aseprite_mcp/instructions.md) · [配套 Skill](../skills/aseprite-mcp-use/SKILL.md)
 
-客户端从其他目录启动时，使用 `uv --directory <仓库绝对路径> run --locked -m aseprite_mcp`。Codex 使用 TOML 配置，支持 `mcpServers` 的客户端使用 JSON。 [安装与配置](../README.md#安装与配置)
+客户端从其他目录启动时，使用 `uv run --project <仓库绝对路径> --locked aseprite-mcp` 以保留客户端工作目录。Codex 使用 TOML 配置，支持 `mcpServers` 的客户端使用 JSON。 [安装与配置](../README.md#安装与配置)
 
 ## 维护工具契约
 
@@ -35,7 +36,11 @@ uv run --locked -m aseprite_mcp
 
 ## 验证
 
-包内 Lua 源码使用 Lua 5.4 和 Aseprite 宿主 API。本地开发通过 PyCharm（EmmyLua2 插件）直接检查报错与跳转；如需 Aseprite API 补全与类型检查，可在仓库根目录配置 `.emmyrc.json`（设置 `runtime.version` 为 `"Lua5.4"`、`runtime.requirePattern` 为 `["?.lua"]`、`workspace.workspaceRoots` 为 `["aseprite_mcp"]`），并将 `workspace.library` 指向本地的 Aseprite Lua 类型定义目录（如放在已忽略的 `.local/lua-defs/aseprite-type-definition/definitions`，不要放入 `aseprite_mcp/lua_runtime/`）。
+包内 Lua 源码使用 Lua 5.4 和 Aseprite 宿主 API。仓库根目录已提供 [`.emmyrc.json`](../.emmyrc.json) 供 PyCharm（EmmyLua2 插件）进行报错检查与跳转；如需 Aseprite API 补全与类型检查，在仓库根目录将类型定义克隆到已忽略的 `.local/` 目录（不要放入 `aseprite_mcp/lua_runtime/`）：
+
+```sh
+git clone https://github.com/Tsukina-7mochi/aseprite-type-definition.git .local/lua-defs/aseprite-type-definition
+```
 
 测试按真实边界分为四组。一个故障只放在能证明它的最低成本真实边界验证，不为测试增加生产开关或平行实现。
 
@@ -44,7 +49,7 @@ uv run --locked -m aseprite_mcp
 - `tests/native`：只验证真实 Aseprite 才能产生的结果，例如实际像素、图层与帧、隐藏 cel、tilemap、导出文件与独立解码结果，以及验证后才发布的真实接线；找不到可用 Aseprite 时直接报配置失败。纯规则和逐项参数矩阵不在这一层重复。
 - `tests/lifecycle`：真实操作系统子进程树回收、取消、超时、输出超限与客户端断开后的清理。
 
-默认测试只运行 `unit` 与 `contract`，可在没有 Aseprite 的环境中验证；GitHub Actions 工作流执行同一默认快组。测试工程写入 pytest 临时目录。
+默认测试只运行 `unit` 与 `contract`，可在没有 Aseprite 的环境中验证；GitHub Actions 工作流在 `ubuntu-latest` 与 `windows-latest` 上使用固定版本的 `uv` 执行 `uv lock --check` 与同一默认快组。测试工程写入 pytest 临时目录。
 
 ```sh
 uv run --locked python -B -m pytest -p no:cacheprovider

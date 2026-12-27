@@ -6,8 +6,7 @@
       "args": [
         "run",
         "--locked",
-        "-m",
-        "aseprite_mcp"
+        "aseprite-mcp"
       ],
       "env": {}
     }
