@@ -169,9 +169,11 @@ def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
 def _model_shape(arguments: Mapping[str, Any], data: ModelCanvas | ModelReviewResult) -> dict[str, Any]:
     """Carry the reviewed geometry through the workflow independently of the active project."""
     shape: dict[str, Any] = {"minecraft_version": data.minecraft_version}
+    if data.front_facing != "north":
+        shape["front_facing"] = data.front_facing
     if data.model_path is not None:
         shape["model_path"] = data.model_path
-        if arguments["resource_roots"]:
+        if arguments.get("resource_roots"):
             shape["resource_roots"] = list(arguments["resource_roots"])
         return shape
 
@@ -210,9 +212,9 @@ def build_next_steps(
                        args={"filename": data.filename, "template": data.template}),
         ]
 
-    if tool_name == "create_minecraft_model":
+    if tool_name in ("create_minecraft_model", "update_minecraft_model"):
         slot = next(iter(data.slots))
-        review_args = {**_model_shape(arguments, data), "filename": data.filename, "uv_overlay": True}
+        review_args = {"filename": data.filename, "uv_overlay": True}
         return [
             _edit_target_next(data.filename, 1, [slot, "base"], stored_colors=arguments.get("palette"), slice_name=slot),
             _next_step("review_minecraft_model", when="check the blockout, then inspect mapped textures against the UV overlay",
@@ -329,17 +331,31 @@ def build_next_steps(
                     args={"filename": inspect_file, "frame_index": 1, "region": slot.region.model_dump()},
                 ))
 
-        shape = _model_shape(arguments, data)
-        base = shape.copy()
-        if data.filename != data.model_path and (arguments["filename"] or data.source_kind == "native"):
-            base["filename"] = data.filename
+        if data.spec_source == "embedded":
+            base: dict[str, Any] = {"filename": data.filename}
+            for key in ("uv_mode", "minecraft_version", "front_facing"):
+                if arguments[key] is not None:
+                    base[key] = arguments[key]
+            if arguments["resource_roots"]:
+                base["resource_roots"] = list(arguments["resource_roots"])
+        else:
+            shape = _model_shape(arguments, data)
+            base = shape.copy()
+            if data.filename != data.model_path and (arguments["filename"] or data.source_kind == "native"):
+                base["filename"] = data.filename
         if arguments["textures"]:
             base["textures"] = {
                 name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
             }
         again = {**base, "views": arguments["views"] or [], "backgrounds": data.backgrounds}
+        if arguments["custom_views"]:
+            again["custom_views"] = [
+                view.model_dump(mode="json", exclude_none=True) for view in arguments["custom_views"]
+            ]
         if arguments["uv_overlay"]:
             again["uv_overlay"] = True
+        if arguments["uv_detail"] is not None:
+            again["uv_detail"] = arguments["uv_detail"]
         if not arguments["include_default_corners"]:
             again["include_default_corners"] = False
         if arguments["bare"]:
@@ -388,14 +404,15 @@ def build_next_steps(
                 steps.append(_next_step(
                     "create_minecraft_model",
                     when="create an editable layered project from this model with named slices, imported PNGs and a hidden UV guide",
-                    args=shape,
+                    args=_model_shape(arguments, data),
                     missing=("filename",),
                 ))
             return steps
 
+        export_args = {key: value for key, value in base.items() if key != "resource_roots"}
         steps.append(_next_step(
             "export_minecraft_model", when="preview model, textures and blockstate before writing",
-            args={**base, "dry_run": True}, missing=("block_id", "output_directory"),
+            args={**export_args, "dry_run": True}, missing=("block_id", "output_directory"),
         ))
         return steps
 

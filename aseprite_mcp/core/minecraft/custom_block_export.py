@@ -10,8 +10,8 @@ from ..concurrency import reserve_artifacts
 from ..png_encoding import PngEncoding
 from ..static_delivery import Definition, Overwrite, Publication, Texture, deliver_static
 from .block_export import SlotTexture
-from .custom_block import ModelElement, ModelPlan, RenderLayer
-from .geometry import projected_uv
+from .custom_block import ModelElement, ModelPlan, RenderLayer, UVDetail, format_uv_mappings
+from .geometry import HORIZONTAL_FACINGS, HorizontalFacing, facing_y_rotation, projected_uv
 from .model_textures import ModelReport, load_model
 from .resources import ParsedBlockId
 
@@ -78,17 +78,30 @@ def model_document(
     return document
 
 
-def _blockstate(model: str, mode: StateMode) -> dict:
+def _blockstate(model: str, mode: StateMode, front_facing: HorizontalFacing = "north") -> dict:
     if mode == "default":
         return {"variants": {"": {"model": model}}}
-    variants = {"facing=north": {"model": model}}
-    for angle, facing in enumerate(("east", "south", "west"), start=1):
-        variants[f"facing={facing}"] = {"model": model, "y": angle * 90}
+    variants: dict[str, dict[str, object]] = {}
+    for target in HORIZONTAL_FACINGS:
+        angle = facing_y_rotation(front_facing, target)
+        entry: dict[str, object] = {"model": model}
+        if angle:
+            entry["y"] = angle
+        variants[f"facing={target}"] = entry
     return {"variants": variants}
 
 
-def _rendering_hints(plan: ModelPlan, loader: ModLoader, layer: RenderLayer) -> list[str]:
+def _rendering_hints(plan: ModelPlan, loader: ModLoader, layer: RenderLayer, blockstate: StateMode) -> list[str]:
     hints = []
+    if blockstate == "facing":
+        mapping = ", ".join(
+            f"{direction}={facing_y_rotation(plan.front_facing, direction)}deg"
+            for direction in HORIZONTAL_FACINGS
+        )
+        hints.append(
+            f"Horizontal facing assumes model front faces {plan.front_facing} ({mapping}). "
+            "Set front_facing if the authored front faces another horizontal direction."
+        )
     if "texture_object" in plan.version.verified:
         hints.append("Java selects each sprite's pass from Alpha and force_translucent.")
     elif loader == "fabric":
@@ -107,6 +120,7 @@ def _rendering_hints(plan: ModelPlan, loader: ModLoader, layer: RenderLayer) -> 
 async def deliver_model(
     filename: str, plan: ModelPlan, resource: ParsedBlockId, root: Path, *,
     mod_loader: ModLoader, blockstate: StateMode, dry_run: bool, overwrite: Overwrite, png_encoding: PngEncoding,
+    uv_detail: UVDetail = "summary",
 ) -> ModelExportReceipt:
     name = resource.resource_path
     model = f"{resource.namespace}:block/{name}"
@@ -130,13 +144,14 @@ async def deliver_model(
     layer = source.report.render_layer
     items: list[Texture | Definition] = [Texture(path, source.images[key]) for key, path in paths.items()]
     items.append(Definition(model_file, model_document(plan, textures, mod_loader, layer)))
-    items.append(Definition(state_file, _blockstate(model, blockstate)))
+    items.append(Definition(state_file, _blockstate(model, blockstate, plan.front_facing)))
     publication = await deliver_static(
         source.report.filename, root, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
     )
+    report = source.report.model_copy(update={"uv_mappings": format_uv_mappings(source.report.uv_mappings, uv_detail)})
     return ModelExportReceipt(
-        **source.report.model_dump(), **publication.model_dump(), block_id=resource.full_id,
+        **report.model_dump(), **publication.model_dump(), block_id=resource.full_id,
         model=model, model_file=str(model_file), blockstate_file=str(state_file), blockstate=blockstate,
         textures=textures, particle_slot=next(iter(textures)), mod_loader=mod_loader,
-        rendering_hints=_rendering_hints(plan, mod_loader, layer),
+        rendering_hints=_rendering_hints(plan, mod_loader, layer, blockstate),
     )

@@ -218,7 +218,13 @@ def test_uv_mappings_texel_density_mixed_diagnostics_and_multiblock(tmp_path):
         "from": [0, 10, 0], "to": [16, 14, 14],
         "faces": {"up": {"uv": [0, 0, 16, 16]}, "south": {"uv": [0, 0, 15.5, 4], "rotation": 90}},
     })
-    reviewed = run(review_minecraft_model(filename=str(tex_16), elements=[leg, cushion], uv_mode="stretch")).data
+    summary_only = run(review_minecraft_model(filename=str(tex_16), elements=[leg, cushion], uv_mode="stretch")).data
+    assert summary_only.uv_mappings["all"].face_count == 12
+    assert summary_only.uv_mappings["all"].faces is None
+
+    reviewed = run(review_minecraft_model(
+        filename=str(tex_16), elements=[leg, cushion], uv_mode="stretch", uv_detail="full",
+    )).data
     faces = {(f.element_index, f.direction): f for f in reviewed.uv_mappings["all"].faces}
 
     leg_south = faces[(0, "south")]
@@ -279,6 +285,7 @@ def test_uv_mappings_texel_density_mixed_diagnostics_and_multiblock(tmp_path):
         bare=True,
         panel_size=128,
         backgrounds=["transparent"],
+        uv_detail="full",
     ))
     assert mb_out.data.source_kind == "png"
     assert mb_out.data.diagnostics == []
@@ -390,3 +397,99 @@ def test_review_minecraft_model_corner_views_bare_mode_and_panels(tmp_path):
         for panel in uv_page.panels:
             assert 0 <= panel.x < panel.x + panel.width <= uv_img.width
             assert 0 <= panel.y < panel.y + panel.height <= uv_img.height
+
+
+def test_front_facing_blockstate_cameras_and_diagnostic_aggregation(tmp_path):
+    from aseprite_mcp.core.minecraft.custom_block_render import CameraAngleSpec
+    from aseprite_mcp.tools.review import review_minecraft_model
+
+    north_png = tmp_path / "north.png"
+    south_png = tmp_path / "south.png"
+    side_png = tmp_path / "side.png"
+    Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(north_png)
+    Image.new("RGBA", (16, 16), (0, 255, 0, 255)).save(south_png)
+    Image.new("RGBA", (16, 16), (0, 0, 255, 255)).save(side_png)
+    cube = [ModelElementSpec.model_validate({
+        "from": [0, 0, 0], "to": [16, 16, 16], "texture": "side",
+        "faces": {"north": {"texture": "north"}, "south": {"texture": "south"}},
+    })]
+    bindings = {
+        "north": TextureSlotBinding(png_path=str(north_png)),
+        "south": TextureSlotBinding(png_path=str(south_png)),
+        "side": TextureSlotBinding(png_path=str(side_png)),
+    }
+
+    # front_facing="south" aims front / front_right_3q at the green south face, while custom_views works standalone.
+    south_review = run(review_minecraft_model(
+        elements=cube,
+        textures=bindings,
+        front_facing="south",
+        views=["front", "front_right_3q"],
+        custom_views=[CameraAngleSpec(azimuth=18, elevation=12, label="gentle")],
+        include_default_corners=False,
+        bare=True,
+        panel_size=96,
+        backgrounds=["transparent"],
+    )).data
+    assert south_review.front_facing == "south"
+    page, = south_review.previews
+    assert [panel.view for panel in page.panels] == ["front", "front_right_3q", "custom:1"]
+    assert [panel.label for panel in page.panels] == ["Front (S)", "Front-Right 3/4 (S)", "gentle"]
+    with Image.open(page.preview_png) as img:
+        front_colors = {px[:3] for _, px in img.crop((0, 0, 96, 96)).getcolors() if px[3] > 0}
+        assert front_colors == {(0, 204, 0)}
+
+    # Custom views alone satisfy include_default_corners=False without requiring preset views.
+    custom_only = run(review_minecraft_model(
+        elements=cube,
+        textures=bindings,
+        custom_views=[CameraAngleSpec(azimuth=180, elevation=0)],
+        include_default_corners=False,
+        bare=True,
+        panel_size=64,
+        backgrounds=["transparent"],
+    )).data
+    assert custom_only.previews[0].views == ["az180 el0"]
+
+    # blockstate="facing" compensates for front_facing and records the mapping in rendering_hints.
+    pack = tmp_path / "pack_south"
+    exported = run(export_minecraft_model(
+        block_id="demo:cabinet",
+        output_directory=str(pack),
+        elements=cube,
+        textures=bindings,
+        front_facing="south",
+        blockstate="facing",
+    )).data
+    assert exported.front_facing == "south"
+    assert exported.uv_mappings["side"].faces is None
+    assert any("front faces south" in hint for hint in exported.rendering_hints)
+    state_doc = json.loads(Path(exported.blockstate_file).read_text(encoding="utf-8"))
+    assert state_doc["variants"] == {
+        "facing=north": {"model": "demo:block/cabinet", "y": 180},
+        "facing=east": {"model": "demo:block/cabinet", "y": 270},
+        "facing=south": {"model": "demo:block/cabinet"},
+        "facing=west": {"model": "demo:block/cabinet", "y": 90},
+    }
+
+    # Multi-slot subpixel_uv aggregates into one model-level info item sorted after warnings.
+    sub_elements = [
+        ModelElementSpec.model_validate({
+            "from": [0.1, 0, 0], "to": [4.35, 10, 4], "texture": "north",
+            "faces": {"south": {"uv": [0, 0, 16, 16]}},
+        }),
+        ModelElementSpec.model_validate({
+            "from": [5.15, 0, 0], "to": [10.4, 8, 4], "texture": "south",
+        }),
+    ]
+    sub_review = run(review_minecraft_model(
+        elements=sub_elements,
+        textures={"north": bindings["north"], "south": bindings["south"]},
+        uv_mode="auto_size",
+    )).data
+    subpixel_items = [item for item in sub_review.diagnostics if item.code == "subpixel_uv"]
+    assert len(subpixel_items) == 1
+    assert subpixel_items[0].level == "info" and subpixel_items[0].slot == "model"
+    assert "north, south" in subpixel_items[0].message
+    levels = [item.level for item in sub_review.diagnostics]
+    assert levels == sorted(levels, key=lambda level: 0 if level == "warning" else 1)

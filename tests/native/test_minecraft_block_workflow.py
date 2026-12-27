@@ -397,9 +397,16 @@ def test_custom_beam_keeps_face_crops_from_project_through_published_json(invoke
     reviewed = invoke(review["name"], **review["arguments"], envelope=True)
     assert reviewed["data"]["diagnostics"] == []
     publish = reviewed["next"][-1]["args"]
-    args = dict(publish["arguments"], block_id="demo:beam", output_directory=str(tmp_path / "pack"), dry_run=False)
+    args = dict(
+        publish["arguments"],
+        block_id="demo:beam",
+        output_directory=str(tmp_path / "pack"),
+        uv_detail="full",
+        dry_run=False,
+    )
     saved = invoke(publish["name"], **args)
     assert saved["minecraft_version"] == "1.21.11"
+    assert saved["spec_source"] == "embedded"
     assert saved["uv_mappings"] == created["data"]["uv_mappings"]
     faces = json.loads(Path(saved["model_file"]).read_text())["elements"][0]["faces"]
     assert "down" not in faces
@@ -487,4 +494,119 @@ def test_model_multi_slot_slices_pure_groups_export_and_sorted_slices(invoke, tm
     with Image.open(exported["textures"]["mat_a"]["texture_file"]) as wood_img:
         assert wood_img.convert("RGBA").getpixel((0, 0)) == (139, 90, 43, 255)
     with Image.open(exported["textures"]["mat_b"]["texture_file"]) as brass_img:
+        assert brass_img.convert("RGBA").getpixel((0, 0)) == (212, 175, 55, 255)
+
+
+def test_embedded_model_spec_non_destructive_update_and_front_facing_workflow(invoke, tmp_path):
+    project = str(tmp_path / "cabinet.aseprite")
+    initial_elements = [
+        {"from": [1, 0, 2], "to": [15, 14, 14], "texture": "walnut"},
+        {"from": [2, 2, 14], "to": [14, 12, 15], "texture": "linen"},
+    ]
+    created_env = invoke(
+        "create_minecraft_model",
+        filename=project,
+        elements=initial_elements,
+        uv_mode="auto_size",
+        minecraft_version="1.21.11",
+        front_facing="south",
+        texture_size=32,
+        envelope=True,
+    )
+    created = created_env["data"]
+    assert created["front_facing"] == "south"
+    assert (created["width"], created["height"]) == (64, 32)
+    # Next step for an embedded-spec project omits the bulky elements array.
+    next_review = created_env["next"][1]["args"]["arguments"]
+    assert next_review == {"filename": project, "uv_overlay": True}
+
+    # Paint distinct markers in both initial slots.
+    invoke("draw_sprite_maps", filename=project, frame_index=1, maps=[
+        {"slice_name": "walnut", "layer_name": ["walnut", "base"], "palette": {"w": "#5A3820", "m": "#EECC33"},
+         "rows": ["mm" + "w" * 30] + ["w" * 32] * 31},
+        {"slice_name": "linen", "layer_name": ["linen", "base"], "palette": {"l": "#DDD6C8"},
+         "rows": ["l" * 32] * 32},
+    ])
+
+    # Review directly from filename without repeating elements, uv_mode, minecraft_version, or front_facing.
+    reviewed_env = invoke(
+        "review_minecraft_model",
+        filename=project,
+        views=["front", "front_right_3q"],
+        custom_views=[{"azimuth": 16, "elevation": 12, "label": "shelf"}],
+        include_default_corners=False,
+        envelope=True,
+    )
+    reviewed = reviewed_env["data"]
+    assert reviewed["spec_source"] == "embedded"
+    assert reviewed["front_facing"] == "south"
+    assert reviewed["minecraft_version"] == "1.21.11"
+    assert reviewed["uv_mode"] == "auto_size"
+    assert "faces" not in reviewed["uv_mappings"]["walnut"]
+    assert reviewed["previews"][0]["views"] == ["Front (S)", "Front-Right 3/4 (S)", "shelf"]
+    replay_args = reviewed_env["next"][0]["args"]["arguments"]
+    assert "elements" not in replay_args
+    assert replay_args["custom_views"] == [{"azimuth": 16.0, "elevation": 12.0, "label": "shelf"}]
+
+    # Non-destructive update: revise walnut geometry, add a new brass slot, leave linen unused (preserved by default).
+    revised_elements = [
+        {"from": [1, 0, 2], "to": [15, 16, 14], "texture": "walnut"},
+        {"from": [3, 14, 14], "to": [13, 15, 15], "texture": "brass"},
+    ]
+    updated = invoke(
+        "update_minecraft_model",
+        filename=project,
+        elements=revised_elements,
+        texture_size=16,
+    )
+    assert updated["preserved_slots"] == ["walnut"]
+    assert updated["added_slots"] == ["brass"]
+    assert updated["unused_slots"] == ["linen"]
+    assert updated["removed_slots"] == []
+    assert updated["front_facing"] == "south"
+    assert (updated["width"], updated["height"]) == (80, 32)
+    assert updated["slots"]["walnut"] == {"x": 0, "y": 0, "width": 32, "height": 32}
+    assert updated["slots"]["brass"] == {"x": 64, "y": 0, "width": 16, "height": 16}
+    assert any(item["code"] == "unused_slots_preserved" for item in updated["diagnostics"])
+
+    # Verify hidden uv_guide stayed hidden and walnut's painted marker pixels survived untouched.
+    info = invoke("get_sprite_info", filename=project)
+    guide = next(layer for layer in info["layers"] if layer["path"] == ["uv_guide"])
+    assert guide["visible"] is False
+
+    # Paint the new brass slot and clean up unused linen slice explicitly.
+    invoke("draw_sprite_maps", filename=project, frame_index=1, maps=[
+        {"slice_name": "brass", "layer_name": ["brass", "base"], "palette": {"b": "#D4AF37"},
+         "rows": ["b" * 16] * 16},
+    ])
+    cleaned = invoke("update_minecraft_model", filename=project, remove_unused_slots=True)
+    assert cleaned["removed_slots"] == ["linen"]
+    assert {item["name"] for item in invoke("list_slices", filename=project)} == {"walnut", "brass"}
+
+    # Export without repeating geometry or front_facing: inherits updated embedded spec and front_facing="south".
+    pack_root = tmp_path / "exported_cabinet"
+    exported = invoke(
+        "export_minecraft_model",
+        filename=project,
+        block_id="demo:cabinet",
+        output_directory=str(pack_root),
+        blockstate="facing",
+        dry_run=False,
+    )
+    assert exported["spec_source"] == "embedded"
+    assert exported["front_facing"] == "south"
+    assert any("front faces south" in hint for hint in exported["rendering_hints"])
+    state_doc = json.loads(Path(exported["blockstate_file"]).read_text(encoding="utf-8"))
+    assert state_doc["variants"] == {
+        "facing=north": {"model": "demo:block/cabinet", "y": 180},
+        "facing=east": {"model": "demo:block/cabinet", "y": 270},
+        "facing=south": {"model": "demo:block/cabinet"},
+        "facing=west": {"model": "demo:block/cabinet", "y": 90},
+    }
+    model_doc = json.loads(Path(exported["model_file"]).read_text(encoding="utf-8"))
+    assert model_doc["elements"][0]["to"] == [15.0, 16.0, 14.0]
+    with Image.open(exported["textures"]["walnut"]["texture_file"]) as walnut_img:
+        assert walnut_img.convert("RGBA").getpixel((0, 0)) == (238, 204, 51, 255)
+        assert walnut_img.convert("RGBA").getpixel((2, 0)) == (90, 56, 32, 255)
+    with Image.open(exported["textures"]["brass"]["texture_file"]) as brass_img:
         assert brass_img.convert("RGBA").getpixel((0, 0)) == (212, 175, 55, 255)

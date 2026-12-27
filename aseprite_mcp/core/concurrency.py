@@ -235,6 +235,15 @@ def lock_model_create(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks(locks)
 
 
+def lock_model_update(args: Mapping[str, Any]) -> ResourceLocks:
+    locks: ResourceLocks = [(_canonical_key(args["filename"]), True)]
+    if model_path := args.get("model_path"):
+        locks.append((_canonical_key(model_path, allow_active=False), False))
+    for root in args.get("resource_roots") or ():
+        locks.append((_canonical_key(root, allow_active=False), False))
+    return _merge_locks(locks)
+
+
 def _model_texture_locks(textures: Mapping[str, Any] | None) -> tuple[ResourceLocks, bool, bool]:
     if not textures:
         return [], False, False

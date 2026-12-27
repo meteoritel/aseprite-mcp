@@ -728,11 +728,15 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
 
 def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tmp_path):
     create, = search("create_minecraft_model", detail="full")["data"]["tools"]
+    update, = search("update_minecraft_model", detail="full")["data"]["tools"]
     review, = search("review_minecraft_model", detail="full")["data"]["tools"]
     export, = search("export_minecraft_model", detail="full")["data"]["tools"]
     assert create["invocation"] == "call_tool" and create["inputSchema"]["required"] == ["filename"]
     assert create["exclusive_constraints"] == [["preset", "elements", "model_path"]]
+    assert update["invocation"] == "call_tool" and not update["inputSchema"].get("required")
+    assert update["exclusive_constraints"] == [["preset", "elements", "model_path"]]
     assert search("创建模型")["data"]["tools"][0]["name"] == "create_minecraft_model"
+    assert search("更新模型")["data"]["tools"][0]["name"] == "update_minecraft_model"
     assert review["invocation"] == "call_tool" and not review["inputSchema"].get("required")
     assert set(export["inputSchema"]["required"]) == {"block_id", "output_directory"}
     assert review["exclusive_constraints"] == [["preset", "elements", "model_path"]]
@@ -745,6 +749,7 @@ def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tm
         ({"elements": [{}], "preset": "pane"}, "Choose at most one"),
         ({"preset": "slab", "model_path": str(tmp_path / "m.json")}, "Choose at most one"),
         ({"resource_roots": [str(tmp_path)]}, "resource_roots requires model_path"),
+        ({"texture_size": 64}, "project slices or PNGs"),
         ({"elements": [{"from": [-17, 2, 3]}]}, "from"),
         ({"elements": [{"to": [0, 0, 2]}]}, "positive dimensions"),
         ({"elements": [{"faces": {"up": {"rotation": False}}}]}, "rotation"),
@@ -756,6 +761,12 @@ def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tm
     ]:
         _assert_tool_error(invoke(**args), hint)
 
+    export_bad = call(*discovery_session, "call_tool", {
+        "name": export["name"],
+        "arguments": {"block_id": "demo:box", "output_directory": str(tmp_path), "texture_size": 64},
+    })
+    _assert_tool_error(export_bad, "project slices or PNGs")
+
     source = tmp_path / "trellis.png"
     image = Image.new("RGBA", (4, 4), "red")
     image.putpixel((0, 0), (0, 0, 0, 0))
@@ -764,6 +775,10 @@ def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tm
     textures = {"all": {"render_layer": "solid"}}
     reply = invoke(filename=str(source), elements=elements, textures=textures, uv_mode="auto_size", uv_overlay=True)
     assert not reply["isError"], reply
+    # Verify call_tool forwards standard MCP ImageContent blocks for extension review tools.
+    image_blocks = reply["content"][1:]
+    assert len(image_blocks) == 2
+    assert all(block["type"] == "image" and block["mimeType"] == "image/png" and block["data"] for block in image_blocks)
     payload = reply["structuredContent"]
     validate(payload, review["outputSchema"])
     assert payload["data"]["detected_render_layer"] == "cutout"

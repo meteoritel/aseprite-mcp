@@ -77,6 +77,95 @@ function canvas.create_canvas(args, output)
         local target = layers.require_existing(sprite, hidden_path)
         target.isVisible = false
     end
+    if args.model_spec then
+        sprite.properties("aseprite_mcp").minecraft_model = args.model_spec
+    end
+    local paths = {}
+    local first_image_layer = collect_paths(sprite.layers, paths)
+    return project.save(sprite, output, paths, {
+        palette_size = #sprite.palettes[1],
+        first_image_layer = first_image_layer,
+    })
+end
+
+function canvas.update_model_project(args, output)
+    local sprite = assert(app.activeSprite, "No active sprite")
+    if #sprite.frames ~= 1 then error("Model project update requires a single-frame project") end
+    if sprite.colorMode ~= ColorMode.RGB then error("Model project update requires an RGB project") end
+
+    for _, slot_name in ipairs(args.preserved_slots or {}) do
+        slices.require_bounded(sprite, slot_name)
+    end
+    for _, added in ipairs(args.added_slots or {}) do
+        if slices.find(sprite, added.name, false) then
+            error("Slice already exists for added slot: " .. added.name)
+        end
+        local existing_layer = layers.find(sprite, {added.name})
+        if existing_layer and not existing_layer.isGroup then
+            error("Top-level non-group layer conflicts with added slot group: " .. added.name)
+        end
+    end
+
+    local guide = args.uv_guide
+    if guide then
+        local existing_guide = layers.find(sprite, {guide.layer_name})
+        if existing_guide and (existing_guide.isGroup or existing_guide.isTilemap) then
+            error("UV guide layer name conflicts with a group or tilemap: " .. guide.layer_name)
+        end
+    end
+
+    app.transaction(function()
+        if args.width > sprite.width or args.height > sprite.height then
+            sprite:crop(0, 0, math.max(sprite.width, args.width), math.max(sprite.height, args.height))
+        end
+
+        for _, added in ipairs(args.added_slots or {}) do
+            local rect = added.region
+            sprite:newSlice(Rectangle(rect.x, rect.y, rect.width, rect.height)).name = added.name
+            if not layers.find(sprite, {added.name}) then
+                build_group(sprite, added.group, nil)
+            end
+        end
+
+        for _, stamp in ipairs(args.stamps or {}) do
+            local target = layers.require_existing(sprite, stamp.layer_path)
+            if target.isGroup or target.isTilemap then
+                error("Stamp target must be a leaf image layer: " .. layers.ref_text(stamp.layer_path))
+            end
+            local img = assert(Image {fromFile = stamp.image_path}, "Could not load staged PNG: " .. stamp.image_path)
+            sprite:newCel(target, 1, img, Point(stamp.x or 0, stamp.y or 0))
+        end
+
+        for _, slot_name in ipairs(args.remove_slots or {}) do
+            local slice = slices.find(sprite, slot_name, false)
+            if slice then sprite:deleteSlice(slice) end
+            local group = layers.find(sprite, {slot_name})
+            if group and group.isGroup and #sprite.layers > 1 then
+                sprite:deleteLayer(group)
+            end
+        end
+
+        if guide then
+            local guide_layer = layers.find(sprite, {guide.layer_name})
+            if not guide_layer then
+                guide_layer = sprite:newLayer()
+                guide_layer.name = guide.layer_name
+            end
+            local old_cel = guide_layer:cel(1)
+            if old_cel then sprite:deleteCel(old_cel) end
+            local img = assert(Image {fromFile = guide.image_path}, "Could not load staged UV guide PNG: " .. guide.image_path)
+            sprite:newCel(guide_layer, 1, img, Point(0, 0))
+            guide_layer.isVisible = false
+        elseif args.remove_uv_guide_layer then
+            local old_guide = layers.find(sprite, {args.remove_uv_guide_layer})
+            if old_guide and old_guide.isImage and #sprite.layers > 1 then
+                sprite:deleteLayer(old_guide)
+            end
+        end
+
+        sprite.properties("aseprite_mcp").minecraft_model = args.model_spec
+    end)
+
     local paths = {}
     local first_image_layer = collect_paths(sprite.layers, paths)
     return project.save(sprite, output, paths, {

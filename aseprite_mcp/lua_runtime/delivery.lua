@@ -334,6 +334,45 @@ function delivery.snapshot_slices(args)
     return {size = {sprite.width, sprite.height}, slices = selected}
 end
 
+function delivery.read_model_spec()
+    local sprite = assert(app.activeSprite, "No active sprite")
+    local props = sprite.properties("aseprite_mcp")
+    local raw_spec = props and props.minecraft_model or nil
+    if type(raw_spec) ~= "string" or raw_spec == "" then
+        raw_spec = nil
+    end
+    local slice_list = {}
+    for _, slice in ipairs(sprite.slices) do
+        local bounds = slice.bounds
+        if bounds then
+            slice_list[#slice_list + 1] = {
+                name = slice.name,
+                x = bounds.x,
+                y = bounds.y,
+                width = bounds.width,
+                height = bounds.height,
+            }
+        end
+    end
+    local top_layers = {}
+    for index, layer in ipairs(sprite.layers) do
+        top_layers[index] = {
+            name = layer.name,
+            is_group = layer.isGroup,
+            is_image = layer.isImage,
+        }
+    end
+    return {
+        width = sprite.width,
+        height = sprite.height,
+        frames = #sprite.frames,
+        color_mode = sprite.colorMode == ColorMode.RGB and "rgb" or "other",
+        slices = slice_list,
+        top_layers = top_layers,
+        model_spec = raw_spec,
+    }
+end
+
 function delivery.import_image_as_layer(args, output)
     local sprite = assert(app.activeSprite, "No active sprite")
     if sprite.colorMode ~= ColorMode.RGB then

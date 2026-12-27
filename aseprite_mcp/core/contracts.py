@@ -356,6 +356,7 @@ class ContractTool(Tool):
     """Validate catalog examples and tool calls against the same JSON contract."""
 
     exclusive_arguments: tuple[ExclusiveArguments, ...] = Field(default=(), exclude=True)
+    unknown_argument_hints: dict[str, str] = Field(default_factory=dict, exclude=True)
 
     @cached_property
     def discovery_output_schema(self) -> dict | None:
@@ -363,9 +364,17 @@ class ContractTool(Tool):
         return _publish_schema(schema) if schema is not None else None
 
     @classmethod
-    def from_function(cls, fn, *, exclusive_arguments: tuple[ExclusiveArguments, ...] = (), **kwargs):
+    def from_function(
+        cls,
+        fn,
+        *,
+        exclusive_arguments: tuple[ExclusiveArguments, ...] = (),
+        unknown_argument_hints: Mapping[str, str] | None = None,
+        **kwargs,
+    ):
         tool = super().from_function(fn, **kwargs)
         tool.exclusive_arguments = exclusive_arguments
+        tool.unknown_argument_hints = dict(unknown_argument_hints or {})
         tool.parameters = _publish_schema(tool.parameters)
         tool.parameters["additionalProperties"] = False
         docstring = inspect.cleandoc(tool.description)
@@ -392,10 +401,15 @@ class ContractTool(Tool):
         unknown = sorted(arguments.keys() - properties.keys())
         if unknown:
             accepted = ", ".join(properties)
-            message = f"Unknown argument(s): {', '.join(unknown)}. Accepted fields: {accepted}"
+            hints = [self.unknown_argument_hints[name] for name in unknown if name in self.unknown_argument_hints]
+            hint_suffix = f". {' '.join(hints)}" if hints else ""
+            message = f"Unknown argument(s): {', '.join(unknown)}. Accepted fields: {accepted}{hint_suffix}"
             issues = [
                 ContractValidationIssue(
-                    field=field_name, code="unknown_argument", message="Unknown argument", allowed=accepted or "none",
+                    field=field_name,
+                    code="unknown_argument",
+                    message=self.unknown_argument_hints.get(field_name, "Unknown argument"),
+                    allowed=accepted or "none",
                 )
                 for field_name in unknown
             ]

@@ -56,6 +56,7 @@ class ToolSpec:
     resources: locks.LockPlanner = locks.lock_write
     role: Literal["default", "inspect", "terminal"] = "default"
     exclusive_arguments: tuple[ExclusiveArguments, ...] = ()
+    unknown_argument_hints: tuple[tuple[str, str], ...] = ()
 
     @property
     def invocation(self) -> Literal["direct", "call_tool"]:
@@ -81,6 +82,13 @@ _MODEL_SHAPE = ExclusiveArguments(("preset", "elements"), "Choose either preset 
 _REVIEW_MODEL_SHAPE = ExclusiveArguments(
     ("preset", "elements", "model_path"), "Choose at most one of preset, elements, or model_path",
 )
+_MODEL_TEXTURE_SIZE_HINTS: tuple[tuple[str, str], ...] = (
+    (
+        "texture_size",
+        "Hint: texture_size is only used by create_minecraft_model/update_minecraft_model for new blank slots; "
+        "review and export always read actual dimensions from project slices or PNGs.",
+    ),
+)
 
 _TOOLS = (
     # canvas
@@ -95,7 +103,7 @@ _TOOLS = (
         "canvas", "minecraft", "create_minecraft_model", "extension", Stage.INIT,
         effect="edit_project", intent_group="minecraft_model", resources=locks.lock_model_create,
         exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
-        distinction="Initialize a layered static Java model project from a preset, custom boxes, or existing model JSON with slices and optional UV guide.",
+        distinction="Initialize a layered static Java model project with embedded model spec, slices and optional UV guide.",
         terms=(*_MODEL_TERMS, "创建模型", "初始化模型", "创建静态模型", "创建方块模型", "模型贴图工程", "UV引导",
                "create minecraft model", "init model project", "model uv project", "model canvas"),
         examples=(
@@ -289,9 +297,10 @@ _TOOLS = (
         "export", "minecraft", "export_minecraft_model", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="minecraft_model", resources=locks.lock_model_export, role="terminal",
         exclusive_arguments=(_MODEL_SHAPE,),
-        distinction="Export non-full boxes or glass with UVs, PNGs, blockstates and loader hints.",
+        unknown_argument_hints=_MODEL_TEXTURE_SIZE_HINTS,
+        distinction="Export non-full boxes or glass with UVs, PNGs, blockstates (honoring front_facing) and loader hints.",
         terms=(*_MODEL_TERMS, "导出非完整方块", "导出玻璃", "导出半透明方块", "导出模型", "export minecraft model",
-               "export glass", "force_translucent", "neoforge", "fabric"),
+               "export glass", "force_translucent", "front_facing", "neoforge", "fabric"),
         examples=({"block_id": "example:glass", "output_directory": "resources", "dry_run": True},),
     ),
     ToolSpec(
@@ -675,16 +684,29 @@ _TOOLS = (
         "review", "minecraft", "review_minecraft_model", "extension", Stage.REVIEW,
         effect="read", intent_group="minecraft_model", resources=locks.lock_model_review,
         exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
-        distinction="Review static Java boxes or model JSON for UV distortion, shared sprites, coplanar faces and Alpha.",
+        unknown_argument_hints=_MODEL_TEXTURE_SIZE_HINTS,
+        distinction="Review static Java boxes, embedded project specs, or model JSON with flexible cameras, UV diagnostics and Alpha.",
         effect_note="Only save_preview_to persists PNGs.",
         terms=(*_MODEL_TERMS, *_PREVIEW_3D_TERMS, "预览非完整方块", "预览玻璃", "预览半透明方块", "审阅模型",
                "读取模型", "模型JSON", "UV展开", "UV线框", "静态方块模型", "UV拉伸", "像素密度", "共面重叠",
-               "texel density", "uv distortion", "z-fighting",
+               "自定义视角", "正面视角", "front_facing", "custom_views", "texel density", "uv distortion", "z-fighting",
                "review minecraft model", "preview glass", "preview minecraft model", "model json", "uv overlay", "uv map"),
         examples=(
             {"preset": "slab"},
             {"elements": [{"to": [16, 8, 16]}]},
             {"model_path": "D:/mod/src/main/resources/assets/example/models/block/pot.json", "uv_overlay": True},
+        ),
+    ),
+    ToolSpec(
+        "canvas", "minecraft", "update_minecraft_model", "extension", Stage.EDIT,
+        effect="edit_project", intent_group="minecraft_model", resources=locks.lock_model_update,
+        exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
+        distinction="Update an existing Minecraft model project's geometry, UVs, front_facing, and UV guide while preserving painted slot artwork.",
+        terms=(*_MODEL_TERMS, "更新模型", "修改模型几何", "更新模型规格", "保留材质改结构", "刷新UV引导",
+               "update minecraft model", "revise model geometry", "preserve textures", "front_facing"),
+        examples=(
+            {"elements": [{"from": [0, 0, 0], "to": [16, 8, 16]}]},
+            {"front_facing": "south"},
         ),
     ),
     ToolSpec(

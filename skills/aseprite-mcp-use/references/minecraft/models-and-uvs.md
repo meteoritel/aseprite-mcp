@@ -10,7 +10,7 @@ Use this guide for cuboids, sheets, custom face UVs, glass, and existing Java bl
 | Retexture an existing model | `create_minecraft_model(filename=..., model_path=...)` imports available PNGs into editable slices. Review with both paths. | `export_static_textures` for the affected PNGs. Keep parent models, JSON, and blockstates intact. |
 | Build a new model | Choose a `preset` or design `elements`. Use `create_minecraft_model` for a new layered project or `review_minecraft_model` directly with existing artwork. | `export_minecraft_model` for the model, textures, and blockstate. |
 
-Choose one of `model_path`, `preset`, and `elements`. The default shape is a cube. Keep the target `minecraft_version` throughout. The `.aseprite` file holds the artwork, slices, and optional guide. **Retain the shape arguments in `next`** for review and delivery. A filename alone cannot reconstruct custom boxes. Keep the model JSON alongside the artwork when an editable model is requested.
+Choose one of `model_path`, `preset`, and `elements`. The default shape is a cube. Keep the target `minecraft_version` and `front_facing` (default `"north"`) consistent. Projects created by `create_minecraft_model` embed their geometry, `uv_mode`, `minecraft_version`, `front_facing`, and guide metadata inside the `.aseprite` file, so `review_minecraft_model` and `export_minecraft_model` reuse that embedded spec from `filename` alone without repeating `elements`. Use `update_minecraft_model` to revise geometry, UVs, or `front_facing` while preserving all painted slot artwork (`overwrite=true` on `create_minecraft_model` recreates from scratch and clears pixels). `texture_size` only sizes newly created blank slots; review and export always read actual dimensions from project slices or PNGs. For standalone PNGs or projects without an embedded spec, retain the shape arguments in `next`.
 
 ### Existing model JSON
 
@@ -101,14 +101,14 @@ Use `uv_mappings[slot].faces` and identify the face by zero-based `element_index
 
 ## Review and correct
 
-Use the returned review arguments after blocking in the materials. Keep `uv_guide_layer` hidden during composite review and publication. That layer records the layout at project creation. After changing geometry or UVs, use a fresh `uv_overlay` page and face table. Reuse the project if the slot layout still matches. For a changed slot layout, create a separate project and transfer the affected artwork.
+Use the returned review arguments after blocking in the materials. Keep `uv_guide_layer` hidden during composite review and publication. After changing geometry, UVs, or `front_facing`, call `update_minecraft_model` on the existing `.aseprite` project to keep all painted slot pixels, append any newly introduced slots, and refresh the hidden `uv_guide_layer` and embedded spec (unused slices stay preserved by default unless `remove_unused_slots=true`).
 
 For an unfamiliar layout, try a checker with one distinct corner and a stripe on a separate temporary layer of a working copy. Inspect a face straight on. Restore the actual artwork for material and Alpha checks. For each critical seam, follow a recognizable mark such as a plank joint across both sampled edges. Use the same corner marker to distinguish reversal from an offset.
 
 **Example (`call_tool` -> `review_minecraft_model`)**:
 
 ```json
-{"name":"review_minecraft_model","arguments":{"filename":"D:/art/beam.aseprite","elements":[{"from":[2,4,6],"to":[14,8,9],"texture":"grain","faces":{"east":{"texture":"end"},"west":{"texture":"end"}}}],"uv_mode":"auto_size","minecraft_version":"1.21.1","uv_overlay":true,"views":["south","east","up"]}}
+{"name":"review_minecraft_model","arguments":{"filename":"D:/art/beam.aseprite","uv_overlay":true,"views":["front","front_right_3q","up"]}}
 ```
 
 | Observation | Correction |
@@ -116,11 +116,11 @@ For an unfamiliar layout, try a checker with one distinct corner and a stripe on
 | `coplanar_faces` | Inspect the reported same-facing pair on each affected plane. Check intentional tint overlays separately. Remove duplicates, stop a part at its support, or recess a panel. Also inspect near surfaces, penetration, and floating parts visually. |
 | `non_square_texels` or elongated checks | Compare `sample_width_px` and `sample_height_px` to face lengths. Correct the rectangle or turn until `texel_density_x` and `texel_density_y` match the intent. |
 | `mixed_texel_density` or checks of different sizes | Compare matching materials across slots. Crop proportionally and allow deliberate differences. If checks match but the wood looks coarser, correct the painted grain spacing. |
-| `collapsed_uv` or `subpixel_uv` | Inspect zero spans and pixel alignment. Retain deliberate single-color sampling. Align other edges to the actual slot pixel grid, which can use fractional logical units. |
+| `collapsed_uv` or `subpixel_uv` | Inspect zero spans and pixel alignment. Retain deliberate single-color sampling. Align other edges to the actual slot pixel grid, which can use fractional logical units. Multi-slot `subpixel_uv` hints aggregate into one info item after warnings. |
 | Reversed mark or broken wrap | Check endpoint order, face turns, and which edge meets the neighbor. For existing blockstates also inspect the variant rotations and `uvlock` in the pack. |
 | Missing or unexpectedly translucent face | Check the viewing side, slot source, guide visibility, `alpha`, and `render_layer_mismatch`. Inspect dark and light backgrounds. The preview sorts translucent faces by center depth. |
 
-Default opposite corners show the top and underside. Add `views` for hidden joins, e.g. `["ne_above","north"]`. For one isolated view set `include_default_corners=false` with `views`, optionally `bare=true` and `panel_size`. Reuse the same cameras for a revision. Use `save_preview_to` for persistent sheets.
+Default opposite corners show the top and underside. Add `views` for hidden joins or unobstructed interiors: orthographic faces (`north`/`south`/`east`/`west`/`up`/`down`), 3D corners (`*_above`/`*_below`), or gentle front-relative angles (`front`, `front_left_3q`, `front_right_3q` anchored to `front_facing`). For custom angles on deep cabinets or overhangs, pass `custom_views=[{"azimuth": 18, "elevation": 12, "label": "front_3q"}]`. For one isolated view set `include_default_corners=false` with `views` or `custom_views`, optionally `bare=true` and `panel_size`. `review_minecraft_model` defaults to `uv_detail="full"` when `uv_overlay=true` and `"summary"` otherwise. Reuse the same cameras for a revision. Use `save_preview_to` for persistent sheets.
 
 ### Bindings and Alpha
 
@@ -159,14 +159,14 @@ Review the painted project with both `filename` and the original `model_path`. F
 
 ### New model
 
-Use the `export_minecraft_model` suggestion from review. Keep the geometry, texture bindings, UV mode, and version. Add the namespaced `block_id` and the resource root containing `assets/`. The beam example assumes both sprites are painted.
+Use the `export_minecraft_model` suggestion from review. Projects with an embedded model spec only need `filename`, `block_id`, and `output_directory` (override `front_facing` or geometry only when needed). The beam example assumes both sprites are painted.
 
 **Example (`call_tool` -> `export_minecraft_model`)**:
 
 ```json
-{"name":"export_minecraft_model","arguments":{"filename":"D:/art/beam.aseprite","elements":[{"from":[2,4,6],"to":[14,8,9],"texture":"grain","faces":{"east":{"texture":"end"},"west":{"texture":"end"}}}],"uv_mode":"auto_size","minecraft_version":"1.21.1","block_id":"demo:beam","output_directory":"D:/mod/src/main/resources","dry_run":true}}
+{"name":"export_minecraft_model","arguments":{"filename":"D:/art/beam.aseprite","block_id":"demo:beam","output_directory":"D:/mod/src/main/resources","blockstate":"facing","dry_run":true}}
 ```
 
-One slot writes `<name>.png`, multiple slots write `<name>_<slot>.png`. The first used slot supplies particles. The default blockstate has one variant. Use `blockstate="facing"` for horizontal variants based on north. Preserve any custom multipart, rotation, or UV-lock logic separately.
+One slot writes `<name>.png`, multiple slots write `<name>_<slot>.png`. The first used slot supplies particles. The default blockstate has one variant. Use `blockstate="facing"` for horizontal variants calibrated from `front_facing` (default `"north"`, e.g. set `front_facing="south"` when the authored front faces `+Z`) and check the rotation summary in `rendering_hints`. Preserve any custom multipart, rotation, or UV-lock logic separately.
 
 Check `rendering_hints` for client registration, occlusion, and adjacent glass. Vanilla and Fabric use standard model JSON. Before Java 26.1 use a block with the appropriate layer or register it on the Fabric client. `mod_loader="neoforge"` writes the model's [render_type](https://docs.neoforged.net/docs/1.21.1/resources/client/models/). Check neighbors, collision shapes, and same-material face hiding in the target game or mod.

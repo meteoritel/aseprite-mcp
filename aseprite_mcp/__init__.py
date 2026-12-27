@@ -37,6 +37,7 @@ def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractToo
     tool = ContractTool.from_function(
         fn, description=f"[{spec.stage.label}] {fn.__doc__}",
         exclusive_arguments=spec.exclusive_arguments,
+        unknown_argument_hints=dict(spec.unknown_argument_hints),
     )
     if not spec.examples or not spec.terms:
         raise ValueError(f"Tool {spec.name} requires examples and search terms")

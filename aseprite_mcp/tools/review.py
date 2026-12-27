@@ -27,11 +27,10 @@ from ..core.image_read import is_raster_image
 from ..core.minecraft.block import BlockTemplate, load_block
 from ..core.static_textures import TextureDiagnostic
 from ..core.minecraft.block_render import PageKind, WallMode, render_block_pages
-from ..core.minecraft.custom_block import Bindings, Elements, ModelPreset, plan_model
-from ..core.minecraft.custom_block_render import ModelPreviewPanel, render_model_pages
-from ..core.minecraft.geometry import FaceDirection, UVMode
-from ..core.minecraft.model_loader import load_model_json_plan
-from ..core.minecraft.model_textures import ModelReport, load_model
+from ..core.minecraft.custom_block import Bindings, Elements, ModelPreset, UVDetail, format_uv_mappings
+from ..core.minecraft.custom_block_render import CameraAngleSpec, ModelPreviewPanel, render_model_pages
+from ..core.minecraft.geometry import FaceDirection, HorizontalFacing, UVMode
+from ..core.minecraft.model_textures import ModelReport, load_model, resolve_model_plan
 from ..core.minecraft.render import ModelView
 from ..core.minecraft.seams import EdgeComparison, compare_seams
 from ..core.minecraft.plant import (
@@ -404,42 +403,52 @@ class ModelReviewResult(ModelReport):
 async def review_minecraft_model(
     *, filename: str = "", preset: ModelPreset | None = None, elements: Elements | None = None,
     model_path: NonEmptyStr | None = None, resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
-    textures: Bindings | None = None, uv_mode: UVMode = "auto_relative",
-    minecraft_version: str = DEFAULT_MINECRAFT_VERSION, views: ModelViews | None = None,
+    textures: Bindings | None = None, uv_mode: UVMode | None = None,
+    minecraft_version: str | None = None, front_facing: HorizontalFacing | None = None,
+    views: ModelViews | None = None,
+    custom_views: Annotated[list[CameraAngleSpec], Field(min_length=1, max_length=12)] | None = None,
     include_default_corners: bool = True, bare: bool = False,
     panel_size: Annotated[StrictInt, Field(ge=32, le=512)] | None = None,
-    backgrounds: ReviewBackgrounds | None = None, uv_overlay: bool = False, save_preview_to: str = "",
+    backgrounds: ReviewBackgrounds | None = None, uv_overlay: bool = False,
+    uv_detail: UVDetail | None = None, save_preview_to: str = "",
 ) -> ToolOutput[ModelReviewResult]:
     """Preview a static Java block model with UV mappings, texel density, coplanar face checks and Alpha blending.
 
-    Use slot_aliases to find shared sprites. In uv_mappings, pixel_rect is slot-local and element_index
-    refers to the source elements array. Check diagnostics, including intentional shared surfaces.
+    Projects created by create_minecraft_model embed their geometry, UV mode, version, and front_facing, so you
+    can review by filename alone without repeating elements. Texture dimensions are always read from project
+    slices or PNGs (no texture_size argument). Check diagnostics (warnings first), including coplanar overlaps.
 
     Args:
         filename: Native .aseprite/.ase (defaults to active unless model_path or per-slot png_path reads PNGs directly) or a static PNG.
-        preset: Default cube. Slab, stairs and pane use all. framed_glass uses frame and glass.
+        preset: Override with a preset (cube/slab/stairs/pane/framed_glass). Omit shape args to reuse an embedded project spec or default cube.
         elements: Custom boxes in -16..32 units, e.g. [{"to":[16,8,16]}]. Defaults to all faces and texture all.
         model_path: Existing static Java block model .json to load with parent and #texture resolution (read-only).
         resource_roots: Optional local resource root directories (containing assets/) searched in order for parents and PNGs.
         textures: Optional slot settings (slice_name, group, or standalone png_path). Untouched slots on model_path fall back to pack PNGs.
-        uv_mode: Project by block position (default), fit local size from UV zero, or stretch the whole sprite. Existing JSON keeps Java UVs.
-        minecraft_version: Java release, default 1.21.1. Multi-axis rotation needs 1.21.11+, force_translucent 26.1+.
-        views: Camera views: orthographic faces (north/south/east/west/up/down) or 3D corners (se_above, sw_above, ne_above, nw_above, se_below, sw_below, ne_below, nw_below).
-        include_default_corners: Prepend the default SE/above and NW/below corners before views (default True). Set False with views (e.g. ['ne_above', 'north']) for custom camera sets.
+        uv_mode: Project by block position (default auto_relative), fit local size from UV zero, or stretch. Inherits embedded project spec when omitted.
+        minecraft_version: Java release (default 1.21.1, or embedded spec). Multi-axis rotation needs 1.21.11+, force_translucent 26.1+.
+        front_facing: Model front direction ('north', 'south', 'east', 'west'; default 'north', or embedded spec). Anchors front/front_*_3q cameras.
+        views: Camera views: orthographic faces, 3D corners (*_above/*_below), or gentle front views ('front', 'front_left_3q', 'front_right_3q').
+        custom_views: Optional custom orthographic camera angles [{azimuth, elevation, label?}] for unobstructed inspection of deep interiors.
+        include_default_corners: Prepend the default SE/above and NW/below corners before views (default True). Set False with views or custom_views.
         bare: Render 3D view pages without chrome titles, headers, or legend bars so single-view previews can be composed directly (default False).
         panel_size: Target square pixel edge per 3D view panel, 32-512 (default 288, bounded by preview limits).
         backgrounds: Row backgrounds, e.g. checker (default), dark, light, transparent or hex.
         uv_overlay: Append a 2D per-slot UV wireframe overlay page showing face regions and orientation.
+        uv_detail: 'full' includes per-face UV entries; 'summary' omits faces. Defaults to 'full' when uv_overlay=true, otherwise 'summary'.
         save_preview_to: Optional persistent PNG. Extra pages use -pageN and -uv suffixes.
     """
-    if resource_roots is not None and model_path is None:
-        raise ToolError("resource_roots requires model_path")
-    if model_path is not None:
-        plan = await load_model_json_plan(
-            model_path, minecraft_version=minecraft_version, resource_roots=resource_roots, textures=textures,
-        )
-    else:
-        plan = plan_model(minecraft_version, preset, elements, textures, uv_mode)
+    plan = await resolve_model_plan(
+        filename=filename,
+        preset=preset,
+        elements=elements,
+        model_path=model_path,
+        resource_roots=resource_roots,
+        textures=textures,
+        uv_mode=uv_mode,
+        minecraft_version=minecraft_version,
+        front_facing=front_facing,
+    )
     parsed = parse_backgrounds(backgrounds or ["checker"])
     target = resolve_save_preview_path(save_preview_to)
     source = await load_model(filename, plan)
@@ -448,6 +457,7 @@ async def review_minecraft_model(
         source,
         views or [],
         parsed,
+        custom_views=custom_views or (),
         include_default_corners=include_default_corners,
         bare=bare,
         panel_size=panel_size,
@@ -476,8 +486,12 @@ async def review_minecraft_model(
         )
         for page, artifact in zip(pages, saved, strict=True)
     ]
+    effective_uv_detail: UVDetail = uv_detail if uv_detail is not None else ("full" if uv_overlay else "summary")
+    report = source.report.model_copy(
+        update={"uv_mappings": format_uv_mappings(source.report.uv_mappings, effective_uv_detail)},
+    )
     receipt = ModelReviewResult(
-        **source.report.model_dump(), backgrounds=[bg.label for bg in parsed], previews=previews,
+        **report.model_dump(), backgrounds=[bg.label for bg in parsed], previews=previews,
     )
     rendered_views = [view for page in pages if page.kind == "views" for view in page.views]
     selection = ", ".join([*rendered_views, *(["uv_overlay"] if uv_overlay else [])])
@@ -760,11 +774,11 @@ async def review_contact_sheet(
         labels: One title per item. Unsupported automatic titles use numbered keys.
         label_font: Font name, filename (e.g. msyh.ttc) or .ttf/.otf/.ttc path for missing glyphs.
         scale: Integer 1-16 (default 8), downscale float 0.1-0.99 (without show_grid), or 'auto'.
-        panel_size: Square display area in pixels. Fit each item independently at 1-16x.
+        panel_size: Square display area in pixels. Default overflow_policy='wrap' fits each item at integer 1-16x (requires panel_size >= longest source edge); pass overflow_policy='fit_scale' (without show_grid) to downscale oversized items into panel_size.
         backgrounds: 1-4 backgrounds, one aligned row per background in each group.
         show_grid: Overlay pixel grid and rulers (requires scale >= 1).
         columns: Target items per group across all backgrounds.
-        overflow_policy: 'wrap' reduces columns at >=1x (default); 'fit_scale' keeps columns and shrinks scale (down to 0.1x without show_grid).
+        overflow_policy: 'wrap' keeps >=1x and wraps columns (default); 'fit_scale' preserves columns and downscales below 1x (down to 0.1x without show_grid), including oversized panel_size items.
         save_preview_to: Persistent PNG path.
     """
     targets = _sheet_targets(filenames, filename, frame_index, frame_indices, slice_names)

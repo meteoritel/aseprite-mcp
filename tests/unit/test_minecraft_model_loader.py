@@ -177,7 +177,10 @@ def test_model_loader_builtin_vanilla_parent_and_cache_invalidation(tmp_path):
     })
     third = run(review_minecraft_model(model_path=str(model_json))).data
     assert third.geometry.faces == 1
-    assert third.uv_mappings["all"].faces[0].pixel_rect == Region(x=4, y=4, width=8, height=8)
+    assert third.uv_mappings["all"].face_count == 1
+    assert third.uv_mappings["all"].faces is None
+    third_full = run(review_minecraft_model(model_path=str(model_json), uv_detail="full")).data
+    assert third_full.uv_mappings["all"].faces[0].pixel_rect == Region(x=4, y=4, width=8, height=8)
 
 
 def test_model_loader_rejects_cycles_non_static_parents_and_bad_rotations(tmp_path):
@@ -260,5 +263,28 @@ def test_plan_model_project_layout_imported_textures_and_guide_name_collision(tm
     request = build_model_canvas_request(planned, staging, palette=["#112233"])
     assert request["overlay_layers"] == ["_uv_guide"]
     assert request["hidden_layers"] == [["_uv_guide"]]
+    assert isinstance(request["model_spec"], str)
     assert len(request["stamps"]) == 2
     assert all(Path(stamp["image_path"]).is_file() for stamp in request["stamps"])
+
+
+def test_parse_embedded_model_spec_boundary_validation():
+    from aseprite_mcp.core.minecraft.custom_block import parse_embedded_model_spec
+
+    valid = parse_embedded_model_spec(json.dumps({
+        "schema_version": 1,
+        "source_kind": "elements",
+        "minecraft_version": "1.21.1",
+        "uv_mode": "auto_size",
+        "front_facing": "south",
+        "elements": [{"from": [0, 0, 0], "to": [16, 8, 16], "texture": "wood"}],
+        "texture_size": 64,
+        "uv_guide_layer": "uv_guide",
+    }))
+    assert valid.front_facing == "south" and valid.texture_size == 64
+    assert valid.elements is not None and valid.elements[0].start == (0, 0, 0)
+
+    with pytest.raises(ToolError, match="schema_version"):
+        parse_embedded_model_spec(json.dumps({"schema_version": 2}))
+    with pytest.raises(ToolError, match="not valid JSON"):
+        parse_embedded_model_spec("{broken")

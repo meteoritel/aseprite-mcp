@@ -7,6 +7,15 @@ from typing import Literal
 Vec3 = tuple[float, float, float]
 Vec2 = tuple[float, float]
 FaceDirection = Literal["north", "south", "east", "west", "up", "down"]
+HorizontalFacing = Literal["north", "south", "east", "west"]
+HORIZONTAL_FACINGS: tuple[HorizontalFacing, ...] = ("north", "east", "south", "west")
+
+
+def facing_y_rotation(front_facing: HorizontalFacing, target_facing: HorizontalFacing) -> int:
+    """Clockwise Minecraft blockstate Y rotation (0/90/180/270) turning front_facing onto target_facing."""
+    base = HORIZONTAL_FACINGS.index(front_facing)
+    target = HORIZONTAL_FACINGS.index(target_facing)
+    return ((target - base) % 4) * 90
 
 
 UV = tuple[float, float, float, float]

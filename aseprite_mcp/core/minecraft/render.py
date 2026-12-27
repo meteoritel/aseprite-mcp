@@ -10,7 +10,7 @@ from typing import Literal
 from PIL import Image
 
 from ..sheets import BACKGROUND_PRESETS
-from .geometry import FaceDirection, Quad, Vec3
+from .geometry import FaceDirection, HorizontalFacing, Quad, Vec3
 
 TexturedQuad = tuple[Quad, tuple[bytes, int, int]]
 PANEL_BG = BACKGROUND_PRESETS["dark"]
@@ -22,7 +22,26 @@ CornerView = Literal[
     "se_above", "sw_above", "ne_above", "nw_above",
     "se_below", "sw_below", "ne_below", "nw_below",
 ]
-ModelView = FaceDirection | CornerView
+FrontRelativeView = Literal["front", "front_left_3q", "front_right_3q"]
+ModelView = FaceDirection | CornerView | FrontRelativeView
+_FRONT_RELATIVE_ANGLES: dict[FrontRelativeView, tuple[str, float, float]] = {
+    "front": ("Front", 0.0, 0.0),
+    "front_left_3q": ("Front-Left 3/4", -22.0, 18.0),
+    "front_right_3q": ("Front-Right 3/4", 22.0, 18.0),
+}
+_FACING_SHORT: dict[HorizontalFacing, str] = {
+    "north": "N", "south": "S", "east": "E", "west": "W",
+}
+
+
+def resolve_front_relative_camera(
+    view: FrontRelativeView, front_facing: HorizontalFacing,
+) -> tuple[str, tuple[float, float]]:
+    """Compute a front-facing or gentle 3/4 camera anchored to the model's front_facing."""
+    title, delta_az, elevation = _FRONT_RELATIVE_ANGLES[view]
+    base_az, _ = FACE_CAMERAS[front_facing]
+    azimuth = ((base_az + delta_az + 180.0) % 360.0) - 180.0
+    return f"{title} ({_FACING_SHORT[front_facing]})", (azimuth, elevation)
 CORNER_CAMERAS: dict[CornerView, tuple[str, tuple[float, float]]] = {
     "se_above": ("SE / above", (45.0, 35.264)),
     "sw_above": ("SW / above", (-45.0, 35.264)),

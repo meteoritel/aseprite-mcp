@@ -205,6 +205,14 @@ def test_catalog_lock_planners_sort_multi_file_keys_and_bind_implicit_active_tar
     assert create_model_locks == sorted([
         (normcase(str(tmp_path / "pot.aseprite")), True), (normcase(model_file), False), (normcase(pack_root), False),
     ])
+    update_model_locks = TOOL_CATALOG["update_minecraft_model"].resources({
+        "filename": first,
+        "model_path": model_file,
+        "resource_roots": [pack_root],
+    })
+    assert update_model_locks == sorted([
+        (normcase(first), True), (normcase(model_file), False), (normcase(pack_root), False),
+    ])
 
     # Implicit active file is bound inside bind_active_file() even if global active_file switches later.
     state.set_active_file(first)

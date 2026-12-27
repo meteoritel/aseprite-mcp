@@ -3,22 +3,24 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 import math
-from typing import Literal
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image, ImageDraw
+from pydantic import Field
 
-from ..contracts import ContractModel
+from ..contracts import ContractModel, NonEmptyStr
 from ..preview_render import _draw_bitmap_text, _measure_bitmap_text
 from ..sheets import (
     AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS, PAD, ParsedBackground, SheetText, checker_image,
     grid_pages_with_placements, sheet_pages,
 )
 from .custom_block import FaceUvMapping, ModelPlan
-from .geometry import FaceDirection
+from .geometry import FaceDirection, HorizontalFacing
 from .model_textures import ModelSource
 from .render import (
-    CORNER_CAMERAS, DEFAULT_MODEL_CORNERS, FACE_CAMERAS, ModelView, OrthoCamera, render_quad_scene, texture_bytes,
+    CORNER_CAMERAS, DEFAULT_MODEL_CORNERS, FACE_CAMERAS, ModelView, OrthoCamera,
+    render_quad_scene, resolve_front_relative_camera, texture_bytes,
 )
 
 _FACE_COLORS: dict[FaceDirection, tuple[int, int, int, int]] = {
@@ -32,6 +34,18 @@ _FACE_COLORS: dict[FaceDirection, tuple[int, int, int, int]] = {
 _FACE_SHORT: dict[FaceDirection, str] = {
     "north": "N", "south": "S", "east": "E", "west": "W", "up": "U", "down": "D",
 }
+
+
+class CameraAngleSpec(ContractModel):
+    azimuth: Annotated[float, Field(ge=-180, le=180)] = Field(
+        description="Horizontal camera azimuth in degrees (0=south, 90=east, +-180=north, -90=west).",
+    )
+    elevation: Annotated[float, Field(ge=-90, le=90)] = Field(
+        description="Vertical camera elevation in degrees (0=level, 90=top-down, -90=bottom-up).",
+    )
+    label: NonEmptyStr | None = Field(
+        default=None, description="Optional panel title; defaults to formatted azimuth/elevation.",
+    )
 
 
 class ModelPreviewPanel(ContractModel):
@@ -124,7 +138,7 @@ def _render_uv_pages(plan: ModelPlan, source: ModelSource) -> list[ModelPage]:
         bg = checker_image(scaled_w, scaled_h, max(4, min(12, scale)))
         resized = image.resize((scaled_w, scaled_h), Image.Resampling.NEAREST)
         bg = Image.alpha_composite(bg, resized)
-        rendered = render_uv_guide_image(image.width, image.height, summary.faces, scale=scale, backdrop=bg)
+        rendered = render_uv_guide_image(image.width, image.height, summary.faces or (), scale=scale, backdrop=bg)
         flags = []
         if summary.has_overlapping_uv:
             flags.append("shared")
@@ -168,22 +182,37 @@ def _render_uv_pages(plan: ModelPlan, source: ModelSource) -> list[ModelPage]:
     return pages
 
 
+def _format_angle(value: float) -> str:
+    rounded = round(value, 1)
+    return str(int(rounded)) if rounded == int(rounded) else f"{rounded:g}"
+
+
 def _resolve_model_cameras(
-    views: Sequence[ModelView], include_default_corners: bool,
-) -> list[tuple[ModelView, str, tuple[float, float]]]:
+    views: Sequence[ModelView],
+    include_default_corners: bool,
+    *,
+    front_facing: HorizontalFacing = "north",
+    custom_views: Sequence[CameraAngleSpec] = (),
+) -> list[tuple[str, str, tuple[float, float]]]:
     ordered: list[ModelView] = list(DEFAULT_MODEL_CORNERS) if include_default_corners else []
     for view in views:
         if view not in ordered:
             ordered.append(view)
-    if not ordered:
-        raise ToolError("include_default_corners=false requires at least one entry in views")
-    resolved: list[tuple[ModelView, str, tuple[float, float]]] = []
+    if not ordered and not custom_views:
+        raise ToolError("include_default_corners=false requires at least one entry in views or custom_views")
+    resolved: list[tuple[str, str, tuple[float, float]]] = []
     for view in ordered:
         if view in CORNER_CAMERAS:
             label, angles = CORNER_CAMERAS[view]
             resolved.append((view, label, angles))
+        elif view in ("front", "front_left_3q", "front_right_3q"):
+            label, angles = resolve_front_relative_camera(view, front_facing)
+            resolved.append((view, label, angles))
         else:
             resolved.append((view, view, FACE_CAMERAS[view]))
+    for index, custom in enumerate(custom_views, start=1):
+        default_label = f"az{_format_angle(custom.azimuth)} el{_format_angle(custom.elevation)}"
+        resolved.append((f"custom:{index}", custom.label or default_label, (custom.azimuth, custom.elevation)))
     return resolved
 
 
@@ -193,12 +222,15 @@ def render_model_pages(
     views: Sequence[ModelView],
     backgrounds: list[ParsedBackground],
     *,
+    custom_views: Sequence[CameraAngleSpec] = (),
     include_default_corners: bool = True,
     bare: bool = False,
     panel_size: int | None = None,
     uv_overlay: bool = False,
 ) -> list[ModelPage]:
-    cameras = _resolve_model_cameras(views, include_default_corners)
+    cameras = _resolve_model_cameras(
+        views, include_default_corners, front_facing=plan.front_facing, custom_views=custom_views,
+    )
     textures = {name: texture_bytes(image) for name, image in source.images.items()}
     opaque, translucent = [], []
     vertices = []

@@ -1,6 +1,7 @@
 """Sample model slots from native projects or pack PNGs and classify Alpha and UVs."""
 
 from collections import Counter, OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -19,14 +20,144 @@ from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..state import prepare_filename, resolve_filename
 from ..static_textures import TextureDiagnostic
 from .custom_block import (
-    Bindings, ModelPlan, ModelPreset, RenderLayer, SlotUvSummary, build_uv_mappings, collect_model_diagnostics,
+    Bindings, Elements, EmbeddedModelSpec, ModelPlan, ModelPreset, ModelSpecSource, RenderLayer, SlotUvSummary,
+    build_uv_mappings, collect_model_diagnostics, parse_embedded_model_spec, plan_model,
 )
-from .geometry import FaceDirection, UVMode
+from .geometry import FaceDirection, HorizontalFacing, UVMode
+from .model_loader import load_model_json_plan
+from .version import DEFAULT_MINECRAFT_VERSION
 
 SlotSourceKind = Literal["native", "png", "pack"]
 
 _MAX_PNG_CACHE_ENTRIES = 64
 _PNG_CACHE: OrderedDict[tuple[str, int, int], tuple[int, int, bytes]] = OrderedDict()
+
+
+class NativeSliceBounds(ContractModel):
+    name: str
+    x: int
+    y: int
+    width: int
+    height: int
+
+    def to_region(self) -> Region:
+        return Region(x=self.x, y=self.y, width=self.width, height=self.height)
+
+
+class NativeTopLayer(ContractModel):
+    name: str
+    is_group: bool
+    is_image: bool
+
+
+class NativeProjectState(ContractModel):
+    width: int
+    height: int
+    frames: int
+    color_mode: Literal["rgb", "other"]
+    slices: list[NativeSliceBounds]
+    top_layers: list[NativeTopLayer]
+    model_spec: str | None = None
+
+    def parsed_spec(self) -> EmbeddedModelSpec | None:
+        if self.model_spec is None:
+            return None
+        return parse_embedded_model_spec(self.model_spec)
+
+
+async def read_native_model_project_state(filename: str) -> NativeProjectState:
+    """Read canvas layout, slices, top-level layers, and any embedded model spec from a native project."""
+    return await run_operation("read_model_spec", {}, NativeProjectState, filename=filename)
+
+
+def _all_explicit_png_bindings(textures: Bindings | None) -> bool:
+    return bool(textures) and all(binding.png_path is not None for binding in textures.values())
+
+
+async def resolve_model_plan(
+    *,
+    filename: str,
+    preset: ModelPreset | None,
+    elements: Elements | None,
+    model_path: str | None,
+    resource_roots: Sequence[str] | None,
+    textures: Bindings | None,
+    uv_mode: UVMode | None,
+    minecraft_version: str | None,
+    front_facing: HorizontalFacing | None,
+) -> ModelPlan:
+    """Resolve model geometry from explicit arguments or from an embedded native project spec."""
+    has_explicit_shape = preset is not None or elements is not None or model_path is not None
+    if has_explicit_shape:
+        if resource_roots is not None and model_path is None:
+            raise ToolError("resource_roots requires model_path")
+        version = minecraft_version or DEFAULT_MINECRAFT_VERSION
+        facing: HorizontalFacing = front_facing or "north"
+        if model_path is not None:
+            return await load_model_json_plan(
+                model_path,
+                minecraft_version=version,
+                resource_roots=resource_roots,
+                textures=textures,
+                front_facing=facing,
+                spec_source="explicit",
+            )
+        return plan_model(
+            version,
+            preset,
+            elements,
+            textures,
+            uv_mode or "auto_relative",
+            front_facing=facing,
+            spec_source="explicit",
+        )
+
+    embedded: EmbeddedModelSpec | None = None
+    if not _all_explicit_png_bindings(textures):
+        raw_source = resolve_filename(filename)
+        if raw_source and Path(raw_source).suffix.lower() in NATIVE_EXTENSIONS:
+            source_path = prepare_filename(filename, anchor=False)
+            if not filename:
+                await reserve_artifacts([Path(source_path)], read_only=True)
+            state = await read_native_model_project_state(source_path)
+            embedded = state.parsed_spec()
+
+    if embedded is not None:
+        version = minecraft_version or embedded.minecraft_version
+        facing = front_facing or embedded.front_facing
+        if embedded.source_kind == "model_json":
+            assert embedded.model_path is not None
+            return await load_model_json_plan(
+                embedded.model_path,
+                minecraft_version=version,
+                resource_roots=resource_roots if resource_roots is not None else embedded.resource_roots,
+                textures=textures,
+                front_facing=facing,
+                spec_source="embedded",
+            )
+        if resource_roots is not None:
+            raise ToolError("resource_roots requires model_path")
+        return plan_model(
+            version,
+            embedded.preset,
+            embedded.elements,
+            textures,
+            uv_mode or embedded.uv_mode,
+            front_facing=facing,
+            spec_source="embedded",
+        )
+
+    if resource_roots is not None:
+        raise ToolError("resource_roots requires model_path")
+    return plan_model(
+        minecraft_version or DEFAULT_MINECRAFT_VERSION,
+        None,
+        None,
+        textures,
+        uv_mode or "auto_relative",
+        front_facing=front_facing or "north",
+        spec_source="explicit",
+    )
 
 
 class Sample(ContractModel):
@@ -57,6 +188,7 @@ class GeometrySummary(ContractModel):
 class ModelReport(ContractModel):
     filename: str
     source_kind: Literal["native", "png", "pack"]
+    spec_source: ModelSpecSource = "explicit"
     model_path: str | None = None
     parent_chain: list[str] = []
     minecraft_version: str
@@ -64,6 +196,7 @@ class ModelReport(ContractModel):
     resource_pack_minor: int
     preset: ModelPreset | None
     uv_mode: UVMode
+    front_facing: HorizontalFacing = "north"
     geometry: GeometrySummary
     slots: dict[str, ModelSlot]
     slot_aliases: dict[str, str]
@@ -94,9 +227,18 @@ class ModelReport(ContractModel):
             sampling = f"slice {name}" if name else "canvas"
         else:
             sampling = "slices"
-        warning = f", {len(self.diagnostics)} diagnostic(s)" if self.diagnostics else ""
-        return (f"Java {self.minecraft_version}, {shape}, UV={self.uv_mode}, {sampling}, "
-                f"layer={self.render_layer}{warning}")
+        warning_count = sum(1 for item in self.diagnostics if item.level == "warning")
+        info_count = len(self.diagnostics) - warning_count
+        diag_parts = []
+        if warning_count:
+            diag_parts.append(f"{warning_count} warning(s)")
+        if info_count:
+            diag_parts.append(f"{info_count} info")
+        diag_suffix = f", {', '.join(diag_parts)}" if diag_parts else ""
+        return (
+            f"Java {self.minecraft_version}, {shape}, UV={self.uv_mode}, front={self.front_facing}, "
+            f"{sampling}, layer={self.render_layer}{diag_suffix}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,6 +472,7 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
         {name: (image.width, image.height) for name, image in slot_images.items()},
     )
     diagnostics.extend(collect_model_diagnostics(plan, uv_mappings))
+    diagnostics.sort(key=lambda item: 0 if item.level == "warning" else 1)
     geometry = GeometrySummary(
         elements=len(plan.elements), faces=len(faces), auto_uv_faces=sum(face.auto_uv for face in faces),
         cullfaces=dict(Counter(face.cullface for face in faces if face.cullface)),
@@ -338,6 +481,7 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
     report = ModelReport(
         filename=source,
         source_kind=source_kind,
+        spec_source=plan.spec_source,
         model_path=str(plan.model_path) if plan.model_path is not None else None,
         parent_chain=list(plan.parent_chain),
         minecraft_version=plan.version.version,
@@ -345,6 +489,7 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
         resource_pack_minor=plan.version.resource_pack_minor,
         preset=plan.preset,
         uv_mode=plan.uv_mode,
+        front_facing=plan.front_facing,
         geometry=geometry,
         slots=slots,
         slot_aliases=plan.slot_aliases,

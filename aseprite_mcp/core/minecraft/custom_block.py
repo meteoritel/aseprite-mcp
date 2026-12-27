@@ -2,24 +2,27 @@
 
 from dataclasses import dataclass, field
 from itertools import combinations
+import json
 import math
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import AfterValidator, Field, FiniteFloat, model_validator
+from pydantic import AfterValidator, Field, FiniteFloat, ValidationError, model_validator
 
-from ..contracts import STRICT_INTEGER_LITERAL, ContractModel, NonEmptyStr, Region
+from ..contracts import STRICT_INTEGER_LITERAL, ContractModel, NonEmptyStr, PositiveInt, Region
 from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS
 from .geometry import (
-    UV, UVMode, FaceDirection, Quad, Rotation, Vec3, automatic_uv, boundary_face, build_element_quads,
-    coplanar_overlap,
+    UV, UVMode, FaceDirection, HorizontalFacing, Quad, Rotation, Vec3, automatic_uv, boundary_face,
+    build_element_quads, coplanar_overlap,
 )
 from .version import MinecraftRelease, resolve_minecraft_version
 
 ModelPreset = Literal["cube", "slab", "stairs", "pane", "framed_glass"]
 ModelSourceKind = Literal["preset", "elements", "model_json"]
+ModelSpecSource = Literal["explicit", "embedded"]
+UVDetail = Literal["summary", "full"]
 RenderLayer = Literal["solid", "cutout", "translucent"]
 Coordinate = Annotated[float, Field(ge=-16, le=32)]
 Point3 = tuple[Coordinate, Coordinate, Coordinate]
@@ -147,7 +150,9 @@ class ModelPlan:
     uv_mode: UVMode
     elements: list[ModelElement]
     bindings: Bindings
+    front_facing: HorizontalFacing = "north"
     source_kind: ModelSourceKind = "preset"
+    spec_source: ModelSpecSource = "explicit"
     model_path: Path | None = None
     parent_chain: tuple[str, ...] = ()
     pack_textures: dict[str, Path | None] = field(default_factory=dict)
@@ -158,6 +163,49 @@ class ModelPlan:
 
     def forces_translucency(self, face: ModelFace) -> bool:
         return face.force_translucent or self.bindings[face.slot].force_translucent
+
+
+class EmbeddedModelSpec(ContractModel):
+    schema_version: Literal[1] = 1
+    source_kind: ModelSourceKind
+    minecraft_version: NonEmptyStr
+    uv_mode: UVMode = "auto_relative"
+    front_facing: HorizontalFacing = "north"
+    preset: ModelPreset | None = None
+    elements: list[ModelElementSpec] | None = None
+    model_path: NonEmptyStr | None = None
+    resource_roots: list[NonEmptyStr] | None = None
+    texture_size: PositiveInt = 16
+    uv_guide_layer: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def check_source_payload(self) -> Self:
+        if self.source_kind == "preset" and self.preset is None:
+            raise ValueError("Embedded preset spec requires preset")
+        if self.source_kind == "elements" and not self.elements:
+            raise ValueError("Embedded elements spec requires elements")
+        if self.source_kind == "model_json" and self.model_path is None:
+            raise ValueError("Embedded model_json spec requires model_path")
+        return self
+
+
+def parse_embedded_model_spec(raw: str) -> EmbeddedModelSpec:
+    """Validate an embedded Aseprite model spec string at the boundary."""
+    try:
+        decoded = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ToolError(f"Embedded Minecraft model spec is not valid JSON: {exc}") from exc
+    if not isinstance(decoded, dict):
+        raise ToolError("Embedded Minecraft model spec must be a JSON object")
+    version = decoded.get("schema_version")
+    if version != 1:
+        raise ToolError(
+            f"Unsupported embedded Minecraft model spec schema_version={version!r}; expected 1."
+        )
+    try:
+        return EmbeddedModelSpec.model_validate(decoded)
+    except ValidationError as exc:
+        raise ToolError(f"Invalid embedded Minecraft model spec: {exc}") from exc
 
 
 _NON_SQUARE_TEXEL_THRESHOLD = 1.25
@@ -187,9 +235,21 @@ class FaceUvMapping(ContractModel):
 class SlotUvSummary(ContractModel):
     width: int
     height: int
-    faces: list[FaceUvMapping]
+    face_count: int
+    faces: list[FaceUvMapping] | None = Field(default=None, exclude_if=lambda value: value is None)
     has_overlapping_uv: bool
     has_mirrored_uv: bool
+
+
+def format_uv_mappings(
+    uv_mappings: dict[str, SlotUvSummary], detail: UVDetail,
+) -> dict[str, SlotUvSummary]:
+    if detail == "full":
+        return uv_mappings
+    return {
+        slot: summary.model_copy(update={"faces": None})
+        for slot, summary in uv_mappings.items()
+    }
 
 
 def uv_to_pixel_rect(uv: UV, width: int, height: int) -> Region:
@@ -265,6 +325,7 @@ def build_uv_mappings(
         summaries[slot] = SlotUvSummary(
             width=width,
             height=height,
+            face_count=len(faces),
             faces=faces,
             has_overlapping_uv=overlapping,
             has_mirrored_uv=mirrored,
@@ -307,9 +368,11 @@ def collect_model_diagnostics(
     """Check the same transformed geometry and sampling footprints before painting and at delivery."""
     findings = [*plan.model_diagnostics, *_coplanar_diagnostics(plan.elements)]
     density_samples: list[tuple[float, str, FaceUvMapping]] = []
+    subpixel_slots: list[tuple[str, int, FaceUvMapping, int, int]] = []
 
     for slot_name, summary in uv_mappings.items():
-        collapsed = [face for face in summary.faces if face.texel_aspect_ratio is None]
+        faces = summary.faces or ()
+        collapsed = [face for face in faces if face.texel_aspect_ratio is None]
         if collapsed:
             first_face = collapsed[0]
             findings.append(TextureDiagnostic(
@@ -321,7 +384,7 @@ def collect_model_diagnostics(
                 ),
             ))
         non_square = [
-            face for face in summary.faces
+            face for face in faces
             if face.texel_aspect_ratio is not None and face.texel_aspect_ratio > _NON_SQUARE_TEXEL_THRESHOLD
         ]
         if non_square:
@@ -338,23 +401,41 @@ def collect_model_diagnostics(
                 ),
             ))
 
-        subpixel = [face for face in summary.faces if _has_subpixel_uv(face, summary.width, summary.height)]
+        subpixel = [face for face in faces if _has_subpixel_uv(face, summary.width, summary.height)]
         if subpixel:
-            first = subpixel[0]
+            subpixel_slots.append((slot_name, len(subpixel), subpixel[0], summary.width, summary.height))
+
+        for face in faces:
+            if face.texel_density_x > 0 and face.texel_density_y > 0:
+                density_samples.append((math.sqrt(face.texel_density_x * face.texel_density_y), slot_name, face))
+
+    if subpixel_slots:
+        if len(subpixel_slots) == 1:
+            slot_name, count, first, width, height = subpixel_slots[0]
             findings.append(TextureDiagnostic(
                 level="info",
                 code="subpixel_uv",
                 slot=slot_name,
                 message=(
-                    f"{len(subpixel)} face(s) in slot '{slot_name}' have fractional pixel UV edges "
+                    f"{count} face(s) in slot '{slot_name}' have fractional pixel UV edges "
                     f"(first: elements[{first.element_index}].{first.direction} "
-                    f"uv={list(first.uv)} on {summary.width}x{summary.height})."
+                    f"uv={list(first.uv)} on {width}x{height})."
                 ),
             ))
-
-        for face in summary.faces:
-            if face.texel_density_x > 0 and face.texel_density_y > 0:
-                density_samples.append((math.sqrt(face.texel_density_x * face.texel_density_y), slot_name, face))
+        else:
+            total = sum(item[1] for item in subpixel_slots)
+            slot_list = ", ".join(item[0] for item in subpixel_slots)
+            first_slot, _, first, width, height = subpixel_slots[0]
+            findings.append(TextureDiagnostic(
+                level="info",
+                code="subpixel_uv",
+                slot="model",
+                message=(
+                    f"{total} face(s) across {len(subpixel_slots)} slot(s) [{slot_list}] have fractional pixel UV edges "
+                    f"(first: {first_slot} elements[{first.element_index}].{first.direction} "
+                    f"uv={list(first.uv)} on {width}x{height})."
+                ),
+            ))
 
     if len(density_samples) >= 2:
         densest = max(density_samples, key=lambda item: item[0])
@@ -374,7 +455,7 @@ def collect_model_diagnostics(
                 ),
             ))
 
-    return findings
+    return sorted(findings, key=lambda item: 0 if item.level == "warning" else 1)
 
 
 def _compile_box(index: int, box: ModelElementSpec, mode: UVMode, version: MinecraftRelease) -> ModelElement:
@@ -429,7 +510,8 @@ def resolve_slot_bindings(
 
 def plan_model(
     minecraft_version: str, preset: ModelPreset | None, elements: Elements | None,
-    textures: Bindings | None, uv_mode: UVMode,
+    textures: Bindings | None, uv_mode: UVMode, *,
+    front_facing: HorizontalFacing = "north", spec_source: ModelSpecSource = "explicit",
 ) -> ModelPlan:
     version = resolve_minecraft_version(minecraft_version, feature="model")
     selected = (preset or "cube") if elements is None else None
@@ -447,6 +529,8 @@ def plan_model(
         uv_mode=uv_mode,
         elements=compiled,
         bindings=bindings,
+        front_facing=front_facing,
         source_kind="preset" if selected else "elements",
+        spec_source=spec_source,
         explicit_slots=explicit_slots,
     )

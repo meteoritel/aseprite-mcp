@@ -17,8 +17,10 @@ from ..concurrency import reserve_artifacts
 from ..state import prepare_filename
 from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS, TEMPLATES, BlockTemplate
-from .custom_block import Bindings, ModelElement, ModelFace, ModelPlan, resolve_slot_bindings
-from .geometry import UV, FaceDirection, Rotation, Vec3, build_element_quads, projected_uv
+from .custom_block import (
+    Bindings, ModelElement, ModelFace, ModelPlan, ModelSpecSource, resolve_slot_bindings,
+)
+from .geometry import UV, FaceDirection, HorizontalFacing, Rotation, Vec3, build_element_quads, projected_uv
 from .resources import ParsedBlockId, parse_block_id
 from .version import MinecraftRelease, resolve_minecraft_version
 
@@ -297,6 +299,8 @@ async def load_model_json_plan(
     minecraft_version: str,
     resource_roots: Sequence[str] | None = None,
     textures: Bindings | None = None,
+    front_facing: HorizontalFacing = "north",
+    spec_source: ModelSpecSource = "explicit",
 ) -> ModelPlan:
     """Read a static Java block model JSON with parent inheritance into a unified ModelPlan."""
     if reject_traversal(model_path):
@@ -501,7 +505,9 @@ async def load_model_json_plan(
         uv_mode="auto_relative",
         elements=compiled_elements,
         bindings=bindings,
+        front_facing=front_facing,
         source_kind="model_json",
+        spec_source=spec_source,
         model_path=resolved_model,
         parent_chain=tuple(parent_chain),
         pack_textures={
