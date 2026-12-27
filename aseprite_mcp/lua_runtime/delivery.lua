@@ -288,9 +288,47 @@ function delivery.snapshot_frames(args)
     return {size={sprite.width, sprite.height}, frames=frames}
 end
 
+local function snapshot_model_slots(sprite, args)
+    local selected, canvas = {}, nil
+    for index, slot in ipairs(args.slots) do
+        local name = slot.slice_name or slot.name
+        local bounds, sampled = sprite.bounds, nil
+        local implicit_canvas = not slot.slice_name and (#args.slots == 1 or slot.group)
+        local matched_slice = slices.find(sprite, name, true)
+        if matched_slice then
+            bounds = slices.require_bounded(sprite, name).bounds
+            sampled = name
+        elseif not implicit_canvas then
+            if slot.optional then
+                selected[index] = {name = slot.name, found = false}
+                goto continue
+            end
+            bounds = slices.require_bounded(sprite, name).bounds
+            sampled = name
+        end
+        if bounds.width * bounds.height > args.max_pixels then error("Slot exceeds pixel budget: " .. slot.name) end
+        local image
+        if slot.group then
+            layers.require_group(sprite, {slot.group})
+            image = composite.frame(sprite, 1, {slot.group})
+        else
+            canvas = canvas or composite.frame(sprite, 1, nil)
+            image = canvas
+        end
+        Image(image, bounds):saveAs(app.fs.joinPath(args.directory, index .. ".png"))
+        selected[index] = {
+            name = slot.name, found = true, slice_name = sampled,
+            region = {x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height},
+        }
+        ::continue::
+    end
+    return selected
+end
+
 function delivery.snapshot_slices(args)
     local sprite = assert(app.activeSprite, "No active sprite")
     if #sprite.frames ~= 1 then error("Slice texture export requires a single-frame project") end
+    if args.slots then return snapshot_model_slots(sprite, args) end
     local selected = slices.snapshot(sprite, args.names)
     sprite:saveCopyAs(args.path)
     return {size = {sprite.width, sprite.height}, slices = selected}

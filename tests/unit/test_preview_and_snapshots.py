@@ -125,3 +125,49 @@ def test_snapshot_budget_evicts_oldest_by_count_and_bytes_without_aseprite(monke
     assert aborted_id is not None
     with pytest.raises(ToolError, match="Unknown or expired before_id"):
         cache.get(aborted_id)
+
+
+def test_mc_slot_frame_wraps_icon_with_recessed_bevel_without_altering_artwork(tmp_path):
+    icon_path = tmp_path / "sword_icon.png"
+    icon = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    icon.putpixel((0, 0), (220, 40, 40, 255))
+    icon.putpixel((15, 15), (40, 180, 220, 255))
+    icon.save(icon_path)
+
+    # Single-background frame review wraps 16x16 in a 18x18 recessed MC slot scaled nearest-neighbor.
+    single = run(review.review_frame(
+        filename=str(icon_path), frame_index=1, backgrounds=["mc_slot_frame"], preview_scale=2, grid_mode="none",
+    ))
+    with Image.open(BytesIO(single.pngs[0])) as img:
+        assert img.size == (36, 36)
+        # Top-left bevel (#373737), bottom-right bevel (#FFFFFF), and authentic neutral top-right corner (#8B8B8B).
+        assert img.getpixel((0, 0)) == (0x37, 0x37, 0x37, 255)
+        assert img.getpixel((35, 35)) == (0xFF, 0xFF, 0xFF, 255)
+        assert img.getpixel((35, 0)) == (0x8B, 0x8B, 0x8B, 255)
+        # Artwork pixels sit intact at (scale, scale) inside the slot frame.
+        assert img.getpixel((2, 2)) == (220, 40, 40, 255)
+        assert img.getpixel((33, 33)) == (40, 180, 220, 255)
+        assert img.getpixel((4, 4)) == (0x8B, 0x8B, 0x8B, 255)
+
+    # Multi-background + native thumbnail preserves exact 18x18 1x slot and tile preview fits cleanly.
+    multi = run(review.review_frame(
+        filename=str(icon_path), frame_index=1,
+        backgrounds=["mc_slot_frame", "mc_slot"], thumbnail_sizes=["native"],
+        tile_preview=True, preview_scale=2, grid_mode="none",
+    ))
+    assert [p.view for p in multi.data.previews] == ["color", "tile"]
+    with Image.open(BytesIO(multi.pngs[1])) as tiled:
+        assert tiled.size == (100, 100)  # (16*3 + 2) * 2 = 100
+
+    # Contact sheet keeps content_boxes aligned strictly to scaled artwork, with bevel outside.
+    sheet_call = run(review.review_contact_sheet(
+        filenames=[str(icon_path)], backgrounds=["mc_slot_frame", "mc_dark"], scale=2,
+    ))
+    entry = sheet_call.data.entries[0]
+    slot_box, dark_box = entry.content_boxes
+    assert (slot_box.width, slot_box.height) == (32, 32)
+    assert slot_box.x == dark_box.x and slot_box.y < dark_box.y
+    with Image.open(BytesIO(sheet_call.pngs[0])) as sheet:
+        assert sheet.getpixel((slot_box.x, slot_box.y)) == (220, 40, 40, 255)
+        assert sheet.getpixel((slot_box.x - 1, slot_box.y - 1)) == (0x37, 0x37, 0x37, 255)
+        assert sheet.getpixel((slot_box.x + slot_box.width, slot_box.y + slot_box.height)) == (0xFF, 0xFF, 0xFF, 255)

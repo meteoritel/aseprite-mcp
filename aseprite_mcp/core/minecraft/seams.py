@@ -7,7 +7,9 @@ from typing import Literal
 from ..contracts import ContractModel
 from .block import BlockSource, DIRECTIONS
 from .geometry import FaceDirection, Quad, Vec3, build_element_quads
-from ..pixel_metrics import Coordinate, PixelGrid, SeamReport, SeamValues, edge_delta, seam_values
+from ..pixel_metrics import (
+    Coordinate, PixelGrid, SeamReport, SeamValues, edge_delta, relative_seam_ratio, seam_values,
+)
 
 Edge = Literal["left", "right", "top", "bottom"]
 # Quad corners follow UV top-left, bottom-left, bottom-right, top-right.
@@ -73,21 +75,32 @@ def compare_seams(block: BlockSource) -> tuple[dict[str, SeamReport], list[EdgeC
             comparisons[key].edges.append(label)
             continue
         first, second = grids[left], grids[right]
-        local = []
-        samples = []
+        ranked: list[tuple[float, int, tuple[Coordinate, Coordinate], tuple[Coordinate, Coordinate]]] = []
         differences = []
         for i in range(size):
             p = edge_pixel(a.edge, i, size)
             q = edge_pixel(b.edge, size - i - 1 if reverse else i, size)
             delta = edge_delta(first.at(*p), second.at(*q))
             differences.append(delta)
-            if delta and len(local) < 8:
-                local.append((p, q))
-                samples.append((first.source(*p), second.source(*q)))
+            if delta:
+                ranked.append((delta, i, (p, q), (first.source(*p), second.source(*q))))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        local = [item[2] for item in ranked[:8]]
+        samples = [item[3] for item in ranked[:8]]
+        mean_delta = sum(differences) / size
+        first_base = tiled[left].left_right.interior_mean_delta if a.edge in ("left", "right") else tiled[left].top_bottom.interior_mean_delta
+        second_base = tiled[right].left_right.interior_mean_delta if b.edge in ("left", "right") else tiled[right].top_bottom.interior_mean_delta
+        baselines = [val for val in (first_base, second_base) if val is not None]
+        interior_mean = sum(baselines) / len(baselines) if baselines else None
         comparisons[key] = EdgeComparison(
             first_slot=left, first_edge=a.edge, second_slot=right, second_edge=b.edge, reversed=reverse,
             edges=[label], local_samples=local, difference=SeamValues(
-                count=size, mean_delta=sum(differences) / size, max_delta=max(differences), samples=samples,
+                count=size,
+                mean_delta=mean_delta,
+                max_delta=max(differences),
+                interior_mean_delta=interior_mean,
+                relative_ratio=relative_seam_ratio(mean_delta, interior_mean),
+                samples=samples,
             ),
         )
     return tiled, list(comparisons.values())

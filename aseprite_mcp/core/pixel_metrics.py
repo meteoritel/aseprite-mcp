@@ -6,11 +6,12 @@ from typing import Literal
 
 from pydantic import Field
 
+from .colors import relative_luminance
 from .contracts import ContractModel, FrameIndex, LayerPath, Region
 
 type RGBA = tuple[int, int, int, int]
 type Coordinate = tuple[int, int]
-type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry", "components"]
+type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry", "components", "luminance"]
 
 CARDINAL_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 _DIAGONALS = ((-1, -1), (1, -1), (-1, 1), (1, 1))
@@ -98,12 +99,34 @@ class SeamValues(ContractModel):
     count: int
     mean_delta: float | None
     max_delta: float | None
+    interior_mean_delta: float | None = None
+    relative_ratio: float | None = None
     samples: list[tuple[Coordinate, Coordinate]]
 
 
 class SeamReport(ContractModel):
     left_right: SeamValues
     top_bottom: SeamValues
+
+
+class LuminanceSample(ContractModel):
+    color: str
+    luminance: float
+    count: int
+    sample: Coordinate
+
+
+class LuminanceReport(ContractModel):
+    metric: Literal["srgb_relative_luminance"] = "srgb_relative_luminance"
+    visible_pixels: int
+    unique_colors: int
+    min_luminance: float | None
+    max_luminance: float | None
+    mean_luminance: float | None
+    luminance_span: float | None
+    darkest: LuminanceSample | None
+    lightest: LuminanceSample | None
+    ordered_colors: list[LuminanceSample]
 
 
 class SymmetryAxis(ContractModel):
@@ -134,6 +157,7 @@ class PixelQualityReport(ContractModel):
     seams: SeamReport | None = Field(default=None, exclude_if=_not_requested)
     symmetry: SymmetryReport | None = Field(default=None, exclude_if=_not_requested)
     components: ComponentsReport | None = Field(default=None, exclude_if=_not_requested)
+    luminance: LuminanceReport | None = Field(default=None, exclude_if=_not_requested)
 
 
 def alpha_counts(grid: PixelGrid, limit: int) -> AlphaCounts:
@@ -248,22 +272,108 @@ def edge_delta(first: RGBA, second: RGBA) -> float:
     return max(alpha_difference, color_difference) / (255 * 255)
 
 
+def relative_seam_ratio(mean_delta: float | None, interior_mean_delta: float | None) -> float | None:
+    if mean_delta is None or interior_mean_delta is None:
+        return None
+    if mean_delta == 0.0:
+        return 0.0
+    if interior_mean_delta <= 0.0:
+        return None
+    return mean_delta / interior_mean_delta
+
+
 def seam_values(grid: PixelGrid, limit: int) -> SeamReport:
-    def compare(pairs) -> SeamValues:
-        deltas = []
-        samples = []
-        for first, second in pairs:
+    def compare(pairs, interior_pairs) -> SeamValues:
+        deltas: list[float] = []
+        ranked: list[tuple[float, int, tuple[Coordinate, Coordinate]]] = []
+        for idx, (first, second) in enumerate(pairs):
             difference = edge_delta(grid.at(*first), grid.at(*second))
             deltas.append(difference)
-            if difference and len(samples) < limit:
-                samples.append((grid.source(*first), grid.source(*second)))
-        return SeamValues(count=len(deltas), mean_delta=sum(deltas) / len(deltas) if deltas else None,
-                          max_delta=max(deltas, default=None), samples=samples)
+            if difference:
+                ranked.append((difference, idx, (grid.source(*first), grid.source(*second))))
+
+        interior_sum = 0.0
+        interior_count = 0
+        for first, second in interior_pairs:
+            interior_sum += edge_delta(grid.at(*first), grid.at(*second))
+            interior_count += 1
+
+        mean_delta = sum(deltas) / len(deltas) if deltas else None
+        interior_mean = interior_sum / interior_count if interior_count else None
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        samples = [coords for _, _, coords in ranked[:limit]]
+        return SeamValues(
+            count=len(deltas),
+            mean_delta=mean_delta,
+            max_delta=max(deltas, default=None),
+            interior_mean_delta=interior_mean,
+            relative_ratio=relative_seam_ratio(mean_delta, interior_mean),
+            samples=samples,
+        )
 
     width, height = grid.region.width, grid.region.height
     left_right = (((0, y), (width - 1, y)) for y in range(height) if width > 1)
+    interior_h = (((x, y), (x + 1, y)) for y in range(height) for x in range(width - 1))
     top_bottom = (((x, 0), (x, height - 1)) for x in range(width) if height > 1)
-    return SeamReport(left_right=compare(left_right), top_bottom=compare(top_bottom))
+    interior_v = (((x, y), (x, y + 1)) for y in range(height - 1) for x in range(width))
+    return SeamReport(left_right=compare(left_right, interior_h), top_bottom=compare(top_bottom, interior_v))
+
+
+def luminance_values(grid: PixelGrid, limit: int) -> LuminanceReport:
+    """Measure sRGB relative luminance across all visible (alpha > 0) pixels."""
+    counts: Counter[tuple[int, int, int]] = Counter()
+    first_seen: dict[tuple[int, int, int], Coordinate] = {}
+    visible = 0
+    lum_sum = 0.0
+    for x, y in grid.positions():
+        r, g, b, a = grid.at(x, y)
+        if a == 0:
+            continue
+        rgb = (r, g, b)
+        visible += 1
+        lum_sum += relative_luminance(r, g, b)
+        counts[rgb] += 1
+        if counts[rgb] == 1:
+            first_seen[rgb] = grid.source(x, y)
+
+    if not visible:
+        return LuminanceReport(
+            visible_pixels=0,
+            unique_colors=0,
+            min_luminance=None,
+            max_luminance=None,
+            mean_luminance=None,
+            luminance_span=None,
+            darkest=None,
+            lightest=None,
+            ordered_colors=[],
+        )
+
+    ordered = sorted(
+        (
+            LuminanceSample(
+                color=f"#{r:02X}{g:02X}{b:02X}",
+                luminance=relative_luminance(r, g, b),
+                count=count,
+                sample=first_seen[(r, g, b)],
+            )
+            for (r, g, b), count in counts.items()
+        ),
+        key=lambda item: (item.luminance, item.color),
+    )
+    darkest = ordered[0]
+    lightest = ordered[-1]
+    return LuminanceReport(
+        visible_pixels=visible,
+        unique_colors=len(ordered),
+        min_luminance=darkest.luminance,
+        max_luminance=lightest.luminance,
+        mean_luminance=lum_sum / visible,
+        luminance_span=lightest.luminance - darkest.luminance,
+        darkest=darkest,
+        lightest=lightest,
+        ordered_colors=ordered[:limit],
+    )
 
 
 def symmetry_values(grid: PixelGrid, axis: SymmetryAxis, limit: int) -> SymmetryReport:

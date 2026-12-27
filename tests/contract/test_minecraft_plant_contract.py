@@ -213,6 +213,17 @@ def test_square_png_wall_review_reports_projection_scale_and_no_native_delivery(
     assert all("export" not in step["args"].get("name", "") for step in result["next"])
 
 
+def test_glass_cube_routes_to_alpha_model(plant_session, tmp_path):
+    source = tmp_path / "glass.png"
+    Image.new("RGBA", (8, 8), (70, 110, 140, 80)).save(source)
+    reply = call(*plant_session, "call_tool", {
+        "name": "review_minecraft_block", "arguments": {"filename": str(source)},
+    })
+    first = reply["structuredContent"]["next"][0]["args"]
+    assert first == {"name": "review_minecraft_model",
+                     "arguments": {"filename": str(source), "minecraft_version": "1.21.1"}}
+
+
 def test_block_selectors_and_review_effect(plant_session):
     block, = _search(plant_session, "review_minecraft_block", detail="full")["data"]["tools"]
     assert block["category"] == "minecraft" and "save_preview_to" in block["effect_note"]

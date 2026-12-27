@@ -12,6 +12,7 @@ from pydantic import Field
 
 from .colors import parse_hex_color
 from .fonts import FontError, TrueTypeFont, load_font
+from .ui_panel import render_bevel_panel_image
 
 AUTO_PREVIEW_MAX_EDGE = 1152
 AUTO_PREVIEW_MAX_PIXELS = 1_048_576
@@ -33,13 +34,25 @@ CHROME_TEXT = (224, 228, 234, 255)
 @dataclass(frozen=True, slots=True)
 class ParsedBackground:
     label: str
-    kind: str  # "transparent" | "checker" | "solid"
+    kind: str  # "transparent" | "checker" | "solid" | "slot_frame"
     rgba: tuple[int, int, int, int] | None = None
 
     def image(self, width: int, height: int, tile: int = 12) -> Image.Image:
         if self.kind == "checker":
             return checker_image(width, height, tile)
+        if self.kind == "slot_frame":
+            bevel = max(1, min(tile // 2 if tile >= 2 else 1, width // 4, height // 4))
+            if width >= 2 * bevel and height >= 2 * bevel:
+                return render_bevel_panel_image(width, height, preset="mc_slot", bevel_width=bevel)
+            return Image.new("RGBA", (width, height), BACKGROUND_PRESETS["mc_slot"])
         return Image.new("RGBA", (width, height), self.rgba)
+
+    def slot_frame_for_art(self, art_width: int, art_height: int, scale: int) -> Image.Image:
+        """Render a pixel-authentic 1-texel recessed MC inventory slot around art_width x art_height."""
+        slot = render_bevel_panel_image(art_width + 2, art_height + 2, preset="mc_slot")
+        if scale <= 1:
+            return slot
+        return slot.resize((slot.width * scale, slot.height * scale), Image.Resampling.NEAREST)
 
 
 def parse_background(spec: str) -> ParsedBackground:
@@ -48,6 +61,8 @@ def parse_background(spec: str) -> ParsedBackground:
         return ParsedBackground(label="transparent", kind="transparent")
     if key == "checker":
         return ParsedBackground(label="checker", kind="checker")
+    if key == "mc_slot_frame":
+        return ParsedBackground(label="mc_slot_frame", kind="slot_frame", rgba=BACKGROUND_PRESETS["mc_slot"])
     if key in BACKGROUND_PRESETS:
         return ParsedBackground(label=key, kind="solid", rgba=BACKGROUND_PRESETS[key])
     rgba = parse_hex_color(spec)
@@ -55,7 +70,7 @@ def parse_background(spec: str) -> ParsedBackground:
         r, g, b, a = rgba
         label = f"#{r:02X}{g:02X}{b:02X}" if a == 255 else f"#{r:02X}{g:02X}{b:02X}{a:02X}"
         return ParsedBackground(label=label, kind="solid", rgba=rgba)
-    presets = ", ".join(sorted(BACKGROUND_PRESETS))
+    presets = ", ".join(sorted((*BACKGROUND_PRESETS, "mc_slot_frame")))
     raise ToolError(
         f"Invalid background {spec!r}. Use 'transparent', 'checker', a preset ({presets}), "
         "or a hex color like '#303034'."

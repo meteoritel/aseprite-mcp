@@ -51,6 +51,8 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 [Minecraft 子包](../aseprite_mcp/core/minecraft) 管理 Java Edition 资源路径、版本支持、模型几何与输出计划。[版本表](../aseprite_mcp/core/minecraft/versions.json) 按用途标明已验证的版本。方块模板定义固定切片、同名组和面到槽位的映射。植物按帧或标签顺序关联生长阶段、模型和方块状态。
 
+[自定义模型](../aseprite_mcp/core/minecraft/custom_block.py) 将预设、盒体或由[模型加载器](../aseprite_mcp/core/minecraft/model_loader.py)解析的静态 Java 模型 JSON 编译为带 UV、纹理槽和剔除方向的面，并产出按槽组织的像素 UV 映射表。[模型工程规划](../aseprite_mcp/core/minecraft/model_project.py) 据此初始化含切片、语义分组、可选底图和隐藏 UV 参考层的 `.aseprite` 工程。[纹理采样](../aseprite_mcp/core/minecraft/model_textures.py) 支持按槽混合读取原生切片、指定组、整张画布或资源包内的静态 PNG（含矩形图集），依据 Alpha 选择渲染层。[软光栅](../aseprite_mcp/core/minecraft/render.py) 先写入不透明与镂空面的深度，再按视图深度混合半透明面，并可在[模型渲染](../aseprite_mcp/core/minecraft/custom_block_render.py)中附加 2D UV 线框审阅页。[模型导出](../aseprite_mcp/core/minecraft/custom_block_export.py) 复用审阅所用的面和槽，按版本与加载器生成模型和方块状态；来自已有模型 JSON 的审阅通过 `next` 路由到 `export_static_textures`，仅更新贴图 PNG 而不覆写原模型与方块状态。
+
 [原生采样](../aseprite_mcp/lua_runtime/delivery.lua) 在一次打开工程的过程中识别方块布局、检查溢出、采样各组。植物和[通用静态纹理](../aseprite_mcp/core/static_textures.py) 共用选帧与合成操作。审阅将样本投影到方块、作物或交叉平面上。导出将纹理和 JSON 计划交给[发布模块](../aseprite_mcp/core/static_delivery.py)。
 
 `export_static_textures` 只计划 PNG。方块和植物可同时发布模型与方块状态。Minecraft 动画条用 `.png.mcmeta` 表达帧序与时长，GUI 切片用它记录九宫格边界。未计划写入的相邻元数据保留原样，并检查静态纹理与动画元数据的冲突。

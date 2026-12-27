@@ -189,7 +189,14 @@ def _apply_grid_and_ruler(canvas: Image.Image, size: tuple[int, int], scale: int
     return framed
 
 
-def _composite_background(sprite: Image.Image, bg: ParsedBackground, scale: int = 1) -> Image.Image:
+def _composite_background(
+    sprite: Image.Image, bg: ParsedBackground, scale: int = 1, *, source_size: tuple[int, int] | None = None,
+) -> Image.Image:
+    if bg.kind == "slot_frame":
+        art_w, art_h = source_size if source_size is not None else sprite.size
+        frame = bg.slot_frame_for_art(art_w, art_h, scale)
+        frame.alpha_composite(sprite, (scale, scale))
+        return frame
     if bg.kind != "transparent":
         return Image.alpha_composite(bg.image(*sprite.size, max(4, scale // 2)), sprite)
     return sprite
@@ -227,11 +234,14 @@ class FramePreviewLayout:
             sprite = Image.merge("RGBA", (gray, gray, gray, sprite.getchannel("A")))
         scaled = sprite.resize((width * self.scale, height * self.scale), Image.Resampling.NEAREST)
         if self.view == "tile":
-            tiled = Image.new("RGBA", self.size)
+            tiled = Image.new("RGBA", (scaled.width * _TILE_REPEATS, scaled.height * _TILE_REPEATS))
             for y in range(_TILE_REPEATS):
                 for x in range(_TILE_REPEATS):
                     tiled.paste(scaled, (x * scaled.width, y * scaled.height))
-            return _composite_background(tiled, self.backgrounds[0], self.scale)
+            return _composite_background(
+                tiled, self.backgrounds[0], self.scale,
+                source_size=(width * _TILE_REPEATS, height * _TILE_REPEATS),
+            )
         if len(self.backgrounds) == 1 and len(self.rows) == 1:
             return self._main_panel(scaled, self.backgrounds[0])
 
@@ -239,18 +249,27 @@ class FramePreviewLayout:
         draw = ImageDraw.Draw(strip)
         column_width = max(width for width, _ in self.rows)
         top = _PREVIEW_PADDING
-        for index, (width, height) in enumerate(self.rows):
-            thumb = sprite.resize((width, height), Image.Resampling.NEAREST) if index else None
+        for index, (row_width, row_height) in enumerate(self.rows):
+            thumb = None
+            if index:
+                thumb_w, thumb_h = row_width, row_height
+                if any(bg.kind == "slot_frame" for bg in self.backgrounds):
+                    thumb_w -= 2
+                    thumb_h -= 2
+                thumb = sprite.resize((thumb_w, thumb_h), Image.Resampling.NEAREST)
             for column, bg in enumerate(self.backgrounds):
                 left = _PREVIEW_PADDING + column * (column_width + _PREVIEW_PADDING)
                 panel = self._main_panel(scaled, bg) if thumb is None else _composite_background(thumb, bg)
-                label = bg.label if index == 0 else f"{width}x{height}"
+                label = bg.label if index == 0 else f"{thumb.width}x{thumb.height}"
                 draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER - 1), fill=CHROME_HEADER)
                 _draw_bitmap_text(strip, left + 3, top + 4, label, CHROME_TEXT, max_width=column_width - 6)
                 if index == 0:
-                    draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER + height - 1), outline=_CHROME_BORDER)
-                strip.paste(panel, (left + (column_width - width) // 2, top + _PREVIEW_HEADER))
-            top += _PREVIEW_HEADER + height + _PREVIEW_PADDING
+                    draw.rectangle((left, top, left + column_width - 1, top + _PREVIEW_HEADER + row_height - 1), outline=_CHROME_BORDER)
+                strip.paste(
+                    panel,
+                    (left + (column_width - panel.width) // 2, top + _PREVIEW_HEADER + (row_height - panel.height) // 2),
+                )
+            top += _PREVIEW_HEADER + row_height + _PREVIEW_PADDING
         return strip
 
     def _main_panel(self, scaled: Image.Image, background: ParsedBackground) -> Image.Image:
@@ -259,7 +278,11 @@ class FramePreviewLayout:
             silhouette = Image.new("RGBA", scaled.size, (*ink, 255))
             silhouette.putalpha(scaled.getchannel("A"))
             scaled = silhouette
-        canvas = _composite_background(scaled, background, self.scale)
+        if background.kind == "slot_frame" and self.show_grid:
+            flat_slot = ParsedBackground(label="mc_slot", kind="solid", rgba=background.rgba)
+            canvas = _composite_background(scaled, flat_slot, self.scale)
+            return _apply_grid_and_ruler(canvas, self.source_size, self.scale, flat_slot, self.origin)
+        canvas = _composite_background(scaled, background, self.scale, source_size=self.source_size)
         if self.show_grid:
             return _apply_grid_and_ruler(canvas, self.source_size, self.scale, background, self.origin)
         return canvas
@@ -286,25 +309,32 @@ def plan_frame_preview(
     def layouts_for(candidate: int) -> dict[PreviewView, FramePreviewLayout]:
         width, height = size
         longest = max(size)
+        has_slot_frame = any(bg.kind == "slot_frame" for bg in backgrounds)
         sizes: dict[tuple[int, int], None] = {}
         for item in thumbnails or ():
             edge = longest if item == "native" else min(item, longest)
             fitted_width = max(1, (width * edge + longest // 2) // longest)
             fitted_height = max(1, (height * edge + longest // 2) // longest)
+            if has_slot_frame:
+                fitted_width += 2
+                fitted_height += 2
             sizes[(fitted_width, fitted_height)] = None
         ruler_w, ruler_h = _ruler_margins(height, origin[1]) if show_grid else (0, 0)
         bg_columns = tuple(backgrounds)
         art = (width * candidate, height * candidate)
-        main = art
-        if show_grid:
-            main = (main[0] + ruler_w + 1, main[1] + ruler_h + 1)
+        slot_pad = 2 * candidate if has_slot_frame else 0
+        main = (art[0] + ruler_w + 1, art[1] + ruler_h + 1) if show_grid else (art[0] + slot_pad, art[1] + slot_pad)
         layouts = {"color": FramePreviewLayout("color", size, origin, bg_columns, show_grid, candidate, (main, *sizes))}
         for view in extra_views:
             if view == "tile":
                 tiled_size = (art[0] * _TILE_REPEATS, art[1] * _TILE_REPEATS)
+                if bg_columns[0].kind == "slot_frame":
+                    tiled_size = (tiled_size[0] + 2 * candidate, tiled_size[1] + 2 * candidate)
                 layouts[view] = FramePreviewLayout(view, size, origin, bg_columns[:1], False, candidate, (tiled_size,))
             else:
-                layouts[view] = FramePreviewLayout(view, size, origin, bg_columns, False, candidate, (art,))
+                layouts[view] = FramePreviewLayout(
+                    view, size, origin, bg_columns, False, candidate, ((art[0] + slot_pad, art[1] + slot_pad),),
+                )
         return layouts
 
     def measure(candidate: int) -> tuple[dict[PreviewView, FramePreviewLayout], dict[str, Any]]:
@@ -438,8 +468,13 @@ class ContactSheetLayout:
             first = placement.content_boxes[0]
             scaled = sprite.convert("RGBA").resize((first.width, first.height), Image.Resampling.NEAREST)
             ruler_x, ruler_y = placement.ruler
+            slot_margin = (
+                placement.scale
+                if not self.show_grid and any(item.kind == "slot_frame" for item in self.backgrounds)
+                else 0
+            )
             for box, bg in zip(placement.content_boxes, self.backgrounds, strict=True):
-                y = box.y + box.height + int(self.show_grid) - self.cell_height
+                y = box.y + box.height + int(self.show_grid) + slot_margin - self.cell_height
                 if self.legend_width and index % self.columns == 0:
                     label_y = y + (self.cell_height - 5) // 2
                     _draw_bitmap_text(sheet, _PREVIEW_PADDING + 3, label_y, bg.label, _CHROME_MUTED)
@@ -449,10 +484,19 @@ class ContactSheetLayout:
                     (x - 1, y - 1, x + self.cell_width, y + self.cell_height),
                     fill=bg.rgba if bg.kind == "solid" else CHROME_BG, outline=_CHROME_BORDER,
                 )
-                panel = _composite_background(scaled, bg, placement.scale)
-                if self.show_grid:
-                    panel = _apply_grid_and_ruler(panel, sprite.size, placement.scale, bg, (0, 0))
-                sheet.paste(panel, (box.x - ruler_x, box.y - ruler_y))
+                if bg.kind == "slot_frame" and not self.show_grid:
+                    panel = _composite_background(scaled, bg, placement.scale, source_size=sprite.size)
+                    sheet.paste(panel, (box.x - placement.scale, box.y - placement.scale))
+                else:
+                    effective_bg = (
+                        ParsedBackground(label="mc_slot", kind="solid", rgba=bg.rgba)
+                        if bg.kind == "slot_frame"
+                        else bg
+                    )
+                    panel = _composite_background(scaled, effective_bg, placement.scale)
+                    if self.show_grid:
+                        panel = _apply_grid_and_ruler(panel, sprite.size, placement.scale, effective_bg, (0, 0))
+                    sheet.paste(panel, (box.x - ruler_x, box.y - ruler_y))
         return sheet
 
 
@@ -478,6 +522,7 @@ def plan_contact_sheet(
     target_columns = min(len(sizes), columns or default_columns)
     rulers = [_ruler_margins(height, 0) if show_grid else (0, 0) for _, height in sizes]
     rim = 1 if show_grid else 0
+    has_slot_frame = not show_grid and any(bg.kind == "slot_frame" for bg in backgrounds)
 
     def measure(
         scales: list[int],
@@ -489,8 +534,9 @@ def plan_contact_sheet(
         cell_w = max(40, titles.width)
         cell_h = 5 if legend else 1
         for (width, height), factor, (left, top) in zip(sizes, scales, rulers, strict=True):
-            cell_w = max(cell_w, (panel_size or width * factor) + left + rim)
-            cell_h = max(cell_h, (panel_size or height * factor) + top + rim)
+            slot_pad = 2 * factor if has_slot_frame else 0
+            cell_w = max(cell_w, (panel_size or width * factor) + left + rim + slot_pad)
+            cell_h = max(cell_h, (panel_size or height * factor) + top + rim + slot_pad)
 
         column_pitch, row_pitch = cell_w + 2 + pad, cell_h + 2 + pad
         group_h = titles.height + len(backgrounds) * row_pitch
@@ -513,8 +559,9 @@ def plan_contact_sheet(
             x = pad + legend + column * column_pitch + 1
             header_y = pad + group * group_h
             art_w, art_h = width * factor, height * factor
+            slot_margin = factor if has_slot_frame else 0
             art_x = x + (cell_w - art_w - ruler[0] - rim) // 2 + ruler[0]
-            art_y = header_y + titles.height + 1 + cell_h - art_h - rim
+            art_y = header_y + titles.height + 1 + cell_h - art_h - rim - slot_margin
             boxes = [
                 Region(x=art_x, y=art_y + band * row_pitch, width=art_w, height=art_h)
                 for band in range(len(backgrounds))

@@ -73,6 +73,14 @@ def sprite_map_example(layer: LayerPath, frame: int, stored_colors: list[str] | 
 _BLOCK_TERMS = ("minecraft block", "minecraft 方块", "方块贴图")
 _PREVIEW_3D_TERMS = ("3d preview", "3D预览", "立体预览")
 _PLANT_TERMS = ("minecraft 植株", "minecraft 植物", "minecraft 作物", "minecraft plant", "cross model", "crop model")
+_MODEL_TERMS = (
+    "非完整方块", "不完整方块", "半透明方块", "透明方块", "玻璃", "玻璃板", "台阶", "楼梯", "自动UV", "UV映射",
+    "minecraft model", "non-full block", "glass", "translucent", "cutout", "slab", "stairs", "auto uv", "cullface",
+)
+_MODEL_SHAPE = ExclusiveArguments(("preset", "elements"), "Choose either preset or elements")
+_REVIEW_MODEL_SHAPE = ExclusiveArguments(
+    ("preset", "elements", "model_path"), "Choose at most one of preset, elements, or model_path",
+)
 
 _TOOLS = (
     # canvas
@@ -82,6 +90,18 @@ _TOOLS = (
         distinction="Initialize a one-frame Java full cube project with named slot slices and groups.",
         terms=(*_BLOCK_TERMS, "创建方块", "方块展开图", "六面贴图", "创建 Minecraft 方块", "create minecraft block", "cube net", "cube template"),
         examples=({"filename": "machine.aseprite", "template": "orientable_with_bottom"},),
+    ),
+    ToolSpec(
+        "canvas", "minecraft", "create_minecraft_model", "extension", Stage.INIT,
+        effect="edit_project", intent_group="minecraft_model", resources=locks.lock_model_create,
+        exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
+        distinction="Initialize a layered static Java model project from a preset, custom boxes, or existing model JSON with slices and optional UV guide.",
+        terms=(*_MODEL_TERMS, "创建模型", "初始化模型", "创建静态模型", "创建方块模型", "模型贴图工程", "UV引导",
+               "create minecraft model", "init model project", "model uv project", "model canvas"),
+        examples=(
+            {"filename": "window.aseprite", "preset": "framed_glass"},
+            {"filename": "pot.aseprite", "model_path": "D:/mod/src/main/resources/assets/example/models/block/pot.json"},
+        ),
     ),
     ToolSpec(
         "canvas", "canvas", "create_canvas", "core", Stage.INIT,
@@ -264,6 +284,15 @@ _TOOLS = (
             {"output_filename": "D:/art/coin.png", "emit_mcmeta": "always"},
             {"output_filename": "D:/art/texture.png", "tag_name": "loop"},
         ),
+    ),
+    ToolSpec(
+        "export", "minecraft", "export_minecraft_model", "extension", Stage.EXPORT,
+        effect="write_artifact", intent_group="minecraft_model", resources=locks.lock_read, role="terminal",
+        exclusive_arguments=(_MODEL_SHAPE,),
+        distinction="Export non-full boxes or glass with UVs, PNGs, blockstates and loader hints.",
+        terms=(*_MODEL_TERMS, "导出非完整方块", "导出玻璃", "导出半透明方块", "导出模型", "export minecraft model",
+               "export glass", "force_translucent", "neoforge", "fabric"),
+        examples=({"block_id": "example:glass", "output_directory": "resources", "dry_run": True},),
     ),
     ToolSpec(
         "export", "minecraft", "export_minecraft_block", "extension", Stage.EXPORT,
@@ -643,9 +672,24 @@ _TOOLS = (
         ),
     ),
     ToolSpec(
+        "review", "minecraft", "review_minecraft_model", "extension", Stage.REVIEW,
+        effect="read", intent_group="minecraft_model", resources=locks.lock_model_review,
+        exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
+        distinction="Preview static Java block models (presets, boxes, or existing model JSON) with UV maps and Alpha blending.",
+        effect_note="Only save_preview_to persists PNGs.",
+        terms=(*_MODEL_TERMS, *_PREVIEW_3D_TERMS, "预览非完整方块", "预览玻璃", "预览半透明方块", "审阅模型",
+               "读取模型", "模型JSON", "UV展开", "UV线框", "静态方块模型",
+               "review minecraft model", "preview glass", "preview minecraft model", "model json", "uv overlay", "uv map"),
+        examples=(
+            {"preset": "slab"},
+            {"elements": [{"to": [16, 8, 16]}]},
+            {"model_path": "D:/mod/src/main/resources/assets/example/models/block/pot.json", "uv_overlay": True},
+        ),
+    ),
+    ToolSpec(
         "review", "minecraft", "review_minecraft_block", "extension", Stage.REVIEW,
         effect="read", intent_group="minecraft_block", resources=locks.lock_frame_review,
-        distinction="Inspect full cube UVs, orthographic corners, 3x3 walls and seams from named groups or a square PNG.",
+        distinction="Inspect opaque full cube UVs, orthographic corners, 3x3 walls and seams from named groups or a square PNG.",
         effect_note="Only save_preview_to persists PNGs.",
         terms=(*_BLOCK_TERMS, *_PREVIEW_3D_TERMS, "预览方块", "方块审阅", "方块预览", "方块墙", "拼缝", "审阅方块", "minecraft block review", "review minecraft block",
                "cube preview", "block wall", "cube seams", "preview minecraft block"),
@@ -1080,16 +1124,17 @@ _TOOLS = (
     ToolSpec(
         "quality", "quality", "inspect_pixel_quality", "extension", Stage.INSPECT,
         effect="read", intent_group="review",
-        distinction="Measure alpha, isolated same-color pixels, outline colors, non-transparent components, seams, or symmetry.",
+        distinction="Measure alpha, isolated same-color pixels, outline colors, components, relative seams, perceptual luminance, or symmetry.",
         resources=locks.lock_read,
         role="inspect",
         terms=(
-            "像素体检", "质量检查", "检查质量", "半透明", "透明度", "杂点", "孤立像素", "连通区域", "悬空像素", "外轮廓", "边缘颜色", "接缝", "平铺", "无缝", "对称",
+            "像素体检", "质量检查", "检查质量", "半透明", "透明度", "杂点", "孤立像素", "连通区域", "悬空像素", "外轮廓", "边缘颜色", "接缝", "平铺", "无缝", "相对接缝", "对称", "视觉明度", "明度跨度",
             "pixel quality", "quality check", "transparency", "alpha", "edge colors", "connected components", "islands", "floating pixels",
-            "seam", "seamless", "tiling", "repeat", "symmetry", "isolated pixels",
+            "seam", "seamless", "tiling", "repeat", "relative seam", "symmetry", "isolated pixels", "luminance",
         ),
         examples=({"frame_index": 1}, {"checks": ["seams", "symmetry"],
-                    "symmetry_axis": {"orientation": "vertical", "coordinate": 7.5}}),
+                    "symmetry_axis": {"orientation": "vertical", "coordinate": 7.5}},
+                  {"checks": ["luminance"]}),
     ),
     ToolSpec(
         "quality", "quality", "clean_isolated_pixels", "extension", Stage.EDIT,

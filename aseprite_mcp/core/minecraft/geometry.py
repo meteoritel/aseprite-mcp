@@ -9,6 +9,11 @@ Vec2 = tuple[float, float]
 FaceDirection = Literal["north", "south", "east", "west", "up", "down"]
 
 
+UV = tuple[float, float, float, float]
+UVMode = Literal["auto_relative", "auto_size", "stretch"]
+_AXES: dict[FaceDirection, int] = {"west": 0, "east": 0, "down": 1, "up": 1, "north": 2, "south": 2}
+
+
 @dataclass(frozen=True, slots=True)
 class Quad:
     """Single-sided textured quad in Minecraft block coordinates (0..16 per axis)."""
@@ -16,36 +21,86 @@ class Quad:
     vertices: tuple[Vec3, Vec3, Vec3, Vec3]
     uvs: tuple[Vec2, Vec2, Vec2, Vec2]
     normal: Vec3
+    direction: FaceDirection
     shade: bool = False
 
 
-def _rotate_y(point: Vec3, origin: Vec3, angle_degrees: float, rescale: bool) -> Vec3:
-    rad = math.radians(angle_degrees)
-    cos_a = math.cos(rad)
-    sin_a = math.sin(rad)
-    # Minecraft FaceBakery rescales rotated elements along the non-axis plane by 1 / cos(angle).
-    scale = (1.0 / abs(cos_a)) if rescale else 1.0
-    dx = point[0] - origin[0]
-    dz = point[2] - origin[2]
-    rx = (dx * cos_a + dz * sin_a) * scale + origin[0]
-    rz = (-dx * sin_a + dz * cos_a) * scale + origin[2]
-    return rx, point[1], rz
+@dataclass(frozen=True, slots=True)
+class Rotation:
+    angles: Vec3
+    origin: Vec3
+    rescale: bool = False
+
+    def transform(self, point: Vec3, *, normal: bool = False) -> Vec3:
+        pivot = (0, 0, 0) if normal else self.origin
+        values = [v - o for v, o in zip(point, pivot, strict=True)]
+        for axis, angle in enumerate(self.angles):
+            if not angle:
+                continue
+            radians = math.radians(angle)
+            c, s = math.cos(radians), math.sin(radians)
+            scale = 1.0
+            if self.rescale:
+                if abs(c) < 1e-10:
+                    raise ValueError("Disable rescale for quarter turns (cosine is zero)")
+                scale = abs(c) if normal else 1 / abs(c)
+            i, j = (axis + 1) % 3, (axis + 2) % 3
+            a, b = values[i], values[j]
+            values[i] = (a*c - b*s) * scale
+            values[j] = (a*s + b*c) * scale
+        if normal:
+            length = math.hypot(*values)
+            return values[0] / length, values[1] / length, values[2] / length
+        return values[0] + pivot[0], values[1] + pivot[1], values[2] + pivot[2]
 
 
-def _rotate_normal_y(normal: Vec3, angle_degrees: float) -> Vec3:
-    rad = math.radians(angle_degrees)
-    cos_a = math.cos(rad)
-    sin_a = math.sin(rad)
-    nx, ny, nz = normal
-    return nx * cos_a + nz * sin_a, ny, -nx * sin_a + nz * cos_a
+def projected_uv(start: Vec3, end: Vec3, direction: FaceDirection) -> UV:
+    """Implicit Java UV rectangle, before adjusting out-of-block coordinates."""
+    x, y, z = start
+    X, Y, Z = end
+    return {
+        "south": (x, 16-Y, X, 16-y),
+        "north": (16-X, 16-Y, 16-x, 16-y),
+        "east": (16-Z, 16-Y, 16-z, 16-y),
+        "west": (z, 16-Y, Z, 16-y),
+        "up": (x, z, X, Z),
+        "down": (x, 16-Z, X, 16-z),
+    }[direction]
+
+
+def automatic_uv(start: Vec3, end: Vec3, direction: FaceDirection, mode: UVMode) -> UV:
+    if mode == "stretch":
+        return 0, 0, 16, 16
+    u, v, right, bottom = projected_uv(start, end, direction)
+    width, height = min(16, right - u), min(16, bottom - v)
+    # Slide an overflowing interval back into the sprite without shrinking it.
+    left = min(max(u, 0), 16 - width) if mode == "auto_relative" else 0
+    top = min(max(v, 0), 16 - height) if mode == "auto_relative" else 0
+    return left, top, left + width, top + height
+
+
+def boundary_face(quad: Quad, rotation: Rotation | None) -> FaceDirection | None:
+    if rotation and any(angle % 90 for angle in rotation.angles):
+        return None
+    eps = 1e-8
+    if any(v < -eps or v > 16 + eps for corner in quad.vertices for v in corner):
+        return None
+    for name, axis in _AXES.items():
+        positive = name in ("east", "up", "south")
+        plane = 16 if positive else 0
+        if quad.normal[axis] * (1 if positive else -1) > 1 - eps:
+            if all(abs(corner[axis] - plane) <= eps for corner in quad.vertices):
+                return name
+    return None
 
 
 def build_element_quads(
     from_pt: Vec3,
     to_pt: Vec3,
-    faces: dict[FaceDirection, tuple[float, float, float, float]],
+    faces: dict[FaceDirection, UV],
     *,
-    rotation: tuple[Vec3, float, bool] | None = None,
+    rotation: Rotation | None = None,
+    uv_rotations: dict[FaceDirection, int] | None = None,
     shade: bool = False,
 ) -> tuple[Quad, ...]:
     """Convert one Minecraft model element into CCW single-sided quads with exact vanilla UVs."""
@@ -83,15 +138,11 @@ def build_element_quads(
     for direction in faces:
         u1, v1, u2, v2 = faces[direction]
         corners, normal = face_geometry[direction]
+        if corners[0] == corners[1] or corners[0] == corners[3]:
+            continue
         if rotation is not None:
-            origin, angle_degrees, rescale = rotation
-            corners = (
-                _rotate_y(corners[0], origin, angle_degrees, rescale),
-                _rotate_y(corners[1], origin, angle_degrees, rescale),
-                _rotate_y(corners[2], origin, angle_degrees, rescale),
-                _rotate_y(corners[3], origin, angle_degrees, rescale),
-            )
-            normal = _rotate_normal_y(normal, angle_degrees)
+            corners = tuple(rotation.transform(vertex) for vertex in corners)
+            normal = rotation.transform(normal, normal=True)
 
         nu1, nv1, nu2, nv2 = u1 / 16.0, v1 / 16.0, u2 / 16.0, v2 / 16.0
         uvs: tuple[Vec2, Vec2, Vec2, Vec2] = (
@@ -100,5 +151,8 @@ def build_element_quads(
             (nu2, nv2),
             (nu2, nv1),
         )
-        quads.append(Quad(vertices=corners, uvs=uvs, normal=normal, shade=shade))
+        if uv_rotations:
+            offset = uv_rotations.get(direction, 0) // 90
+            uvs = uvs[offset:] + uvs[:offset]
+        quads.append(Quad(vertices=corners, uvs=uvs, normal=normal, direction=direction, shade=shade))
     return tuple(quads)

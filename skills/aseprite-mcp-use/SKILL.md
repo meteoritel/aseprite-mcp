@@ -16,7 +16,7 @@ description: Author, edit, inspect, and export pixel art, animations, spriteshee
 | Merge projects, copy frames or animate | [Animation and spritesheets](references/animation-and-spritesheets.md) |
 | Update PNGs from frames, slices or block slots | [Static textures](references/static-textures.md) |
 | Make Minecraft items, armor, GUI sprites or animated strips | [Minecraft textures](references/minecraft-textures.md) |
-| Preview cubes or plants in 3D, export models and blockstates | [Minecraft blocks and plants](references/minecraft-blocks.md) |
+| Author or review static Minecraft block models, UV maps, glass, cubes or plants in 3D and export assets | [Minecraft blocks and plants](references/minecraft-blocks.md) |
 
 ## Tool calls
 

@@ -9,7 +9,8 @@ import pytest
 from aseprite_mcp.core import commands, editing
 from aseprite_mcp.core.contracts import Region, SpriteLayerRule
 from aseprite_mcp.core.pixel_metrics import (
-    PixelGrid, SymmetryAxis, alpha_counts, connected_components, isolated_pixels, outline_values, seam_values, symmetry_values,
+    PixelGrid, SymmetryAxis, alpha_counts, connected_components, isolated_pixels, luminance_values,
+    outline_values, seam_values, symmetry_values,
 )
 from aseprite_mcp.core.sprite_grid import compile_layered_sprite, encode_sprite_map
 from aseprite_mcp.tools import palette, sprite_map
@@ -164,6 +165,52 @@ def test_isolated_criteria_and_connected_components_distinguish_attached_accents
     assert summary_only.count == 2 and summary_only.largest_area == 4
     assert summary_only.single_pixel_count == 1 and summary_only.single_pixel_samples == []
     assert summary_only.components == [] and summary_only.truncated is True
+
+
+def test_relative_seam_baseline_and_srgb_luminance_metrics():
+    # High-contrast seamless alternating checkerboard tile: seam delta equals interior neighbor delta (ratio ~ 1.0).
+    light, dark = (220, 220, 220, 255), (60, 60, 60, 255)
+    seamless_rows = [
+        [light if (x + y) % 2 == 0 else dark for x in range(4)]
+        for y in range(4)
+    ]
+    seamless = PixelGrid(
+        Region(width=4, height=4),
+        bytes(c for row in seamless_rows for px in row for c in px),
+    )
+    seamless_report = seam_values(seamless, 4)
+    assert seamless_report.left_right.interior_mean_delta == pytest.approx(160 / 255)
+    assert seamless_report.left_right.relative_ratio == pytest.approx(1.0)
+
+    # Smooth horizontal gradient with a hard wrap jump on the left/right seam: high relative ratio (> 2.5).
+    grad_rows = [
+        [(20 + x * 20, 20 + x * 20, 20 + x * 20, 255) for x in range(4)]
+        for _ in range(4)
+    ]
+    # Add one extra worst outlier on row 2 so ranked samples surface row 2 first.
+    grad_rows[2][3] = (240, 240, 240, 255)
+    broken = PixelGrid(
+        Region(width=4, height=4),
+        bytes(c for row in grad_rows for px in row for c in px),
+    )
+    broken_report = seam_values(broken, 2)
+    assert broken_report.left_right.relative_ratio is not None and broken_report.left_right.relative_ratio > 2.0
+    assert broken_report.left_right.samples[0] == ((0, 2), (3, 2))
+    assert broken_report.top_bottom.relative_ratio == 0.0
+
+    # Perceptual sRGB luminance separates green (higher luminance) from blue (lower luminance) at equal HSV V.
+    pure_blue, pure_green, clear = (0, 0, 255, 255), (0, 255, 0, 255), (0, 0, 0, 0)
+    lum_grid = PixelGrid(Region(x=2, y=3, width=3, height=1), bytes(pure_blue + pure_green + clear))
+    lum = luminance_values(lum_grid, 8)
+    assert lum.metric == "srgb_relative_luminance"
+    assert lum.visible_pixels == 2 and lum.unique_colors == 2
+    assert lum.darkest is not None and lum.darkest.color == "#0000FF" and lum.darkest.sample == (2, 3)
+    assert lum.lightest is not None and lum.lightest.color == "#00FF00" and lum.lightest.sample == (3, 3)
+    assert lum.luminance_span == pytest.approx(lum.max_luminance - lum.min_luminance)
+    assert lum.darkest.luminance < 0.1 and lum.lightest.luminance > 0.7
+
+    empty_lum = luminance_values(PixelGrid(Region(width=2, height=1), bytes(clear + clear)), 4)
+    assert empty_lum.visible_pixels == 0 and empty_lum.mean_luminance is None and empty_lum.darkest is None
 
 
 def test_color_ramp_cool_shadows_and_endpoint_contrast():

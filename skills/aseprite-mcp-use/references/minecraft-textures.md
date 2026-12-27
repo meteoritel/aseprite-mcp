@@ -25,10 +25,11 @@ Requires an existing item `.aseprite` project and vanilla reference PNG:
 
 - **Soft color density reference**: Start with roughly up to 8 visible colors for a standalone `16x16` item icon, up to 16 for a standard block face, or 16–28 for a `32x32` asset. Confirm each color separates two planes at 1×.
 - **Margins & lighting**: Leave 1–2px transparent breathing room around `16x16` item icons unless the item deliberately extends to corners (e.g., long swords/tools). Anchor primary icon light from top-left and apply selective colored outlines (darker/cooler than adjacent fill) instead of uniform heavy `#000000` borders.
-- **Material cues**:
+- **Material cues & multi-material layering**:
   - **Fur / plush / cloth**: Break rigid straight contour runs with 1px stepped notches and soft cool-tinted shadow transitions (`generate_color_ramp` with default `tone_mode="cool_shadow"`).
   - **Metal / gem / glass**: Use crisp specular highlights and higher value contrast between midtone and highlight steps.
   - **Wood / stone**: Follow directional grain clusters; reserve Bayer dithering (`apply_dither_pattern`) for larger surfaces or tightly scoped regions so small icons stay crisp.
+  - **Multi-material items (e.g., tools, pots, trims)**: Organize distinct materials in separate layer groups (e.g., `wood`, `metal`, `accents`) via `create_canvas(layer_groups=...)`, assign each material its own ramp from `generate_color_ramp`, and keep specular touches on a separate layer so later material swaps only call `recolor_by_luminance` on the target material layer without altering neighboring parts.
 
 ### `32x32+` Textures & GUI Surfaces
 
@@ -68,7 +69,8 @@ Requires an existing single-frame `.aseprite` project with the named slices defi
   - For custom reusable UI textures, mark center stretch bounds with `create_slice` + `set_slice_center` and render arbitrary panel dimensions via `call_tool` -> `draw_nine_slice_panel`.
 - **Preview presets**:
   - `mc_hud`: Dark HUD panel background (`#303034`).
-  - `mc_slot`: Standard inventory slot gray (`#8B8B8B`).
+  - `mc_slot`: Flat inventory slot gray (`#8B8B8B`).
+  - `mc_slot_frame`: Recessed inventory slot with authentic 1-texel `#373737` top-left and `#FFFFFF` bottom-right bevel borders around the artwork (e.g., `18x18` around a `16x16` icon, scaled nearest-neighbor without modifying source pixels).
   - `mc_dark`: Deep dark background (`#0E161C`).
 
 Requires an existing item `.aseprite` project with frame 1:
@@ -76,7 +78,7 @@ Requires an existing item `.aseprite` project with frame 1:
 **Example (`review_frame`)**:
 
 ```json
-{"filename": "D:/art/item.aseprite", "frame_index": 1, "backgrounds": ["mc_dark", "mc_slot", "light", "checker"], "preview_scale": "auto", "thumbnail_sizes": ["native", 32], "grid_mode": "none"}
+{"filename": "D:/art/item.aseprite", "frame_index": 1, "backgrounds": ["mc_dark", "mc_slot_frame", "light", "checker"], "preview_scale": "auto", "thumbnail_sizes": ["native", 32], "grid_mode": "none"}
 ```
 
 ## Minecraft-Specific Asset Checks

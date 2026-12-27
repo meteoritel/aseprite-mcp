@@ -8,9 +8,9 @@ from typing import Annotated, Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, ValidationError
 
-from ..contracts import ContractModel, PositiveInt
+from ..contracts import ContractModel, NonnegativeInt, PositiveInt
 
-Feature = Literal["plant", "block", "gui"]
+Feature = Literal["plant", "block", "gui", "model", "continuous_angle", "multi_axis", "texture_object"]
 DEFAULT_MINECRAFT_VERSION = "1.21.1"
 VERSION_MAP_SCHEMA_VERSION = 2
 VERSION_MAP_PATH = Path(__file__).with_name("versions.json")
@@ -40,6 +40,7 @@ ReleaseId = Annotated[str, AfterValidator(_release_id)]
 
 class ReleaseInfo(ContractModel):
     resource_pack_format: PositiveInt
+    resource_pack_minor: NonnegativeInt = 0
     verified: frozenset[Feature]
 
 
@@ -57,6 +58,23 @@ class MinecraftVersionMap(ContractModel):
 class MinecraftRelease:
     version: str
     resource_pack_format: int
+    resource_pack_minor: int
+    verified: frozenset[Feature]
+
+    def validate_rotation(self, angles: tuple[float, float, float]) -> None:
+        if "multi_axis" in self.verified:
+            return
+        active = [angle for angle in angles if angle]
+        if len(active) > 1 or any(abs(angle) > 45 for angle in active):
+            raise ToolError(
+                f"{self.version} requires one axis within [-45, 45]. "
+                "Use minecraft_version='1.21.11' or later for free rotation."
+            )
+        if "continuous_angle" not in self.verified and any(angle % 22.5 for angle in active):
+            raise ToolError(
+                f"{self.version} requires 0, ±22.5 or ±45 degrees. "
+                "Use minecraft_version='1.21.6' or later for continuous single-axis angles."
+            )
 
 
 def load_version_map(path: Path = VERSION_MAP_PATH) -> MinecraftVersionMap:
@@ -83,4 +101,4 @@ def resolve_minecraft_version(
             f"Unsupported Minecraft Java Edition version {minecraft_version!r} for {feature}. "
             f"Verified versions: {supported}"
         )
-    return MinecraftRelease(minecraft_version, info.resource_pack_format)
+    return MinecraftRelease(minecraft_version, info.resource_pack_format, info.resource_pack_minor, info.verified)

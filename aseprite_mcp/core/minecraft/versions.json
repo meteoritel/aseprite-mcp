@@ -6,96 +6,254 @@
     "1.20.1": {
       "resource_pack_format": 15,
       "verified": [
-        "plant",
-        "block"
+        "block",
+        "model",
+        "plant"
       ]
     },
     "1.20.2": {
       "resource_pack_format": 18,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.20.3": {
       "resource_pack_format": 22,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.20.4": {
       "resource_pack_format": 22,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.20.5": {
       "resource_pack_format": 32,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.20.6": {
       "resource_pack_format": 32,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.21": {
       "resource_pack_format": 34,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.21.1": {
       "resource_pack_format": 34,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.21.2": {
       "resource_pack_format": 42,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.21.3": {
       "resource_pack_format": 42,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.21.4": {
       "resource_pack_format": 46,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
       ]
     },
     "1.21.5": {
       "resource_pack_format": 55,
       "verified": [
-        "plant",
         "block",
-        "gui"
+        "gui",
+        "model",
+        "plant"
+      ]
+    },
+    "1.21.6": {
+      "resource_pack_format": 63,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "plant"
+      ]
+    },
+    "1.21.7": {
+      "resource_pack_format": 64,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "plant"
+      ]
+    },
+    "1.21.8": {
+      "resource_pack_format": 64,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "plant"
+      ]
+    },
+    "1.21.9": {
+      "resource_pack_format": 69,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "plant"
+      ]
+    },
+    "1.21.10": {
+      "resource_pack_format": 69,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "plant"
+      ]
+    },
+    "1.21.11": {
+      "resource_pack_format": 75,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant"
+      ]
+    },
+    "26.1": {
+      "resource_pack_format": 84,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant",
+        "texture_object"
+      ]
+    },
+    "26.1.1": {
+      "resource_pack_format": 84,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant",
+        "texture_object"
+      ]
+    },
+    "26.1.2": {
+      "resource_pack_format": 84,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant",
+        "texture_object"
+      ]
+    },
+    "26.2": {
+      "resource_pack_format": 88,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant",
+        "texture_object"
+      ]
+    },
+    "26.3": {
+      "resource_pack_format": 97,
+      "resource_pack_minor": 1,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant",
+        "texture_object"
+      ]
+    },
+    "26.4": {
+      "resource_pack_format": 104,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant",
+        "texture_object"
+      ]
+    },
+    "26.4.1": {
+      "resource_pack_format": 104,
+      "verified": [
+        "block",
+        "continuous_angle",
+        "gui",
+        "model",
+        "multi_axis",
+        "plant",
+        "texture_object"
       ]
     }
   }

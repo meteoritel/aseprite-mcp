@@ -15,6 +15,12 @@ from ..core.editing import (
     parse_palette_colors,
 )
 from ..core.minecraft.block import BlockTemplate, TEMPLATES
+from ..core.minecraft.custom_block import Elements, ModelPreset, SlotUvSummary
+from ..core.minecraft.geometry import UVMode
+from ..core.minecraft.model_project import (
+    build_model_canvas_request, plan_model_project, staged_model_canvas_dir,
+)
+from ..core.minecraft.version import DEFAULT_MINECRAFT_VERSION
 from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
@@ -88,6 +94,95 @@ class BlockCanvas(CreateCanvasReceipt):
     width: int
     height: int
     slots: dict[str, Region]
+
+
+class ModelCanvas(CreateCanvasReceipt):
+    preset: ModelPreset | None = None
+    model_path: str | None = None
+    parent_chain: list[str] = []
+    minecraft_version: str
+    uv_mode: UVMode
+    width: int
+    height: int
+    slots: dict[str, Region]
+    uv_mappings: dict[str, SlotUvSummary]
+    imported_slots: dict[str, str]
+    uv_guide_layer: str | None = None
+
+
+async def create_minecraft_model(
+    *,
+    filename: NonEmptyStr,
+    preset: ModelPreset | None = None,
+    elements: Elements | None = None,
+    model_path: NonEmptyStr | None = None,
+    resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+    uv_mode: UVMode = "auto_relative",
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
+    texture_size: PositiveInt = 16,
+    import_existing_textures: bool = True,
+    include_uv_guide: bool = True,
+    palette: StoredPaletteColors | None = None,
+    overwrite: bool = False,
+) -> ToolOutput[ModelCanvas]:
+    """Create a one-frame RGB project with named slices, semantic groups, optional imported textures and a hidden UV guide.
+
+    Args:
+        filename: New .aseprite or .ase project path (absolute, or relative when ASEPRITE_MCP_WORKSPACE is configured).
+        preset: Default cube. Slab, stairs and pane use slot all. framed_glass creates frame and glass slots.
+        elements: Custom boxes in -16..32 units, e.g. [{"to":[16,8,16],"texture":"base"}].
+        model_path: Existing static Java block model .json whose slots and UVs define the project layout.
+        resource_roots: Optional local resource root directories (containing assets/) searched for parent models and existing PNGs.
+        uv_mode: Automatic UV projection when authoring from preset or elements (default 'auto_relative').
+        minecraft_version: Verified Java Edition release (default '1.21.1').
+        texture_size: Default square pixel size for slots without an imported PNG (default 16).
+        import_existing_textures: When model_path resolves existing PNGs, import them into each slot's base layer (default True).
+        include_uv_guide: Add a top-level hidden reference layer marking each face's pixel UV rectangle (default True).
+        palette: Optional ordered project palette colors.
+        overwrite: Replace an existing native project only after the new project is saved (default False).
+    """
+    target = new_project_path(filename)
+    if os.path.exists(target) and not overwrite:
+        raise ToolError(f"Project already exists: {target}. Use overwrite=true to replace it")
+
+    project_plan = await plan_model_project(
+        minecraft_version=minecraft_version,
+        preset=preset,
+        elements=elements,
+        model_path=model_path,
+        resource_roots=resource_roots,
+        uv_mode=uv_mode,
+        texture_size=texture_size,
+        import_existing_textures=import_existing_textures,
+        include_uv_guide=include_uv_guide,
+    )
+    with staged_model_canvas_dir() as staging:
+        request = build_model_canvas_request(project_plan, Path(staging), palette=palette)
+        execution, created = await execute_edit_with_data(
+            "create_canvas", request, _CanvasCreation, output_filename=target,
+        )
+
+    plan = project_plan.model_plan
+    receipt = ModelCanvas(
+        filename=target,
+        preset=plan.preset,
+        model_path=str(plan.model_path) if plan.model_path is not None else None,
+        parent_chain=list(plan.parent_chain),
+        minecraft_version=plan.version.version,
+        uv_mode=plan.uv_mode,
+        width=project_plan.width,
+        height=project_plan.height,
+        slots=project_plan.slots,
+        uv_mappings=project_plan.uv_mappings,
+        imported_slots=project_plan.imported_slots,
+        uv_guide_layer=project_plan.uv_guide_layer,
+        layer_paths=execution.layer_paths,
+        palette_size=created.palette_size if palette else None,
+        first_image_layer=created.first_image_layer,
+    )
+    notice = anchor_created_project(target)
+    source_label = plan.model_path.name if plan.model_path is not None else (plan.preset or "custom")
+    return ToolOutput(summary=f"Created Minecraft model project ({source_label}) at {target} ({notice})", data=receipt)
 
 
 async def create_minecraft_block(

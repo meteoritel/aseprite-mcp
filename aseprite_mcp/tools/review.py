@@ -13,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field, StrictInt
 
 from ..core.contracts import (
-    MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerRef, Palette, Region, ToolOutput, unique_items,
+    MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerRef, NonEmptyStr, Palette, Region, ToolOutput, unique_items,
 )
 from ..core.concurrency import reserve_artifacts
 from ..core.sheets import LabelScale, SheetText, parse_backgrounds
@@ -27,7 +27,11 @@ from ..core.image_read import is_raster_image
 from ..core.minecraft.block import BlockTemplate, load_block
 from ..core.static_textures import TextureDiagnostic
 from ..core.minecraft.block_render import PageKind, WallMode, render_block_pages
-from ..core.minecraft.geometry import FaceDirection
+from ..core.minecraft.custom_block import Bindings, Elements, ModelPreset, plan_model
+from ..core.minecraft.custom_block_render import render_model_pages
+from ..core.minecraft.geometry import FaceDirection, UVMode
+from ..core.minecraft.model_loader import load_model_json_plan
+from ..core.minecraft.model_textures import ModelReport, load_model
 from ..core.minecraft.seams import EdgeComparison, compare_seams
 from ..core.minecraft.plant import (
     DEFAULT_MODEL_TEMPLATES,
@@ -382,6 +386,82 @@ BlockViews = Annotated[list[FaceDirection], Field(json_schema_extra={"uniqueItem
 WallModes = Annotated[list[WallMode], Field(json_schema_extra={"uniqueItems": True}), AfterValidator(unique_items)]
 
 
+class ModelPreviewArtifact(_SavedSheet):
+    kind: Literal["views", "uv_overlay"] = "views"
+    views: list[str]
+    cell_size: int
+
+
+class ModelReviewResult(ModelReport):
+    backgrounds: list[str]
+    previews: list[ModelPreviewArtifact]
+    preview_lifetime: Literal["session"] = "session"
+
+
+async def review_minecraft_model(
+    *, filename: str = "", preset: ModelPreset | None = None, elements: Elements | None = None,
+    model_path: NonEmptyStr | None = None, resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+    textures: Bindings | None = None, uv_mode: UVMode = "auto_relative",
+    minecraft_version: str = DEFAULT_MINECRAFT_VERSION, views: BlockViews | None = None,
+    backgrounds: ReviewBackgrounds | None = None, uv_overlay: bool = False, save_preview_to: str = "",
+) -> ToolOutput[ModelReviewResult]:
+    """Preview a static Java block model with UV mappings and Alpha blending from two opposite corners.
+
+    Args:
+        filename: Native .aseprite/.ase (defaults to active unless model_path reads pack PNGs directly) or a static PNG.
+        preset: Default cube. Slab, stairs and pane use all. framed_glass uses frame and glass.
+        elements: Custom boxes in -16..32 units, e.g. [{"to":[16,8,16]}]. Defaults to all faces and texture all.
+        model_path: Existing static Java block model .json to load with parent and #texture resolution (read-only).
+        resource_roots: Optional local resource root directories (containing assets/) searched in order for parents and PNGs.
+        textures: Optional slot settings. Sample matching slices or the whole canvas for one slot; untouched slots on model_path fall back to pack PNGs.
+        uv_mode: Project by block position (default), fit local size from UV zero, or stretch the whole sprite. Ignored for explicit UVs in model_path.
+        minecraft_version: Java release, default 1.21.1. Multi-axis rotation needs 1.21.11+, force_translucent 26.1+.
+        views: Extra orthographic faces after the two corner views.
+        backgrounds: Row backgrounds, e.g. checker (default), dark, light, transparent or hex.
+        uv_overlay: Append a 2D per-slot UV wireframe overlay page showing face regions and orientation.
+        save_preview_to: Optional persistent PNG. Extra pages use -pageN and -uv suffixes.
+    """
+    if resource_roots is not None and model_path is None:
+        raise ToolError("resource_roots requires model_path")
+    if model_path is not None:
+        plan = await load_model_json_plan(
+            model_path, minecraft_version=minecraft_version, resource_roots=resource_roots, textures=textures,
+        )
+    else:
+        plan = plan_model(minecraft_version, preset, elements, textures, uv_mode)
+    parsed = parse_backgrounds(backgrounds or ["checker"])
+    target = resolve_save_preview_path(save_preview_to)
+    source = await load_model(filename, plan)
+    pages = render_model_pages(plan, source, views or [], parsed, uv_overlay=uv_overlay)
+    destinations: list[Path | None] = []
+    kind_counts: dict[str, int] = {}
+    kind_totals = {kind: sum(1 for page in pages if page.kind == kind) for kind in ("views", "uv_overlay")}
+    for page in pages:
+        number = kind_counts.get(page.kind, 0) + 1
+        kind_counts[page.kind] = number
+        if target is None:
+            destinations.append(None)
+            continue
+        suffix = ""
+        if page.kind == "uv_overlay":
+            suffix = "-uv" if kind_totals["uv_overlay"] == 1 else f"-uv-page{number}"
+        elif number > 1:
+            suffix = f"-page{number}"
+        destinations.append(target.with_name(f"{target.stem}{suffix}{target.suffix}") if suffix else target)
+
+    saved, pngs = await _publish_sheets(source.report.filename, [page.image for page in pages], destinations)
+    previews = [
+        ModelPreviewArtifact(**artifact.model_dump(), kind=page.kind, views=page.views, cell_size=page.cell_size)
+        for page, artifact in zip(pages, saved, strict=True)
+    ]
+    receipt = ModelReviewResult(
+        **source.report.model_dump(), backgrounds=[bg.label for bg in parsed], previews=previews,
+    )
+    selection = ", ".join(["two corners", *(views or []), *(["uv_overlay"] if uv_overlay else [])])
+    summary = f"{receipt.settings()}, views={selection}, backgrounds={','.join(receipt.backgrounds)}"
+    return ToolOutput(summary=summary, data=receipt, pngs=pngs)
+
+
 async def review_minecraft_block(
     *, filename: str = "", template: BlockTemplate | None = None,
     minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
@@ -502,7 +582,7 @@ async def review_frame(
         layer_name: Single RGB image layer (use path array if ambiguous).
         layer_names: RGB image layers read in request order.
         preview_mode: 'composite', 'layer' (raw selected cels), or 'both'.
-        backgrounds: 1-6 backgrounds ('transparent', 'checker', presets dark/light/mc_hud/mc_slot/mc_dark, or #RRGGBB).
+        backgrounds: 1-6 backgrounds ('transparent', 'checker', presets dark/light/mc_hud/mc_slot/mc_slot_frame/mc_dark, or #RRGGBB).
         preview_scale: Inline scale 1-8 (default 8) or 'auto'. Use review_contact_sheet for 1-16x.
         thumbnail_sizes: Optional shrunk rows ('native' or longest edge px).
         diagnostic_views: Optional 'silhouette' / 'grayscale' views.

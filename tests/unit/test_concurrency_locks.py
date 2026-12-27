@@ -176,6 +176,36 @@ def test_catalog_lock_planners_sort_multi_file_keys_and_bind_implicit_active_tar
     # Traversal paths yield no valid lock entry instead of crashing the scheduler before tool validation.
     assert TOOL_CATALOG["get_sprite_info"].resources({"filename": "../escape.aseprite"}) == []
 
+    # Model review locks model_path + resource_roots, omitting implicit active file for pure pack previews.
+    model_file = str(tmp_path / "pack/assets/demo/models/block/pot.json")
+    pack_root = str(tmp_path / "pack")
+    pure_model_locks = TOOL_CATALOG["review_minecraft_model"].resources({
+        "filename": "",
+        "model_path": model_file,
+        "resource_roots": [pack_root],
+        "textures": None,
+        "save_preview_to": "",
+    })
+    assert pure_model_locks == sorted([(normcase(model_file), False), (normcase(pack_root), False)])
+    hybrid_model_locks = TOOL_CATALOG["review_minecraft_model"].resources({
+        "filename": first,
+        "model_path": model_file,
+        "resource_roots": None,
+        "textures": None,
+        "save_preview_to": preview,
+    })
+    assert hybrid_model_locks == sorted([
+        (normcase(first), False), (normcase(model_file), False), (preview_key, True),
+    ])
+    create_model_locks = TOOL_CATALOG["create_minecraft_model"].resources({
+        "filename": str(tmp_path / "pot"),
+        "model_path": model_file,
+        "resource_roots": [pack_root],
+    })
+    assert create_model_locks == sorted([
+        (normcase(str(tmp_path / "pot.aseprite")), True), (normcase(model_file), False), (normcase(pack_root), False),
+    ])
+
     # Implicit active file is bound inside bind_active_file() even if global active_file switches later.
     state.set_active_file(first)
     with state.bind_active_file():

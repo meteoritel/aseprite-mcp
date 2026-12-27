@@ -44,6 +44,14 @@ def _extract_resource_pack_format(record: Mapping[str, Any]) -> int | None:
     return None
 
 
+def _resource_minor(record: Mapping[str, Any]) -> int:
+    pack = record.get("pack_version", {})
+    minor = record.get("resource_pack_minor", pack.get("resource_minor", 0) if isinstance(pack, Mapping) else 0)
+    if type(minor) is not int or minor < 0:
+        raise ValueError(f"Invalid resource pack minor version: {minor!r}")
+    return minor
+
+
 def merge_release_versions(
     existing_map: Mapping[str, Any] | None,
     release_records: Iterable[Mapping[str, Any]],
@@ -72,13 +80,20 @@ def merge_release_versions(
             raise ValueError(f"Missing valid resource_pack_format for release {version_id!r}")
 
         verified = merged[version_id]["verified"] if version_id in merged else []
-        merged[version_id] = {"resource_pack_format": resource_pack_format, "verified": verified}
+        merged[version_id] = {
+            "resource_pack_format": resource_pack_format,
+            "resource_pack_minor": _resource_minor(record),
+            "verified": verified,
+        }
 
-    ordered_versions = {
-        version_id: {"resource_pack_format": merged[version_id]["resource_pack_format"],
-                     "verified": sorted(merged[version_id]["verified"])}
-        for version_id in sorted(merged, key=parse_release_version_key)
-    }
+    ordered_versions = {}
+    for version_id in sorted(merged, key=parse_release_version_key):
+        info = merged[version_id]
+        entry = {"resource_pack_format": info["resource_pack_format"]}
+        if minor := info.get("resource_pack_minor"):
+            entry["resource_pack_minor"] = minor
+        entry["verified"] = sorted(info["verified"])
+        ordered_versions[version_id] = entry
     return {
         "schema_version": VERSION_MAP_SCHEMA_VERSION,
         "default_version": default_version,
@@ -127,6 +142,7 @@ def fetch_mojang_release_records(
             "id": version_id,
             "type": "release",
             "resource_pack_format": resource_pack_format,
+            "resource_pack_minor": _resource_minor(version_json),
         })
     return records
 

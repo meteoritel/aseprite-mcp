@@ -226,6 +226,33 @@ def lock_plant_review(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks(locks)
 
 
+def lock_model_create(args: Mapping[str, Any]) -> ResourceLocks:
+    locks = lock_create(args)
+    if model_path := args.get("model_path"):
+        locks.append((_canonical_key(model_path, allow_active=False), False))
+    for root in args.get("resource_roots") or ():
+        locks.append((_canonical_key(root, allow_active=False), False))
+    return _merge_locks(locks)
+
+
+def lock_model_review(args: Mapping[str, Any]) -> ResourceLocks:
+    locks: ResourceLocks = [_preview_lock(args["save_preview_to"])]
+    model_path = args.get("model_path")
+    filename = args.get("filename", "")
+    textures = args.get("textures")
+    has_native_override = bool(textures) and any(
+        getattr(binding, "slice_name", None) is not None or getattr(binding, "group", None) is not None
+        for binding in textures.values()
+    )
+    if filename or not model_path or has_native_override:
+        locks.append((_canonical_key(filename), False))
+    if model_path:
+        locks.append((_canonical_key(model_path, allow_active=False), False))
+    for root in args.get("resource_roots") or ():
+        locks.append((_canonical_key(root, allow_active=False), False))
+    return _merge_locks(locks)
+
+
 def lock_minecraft_texture(args: Mapping[str, Any]) -> ResourceLocks:
     target = _canonical_key(args["output_filename"], allow_active=False)
     if not target.endswith(".png"):

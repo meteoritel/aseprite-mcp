@@ -113,16 +113,24 @@ class BlockSource:
                 seen[pixels] = name
 
 
+def square_png(filename: str) -> Image.Image:
+    try:
+        with Image.open(filename) as raw:
+            if raw.format != "PNG" or raw.width != raw.height or raw.n_frames != 1:
+                raise ToolError("Expected a single square PNG")
+            check_region_budget(Region(width=raw.width, height=raw.height), MAX_REGION_PIXELS)
+            return raw.convert("RGBA")
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ToolError(f"Cannot read square PNG: {exc}") from exc
+
+
 async def load_block(filename: str, template: BlockTemplate | None, *, allow_png: bool = False) -> BlockSource:
     suffix = Path(filename).suffix.lower()
     if allow_png and suffix == ".png":
         if template not in (None, "cube_all"):
             raise ToolError("External PNG review requires cube_all")
-        with Image.open(filename) as raw:
-            if raw.format != "PNG" or raw.width != raw.height or raw.n_frames != 1:
-                raise ToolError("Expected a single square PNG")
-            check_region_budget(Region(width=raw.width, height=raw.height), MAX_REGION_PIXELS)
-            source = BlockSource(filename, "png", "cube_all", raw.width, {"all": raw.convert("RGBA")}, [])
+        image = square_png(filename)
+        source = BlockSource(filename, "png", "cube_all", image.width, {"all": image}, [])
     else:
         if suffix not in NATIVE_EXTENSIONS:
             raise ToolError("Expected a native .aseprite or .ase block project")

@@ -16,7 +16,7 @@ _STOP_WORDS = frozenset({
 })
 _SCRIPT_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[\u3400-\u9fff])|(?<=[\u3400-\u9fff])(?=[a-z0-9])")
 _READ_INTENT = re.compile(
-    r"检查|体检|查看|读取|审阅|预览|接缝|半透明|诊断|审计|检测|"
+    r"检查|体检|查看|读取|审阅|预览|接缝|诊断|审计|检测|"
     r"\b(inspect|check|read|audit|preview|review|seams?|diagnose|examine|view)\b"
 )
 _EXPORT_INTENT = re.compile(r"导出|\b(export|exports|exported|exporting|deliver|delivers)\b")
@@ -99,8 +99,8 @@ def rank_tools(index: list[SearchEntry], query: str, category: str) -> tuple[Mat
 
     normalized = _normalize(name)
     tokens = _tokens(normalized)
-    read = bool(_READ_INTENT.search(normalized))
-    export = bool(_EXPORT_INTENT.search(normalized)) and not read
+    export = bool(_EXPORT_INTENT.search(normalized)) and not _READ_INTENT.search(normalized)
+    read = bool(_READ_INTENT.search(normalized)) or ("半透明" in normalized and not export)
     scored = []
     for entry in entries:
         hits = tokens & entry.keywords

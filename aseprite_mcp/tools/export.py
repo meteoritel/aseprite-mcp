@@ -29,6 +29,9 @@ from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info
 from ..core.minecraft.block import TEMPLATES, BlockTemplate, load_block
 from ..core.minecraft.block_export import BlockExportReceipt, deliver_block
+from ..core.minecraft.custom_block import Bindings, Elements, ModelPreset, plan_model
+from ..core.minecraft.custom_block_export import ModLoader, ModelExportReceipt, StateMode, deliver_model
+from ..core.minecraft.geometry import UVMode
 from ..core.minecraft.resources import GuiTargets, ResourceNames, parse_block_id
 from ..core.minecraft.plant import AgeRange, PlantModelName, build_plant_model
 from ..core.minecraft.plant_export import PlantExportReceipt, deliver_plant
@@ -836,6 +839,41 @@ async def _export_slice_textures(
     )
     receipt = SliceDelivery(textures=textures, **publication.model_dump())
     return ToolOutput(summary=receipt.summary(), data=receipt)
+
+
+async def export_minecraft_model(
+    *, filename: str = "", block_id: NonEmptyStr, output_directory: NonEmptyStr,
+    preset: ModelPreset | None = None, elements: Elements | None = None, textures: Bindings | None = None,
+    uv_mode: UVMode = "auto_relative", minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
+    mod_loader: ModLoader = "vanilla", blockstate: StateMode = "default",
+    dry_run: bool = False, overwrite: Overwrite = "textures", png_encoding: PngEncoding = "default",
+) -> ToolOutput[ModelExportReceipt]:
+    """Publish a Java model, blockstate and PNGs using the same boxes, UVs and Alpha as review_minecraft_model.
+
+    Args:
+        filename: Active single-frame .aseprite/.ase by default, or one square PNG.
+        block_id: Namespaced ID, e.g. example:windows/blue.
+        output_directory: Resource root containing assets.
+        preset: Default cube. Slab, stairs and pane use all. framed_glass uses frame and glass.
+        elements: Custom boxes, e.g. [{"to":[16,8,16]}]. Defaults to all faces and texture all.
+        textures: Optional slot settings. Sample matching slices or the whole square canvas for one slot.
+        uv_mode: Project by block position (default), fit local size from UV zero, or stretch the whole sprite.
+        minecraft_version: Java release, default 1.21.1. Multi-axis rotation needs 1.21.11+, force_translucent 26.1+.
+        mod_loader: Vanilla by default. Fabric adds client hints. NeoForge adds render_type.
+        blockstate: One default variant or four horizontal facing variants starting at north.
+        dry_run: Inspect changes and conflicts without writing. Defaults to false.
+        overwrite: textures updates PNGs, none protects all changes, all also replaces differing JSON.
+        png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
+    """
+    plan = plan_model(minecraft_version, preset, elements, textures, uv_mode)
+    receipt = await deliver_model(
+        filename, plan, parse_block_id(block_id), _output_path(output_directory),
+        mod_loader=mod_loader, blockstate=blockstate, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
+    )
+    encoding = f", PNG={png_encoding}" if dry_run or png_encoding == "default" else ""
+    summary = (f"{receipt.summary()}. {receipt.settings()}, mod_loader={mod_loader}, blockstate={blockstate}, "
+               f"overwrite={overwrite}{encoding}")
+    return ToolOutput(summary=summary, data=receipt)
 
 
 async def export_minecraft_block(

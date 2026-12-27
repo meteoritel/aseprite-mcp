@@ -44,7 +44,25 @@ def test_dry_conflicting_and_unchanged_targets_skip_encoding(tmp_path, monkeypat
     assert encoded == [changed.image]
 
 
-@pytest.mark.parametrize("kind", ["block", "plant", "frame"])
+def test_indexed_reexport_ignores_hidden_rgb_but_tracks_partial_alpha(tmp_path):
+    image = Image.new("RGBA", (2, 1), (12, 34, 56, 0))
+    image.putpixel((1, 0), (12, 34, 56, 1))
+    texture = Texture(tmp_path / "cutout.png", image)
+
+    def publish(dry_run):
+        return run(deliver_static(
+            str(tmp_path / "source.png"), tmp_path, [texture], dry_run=dry_run,
+            overwrite="textures", png_encoding="indexed",
+        ))
+
+    publish(False)
+    assert publish(True).changes[0].status == "unchanged"
+    assert image.getpixel((0, 0)) == (12, 34, 56, 0)
+    image.putpixel((1, 0), (13, 34, 56, 1))
+    assert publish(True).changes[0].status == "modified"
+
+
+@pytest.mark.parametrize("kind", ["block", "model", "plant", "frame"])
 def test_known_output_contention_precedes_native_sampling(tmp_path, kind):
     source = tmp_path / "untouched.aseprite"
     source.touch()
@@ -56,6 +74,8 @@ def test_known_output_contention_precedes_native_sampling(tmp_path, kind):
         delivery = export.export_static_textures(**args, frame_index=1, filename_pattern="mint_{frame_index}.png")
     elif kind == "block":
         delivery = export.export_minecraft_block(**args, template="cube_all", block_id="example:mint")
+    elif kind == "model":
+        delivery = export.export_minecraft_model(**args, preset="slab", block_id="example:mint")
     else:
         delivery = export.export_minecraft_plant(**args, frame_index=1, model_template="cross", block_id="example:mint")
 

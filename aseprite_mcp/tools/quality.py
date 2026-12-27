@@ -11,7 +11,7 @@ from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
 from ..core.pixel_metrics import (
     PixelGrid, PixelQualityReport, QualityCheck, SymmetryAxis, alpha_counts, connected_components, isolated_pixels,
-    isolated_replacements, outline_values, seam_values, symmetry_values,
+    isolated_replacements, luminance_values, outline_values, seam_values, symmetry_values,
 )
 from ..core.pixel_sample import MAX_LAYER_REVIEW_PIXELS, sample_cels, sample_frame
 from ..core.region_read import check_region_budget
@@ -22,7 +22,7 @@ _DEFAULT_QUALITY_CHECKS: tuple[QualityCheck, ...] = ("alpha", "isolated", "outli
 
 
 QualityChecks = Annotated[
-    list[QualityCheck], Field(min_length=1, max_length=6, json_schema_extra={"uniqueItems": True}),
+    list[QualityCheck], Field(min_length=1, max_length=7, json_schema_extra={"uniqueItems": True}),
     AfterValidator(unique_items),
 ]
 
@@ -50,7 +50,7 @@ async def inspect_pixel_quality(
         frame_index: Frame number, starting at 1. Raster references support only frame 1.
         layer_name: Exact image layer path for raw RGB cel pixels. Omit for the visible composite.
         region: Bounded measurement window with transparent padding outside the source. Its borders count as exterior for outline, so cropping can expose new edges.
-        checks: Distinct checks. Defaults to alpha, isolated and outline. Add components to locate disconnected non-transparent islands, seams for a repeat unit, or symmetry for intentionally symmetric extents.
+        checks: Distinct checks. Defaults to alpha, isolated and outline. Add components for disconnected non-transparent islands, seams for repeat-unit edge jumps with interior baselines, luminance for sRGB perceptual luminance span, or symmetry for symmetric extents.
         symmetry_axis: Required with symmetry. Use a vertical or horizontal axis at an integer or half-integer source coordinate.
         component_connectivity: Neighborhood for the components check: 8 (default, keeps diagonal tips connected) or 4.
         sample_limit: Maximum source-coordinate samples or components per check/direction. For outline, limits top_colors with one location per RGB. Zero keeps aggregates only.
@@ -97,6 +97,8 @@ async def inspect_pixel_quality(
         report.seams = seam_values(grid, sample_limit)
     if "components" in selected_checks:
         report.components = connected_components(grid, component_connectivity, sample_limit)
+    if "luminance" in selected_checks:
+        report.luminance = luminance_values(grid, sample_limit)
     return ToolOutput(summary="Pixel quality inspection", data=report)
 
 

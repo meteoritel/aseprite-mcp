@@ -58,9 +58,24 @@ end
 
 function canvas.create_canvas(args, output)
     local sprite = canvas.new_sprite(args)
+    for _, name in ipairs(args.overlay_layers or {}) do
+        sprite:newLayer().name = name
+    end
     if args.palette then palette.set(sprite, args.palette) end
     for name, rect in pairs(args.slots or {}) do
         sprite:newSlice(Rectangle(rect.x, rect.y, rect.width, rect.height)).name = name
+    end
+    for _, stamp in ipairs(args.stamps or {}) do
+        local target = layers.require_existing(sprite, stamp.layer_path)
+        if target.isGroup or target.isTilemap then
+            error("Stamp target must be a leaf image layer: " .. layers.ref_text(stamp.layer_path))
+        end
+        local img = assert(Image {fromFile = stamp.image_path}, "Could not load staged PNG: " .. stamp.image_path)
+        sprite:newCel(target, 1, img, Point(stamp.x or 0, stamp.y or 0))
+    end
+    for _, hidden_path in ipairs(args.hidden_layers or {}) do
+        local target = layers.require_existing(sprite, hidden_path)
+        target.isVisible = false
     end
     local paths = {}
     local first_image_layer = collect_paths(sprite.layers, paths)

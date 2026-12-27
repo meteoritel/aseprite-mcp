@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..tool_catalog import TOOL_CATALOG, sprite_map_example
@@ -188,6 +189,31 @@ def build_next_steps(
                        args={"filename": data.filename, "template": data.template}),
         ]
 
+    if tool_name == "create_minecraft_model":
+        slot = next(iter(data.slots))
+        review_args: dict[str, Any] = {
+            "filename": data.filename,
+            "minecraft_version": data.minecraft_version,
+            "uv_overlay": True,
+        }
+        if data.model_path is not None:
+            review_args["model_path"] = data.model_path
+            if arguments.get("resource_roots"):
+                review_args["resource_roots"] = list(arguments["resource_roots"])
+        elif data.preset is not None:
+            review_args["preset"] = data.preset
+            review_args["uv_mode"] = data.uv_mode
+        else:
+            review_args["elements"] = [
+                box.model_dump(mode="json", by_alias=True, exclude_defaults=True) for box in arguments["elements"]
+            ]
+            review_args["uv_mode"] = data.uv_mode
+        return [
+            _edit_target_next(data.filename, 1, [slot, "base"], stored_colors=arguments.get("palette"), slice_name=slot),
+            _next_step("review_minecraft_model", when="inspect 3D faces and 2D UV overlays after editing",
+                       args=review_args),
+        ]
+
     if tool_name == "create_canvas":
         return [
             _edit_target_next(data.filename, 1, data.first_image_layer, stored_colors=arguments.get("palette")),
@@ -283,9 +309,122 @@ def build_next_steps(
             for source, frame in native_entries
         ]
 
+    if tool_name == "review_minecraft_model":
+        steps = []
+        warning = next(
+            (item for item in data.diagnostics if item.level == "warning" and item.slot in data.slots),
+            None,
+        )
+        if warning is not None:
+            slot = data.slots[warning.slot]
+            if slot.source != "pack":
+                steps.append(_next_step(
+                    "review_frame", when=f"inspect {warning.slot} before editing: {warning.message}",
+                    args={"filename": data.filename, "frame_index": 1, "region": slot.region.model_dump()},
+                ))
+
+        if data.model_path is not None:
+            again_args: dict[str, Any] = {
+                "model_path": data.model_path,
+                "minecraft_version": data.minecraft_version,
+                "views": arguments["views"] or [],
+                "backgrounds": data.backgrounds,
+            }
+            if data.source_kind != "pack":
+                again_args["filename"] = data.filename
+            if arguments.get("resource_roots"):
+                again_args["resource_roots"] = list(arguments["resource_roots"])
+            if arguments.get("uv_overlay"):
+                again_args["uv_overlay"] = True
+            if arguments["textures"]:
+                again_args["textures"] = {
+                    name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
+                }
+            steps.append(_next_step("review_minecraft_model", when="compare the model after edits", args=again_args))
+
+            if data.source_kind == "native":
+                by_dir: dict[str, list[tuple[str | None, str]]] = {}
+                for slot in data.slots.values():
+                    if slot.source != "native" or not slot.texture_file:
+                        continue
+                    target = Path(slot.texture_file)
+                    by_dir.setdefault(str(target.parent), []).append((slot.slice_name, target.name))
+                for output_dir, entries in by_dir.items():
+                    if all(slice_name is not None for slice_name, _ in entries):
+                        steps.append(_next_step(
+                            "export_static_textures",
+                            when="preview PNG updates for edited model slots without changing existing model JSON or blockstates",
+                            args={
+                                "filename": data.filename,
+                                "slice_names": [slice_name for slice_name, _ in entries],
+                                "filenames": [leaf for _, leaf in entries],
+                                "output_directory": output_dir,
+                                "dry_run": True,
+                                "overwrite": "textures",
+                            },
+                        ))
+                    elif len(entries) == 1 and entries[0][0] is None:
+                        steps.append(_next_step(
+                            "export_static_textures",
+                            when="preview the updated PNG texture without changing existing model JSON or blockstates",
+                            args={
+                                "filename": data.filename,
+                                "frame_index": 1,
+                                "filenames": [entries[0][1]],
+                                "output_directory": output_dir,
+                                "dry_run": True,
+                                "overwrite": "textures",
+                            },
+                        ))
+            elif data.source_kind == "pack":
+                init_args: dict[str, Any] = {
+                    "model_path": data.model_path,
+                    "minecraft_version": data.minecraft_version,
+                }
+                if arguments.get("resource_roots"):
+                    init_args["resource_roots"] = list(arguments["resource_roots"])
+                steps.append(_next_step(
+                    "create_minecraft_model",
+                    when="create an editable layered project from this model with named slices, imported PNGs and a hidden UV guide",
+                    args=init_args,
+                    missing=("filename",),
+                ))
+            return steps
+
+        base: dict[str, Any] = {
+            "filename": data.filename, "minecraft_version": data.minecraft_version, "uv_mode": data.uv_mode,
+        }
+        if data.preset:
+            base["preset"] = data.preset
+        else:
+            base["elements"] = [
+                box.model_dump(mode="json", by_alias=True, exclude_defaults=True) for box in arguments["elements"]
+            ]
+        if arguments["textures"]:
+            base["textures"] = {
+                name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
+            }
+        again_extra: dict[str, Any] = {"views": arguments["views"] or [], "backgrounds": data.backgrounds}
+        if arguments.get("uv_overlay"):
+            again_extra["uv_overlay"] = True
+        steps.extend([
+            _next_step("review_minecraft_model", when="compare the model after edits", args={**base, **again_extra}),
+            _next_step("export_minecraft_model", when="preview model, textures and blockstate before writing",
+                       args={**base, "dry_run": True}, missing=("block_id", "output_directory")),
+        ])
+        return steps
+
     if tool_name == "review_minecraft_block":
         base = {"filename": data.filename, "template": data.template, "minecraft_version": data.minecraft_version}
         steps = []
+        if data.template == "cube_all" and any(item.code == "non_opaque" for item in data.diagnostics):
+            model = {"filename": data.filename, "minecraft_version": data.minecraft_version}
+            if data.source_kind == "native":
+                model["textures"] = {"all": {"group": "all"}}
+            steps.append(_next_step(
+                "review_minecraft_model", when="preview intentional holes or glass with automatic Alpha blending",
+                args=model,
+            ))
         warning = next((item for item in data.diagnostics if item.level == "warning"), None)
         if warning is not None:
             region = data.slots[warning.slot].model_dump()

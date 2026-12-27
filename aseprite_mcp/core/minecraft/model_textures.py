@@ -1,0 +1,321 @@
+"""Sample model slots from native projects or pack PNGs and classify Alpha and UVs."""
+
+from collections import Counter, OrderedDict
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import tempfile
+from typing import Literal
+
+from mcp.server.mcpserver.exceptions import ToolError
+from PIL import Image
+
+from ..concurrency import reserve_artifacts
+from ..contracts import ContractModel, Region
+from ..editing import NATIVE_EXTENSIONS
+from ..operations import run_operation
+from ..pixel_metrics import AlphaCounts, PixelGrid, alpha_counts
+from ..region_read import MAX_REGION_PIXELS, check_region_budget
+from ..state import prepare_filename, resolve_filename
+from ..static_textures import TextureDiagnostic
+from .custom_block import Bindings, ModelPlan, ModelPreset, RenderLayer, SlotUvSummary, build_uv_mappings
+from .geometry import FaceDirection, UVMode
+
+SlotSourceKind = Literal["native", "png", "pack"]
+
+_MAX_PNG_CACHE_ENTRIES = 64
+_PNG_CACHE: OrderedDict[tuple[str, int, int], tuple[int, int, bytes]] = OrderedDict()
+
+
+class Sample(ContractModel):
+    name: str
+    found: bool = True
+    slice_name: str | None = None
+    region: Region | None = None
+
+
+class ModelSlot(ContractModel):
+    source: SlotSourceKind = "native"
+    slice_name: str | None
+    group: str | None
+    texture_file: str | None = None
+    region: Region
+    alpha: AlphaCounts
+    detected_render_layer: RenderLayer
+    render_layer: RenderLayer
+
+
+class GeometrySummary(ContractModel):
+    elements: int
+    faces: int
+    auto_uv_faces: int
+    cullfaces: dict[FaceDirection, int]
+
+
+class ModelReport(ContractModel):
+    filename: str
+    source_kind: Literal["native", "png", "pack"]
+    model_path: str | None = None
+    parent_chain: list[str] = []
+    minecraft_version: str
+    resource_pack_format: int
+    resource_pack_minor: int
+    preset: ModelPreset | None
+    uv_mode: UVMode
+    geometry: GeometrySummary
+    slots: dict[str, ModelSlot]
+    uv_mappings: dict[str, SlotUvSummary]
+    detected_render_layer: RenderLayer
+    render_layer: RenderLayer
+    diagnostics: list[TextureDiagnostic]
+
+    def settings(self) -> str:
+        if self.model_path is not None:
+            shape = f"model={Path(self.model_path).name}"
+        else:
+            shape = f"preset={self.preset}" if self.preset else f"elements={self.geometry.elements}"
+        sources = {slot.source for slot in self.slots.values()}
+        if sources == {"pack"}:
+            sampling = "pack PNGs"
+        elif "pack" in sources:
+            sampling = "hybrid native+pack"
+        elif any(slot.group for slot in self.slots.values()):
+            sampling = "group selection"
+        elif len(self.slots) == 1:
+            name = next(iter(self.slots.values())).slice_name
+            sampling = f"slice {name}" if name else "canvas"
+        else:
+            sampling = "slices"
+        warning = f", {len(self.diagnostics)} diagnostic(s)" if self.diagnostics else ""
+        return (f"Java {self.minecraft_version}, {shape}, UV={self.uv_mode}, {sampling}, "
+                f"layer={self.render_layer}{warning}")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelSource:
+    report: ModelReport
+    images: dict[str, Image.Image]
+
+
+def static_png(filename: str | Path) -> Image.Image:
+    """Read a single-frame static PNG (square or rectangular atlas) within pixel budget."""
+    path = Path(filename).resolve()
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        raise ToolError(f"Cannot read static PNG '{path}': {exc}") from exc
+    key = (os.path.normcase(str(path)), stat.st_mtime_ns, stat.st_size)
+    cached = _PNG_CACHE.get(key)
+    if cached is not None:
+        _PNG_CACHE.move_to_end(key)
+        width, height, raw = cached
+        return Image.frombytes("RGBA", (width, height), raw)
+    try:
+        with Image.open(path) as loaded:
+            if loaded.format != "PNG" or loaded.n_frames != 1:
+                raise ToolError(f"Expected a single-frame static PNG: '{path}'")
+            check_region_budget(Region(width=loaded.width, height=loaded.height), MAX_REGION_PIXELS)
+            rgba = loaded.convert("RGBA")
+            raw = rgba.tobytes()
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ToolError(f"Cannot read static PNG '{path}': {exc}") from exc
+    _PNG_CACHE[key] = (rgba.width, rgba.height, raw)
+    while len(_PNG_CACHE) > _MAX_PNG_CACHE_ENTRIES:
+        _PNG_CACHE.popitem(last=False)
+    return rgba
+
+
+async def _native_samples(
+    filename: str, bindings: Bindings, *, optional_slots: frozenset[str] = frozenset(),
+) -> tuple[list[Sample], dict[str, Image.Image]]:
+    requests = [
+        {
+            "name": name,
+            **binding.model_dump(include={"slice_name", "group"}, exclude_none=True),
+            **({"optional": True} if name in optional_slots else {}),
+        }
+        for name, binding in bindings.items()
+    ]
+    with tempfile.TemporaryDirectory(prefix="aseprite-model-") as directory:
+        samples = await run_operation(
+            "snapshot_slices", {"slots": requests, "directory": directory, "max_pixels": MAX_REGION_PIXELS},
+            list[Sample], filename=filename,
+        )
+        if [sample.name for sample in samples] != list(bindings):
+            raise ToolError("Aseprite returned unexpected texture slots")
+        images: dict[str, Image.Image] = {}
+        for index, sample in enumerate(samples, start=1):
+            if not sample.found:
+                continue
+            if sample.region is None:
+                raise ToolError(f"Missing sampled region for {sample.name}")
+            with Image.open(Path(directory) / f"{index}.png") as image:
+                if image.size != (sample.region.width, sample.region.height):
+                    raise ToolError(f"Invalid snapshot dimensions for {sample.name}")
+                images[sample.name] = image.convert("RGBA")
+    return samples, images
+
+
+def _classify(alpha: AlphaCounts) -> RenderLayer:
+    if alpha.semi_transparent:
+        return "translucent"
+    return "cutout" if alpha.transparent else "solid"
+
+
+def _missing_pack_error(plan: ModelPlan, slot: str) -> ToolError:
+    ref = plan.texture_references.get(slot)
+    detail = f" ({ref})" if ref else ""
+    return ToolError(
+        f"Missing texture PNG for slot '{slot}'{detail}. "
+        "Pass resource_roots containing its assets directory, or supply a native .aseprite project with a matching slice."
+    )
+
+
+async def _load_pack_slot(plan: ModelPlan, slot: str) -> tuple[Image.Image, Path]:
+    pack_path = plan.pack_textures.get(slot)
+    if pack_path is None or not pack_path.is_file():
+        raise _missing_pack_error(plan, slot)
+    await reserve_artifacts([pack_path], read_only=True)
+    return static_png(pack_path), pack_path
+
+
+def _has_native_binding(plan: ModelPlan) -> bool:
+    return any(
+        plan.bindings[name].slice_name is not None or plan.bindings[name].group is not None
+        for name in plan.explicit_slots
+    )
+
+
+async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
+    is_json_model = plan.source_kind == "model_json"
+    pure_pack = is_json_model and not filename and not _has_native_binding(plan)
+
+    slot_images: dict[str, Image.Image] = {}
+    slot_meta: dict[str, tuple[SlotSourceKind, str | None, Region, str | None]] = {}
+
+    if pure_pack:
+        assert plan.model_path is not None
+        source = str(plan.model_path)
+        source_kind: Literal["native", "png", "pack"] = "pack"
+        pack_paths = [plan.pack_textures[name] for name in plan.bindings if plan.pack_textures.get(name) is not None]
+        if pack_paths:
+            await reserve_artifacts([path for path in pack_paths if path is not None], read_only=True)
+        for name in plan.bindings:
+            image, pack_path = await _load_pack_slot(plan, name)
+            slot_images[name] = image
+            slot_meta[name] = ("pack", None, Region(width=image.width, height=image.height), str(pack_path))
+    else:
+        suffix = Path(resolve_filename(filename) or "").suffix.lower()
+        source = prepare_filename(filename, anchor=suffix != ".png")
+        if suffix == ".png":
+            source_kind = "png"
+            if len(plan.bindings) == 1:
+                target_slot = next(iter(plan.bindings))
+            elif is_json_model and len(plan.explicit_slots) == 1:
+                target_slot = next(iter(plan.explicit_slots))
+            else:
+                raise ToolError(
+                    "A single PNG supplies one slot. Use .aseprite for multi-slot slices/groups, "
+                    "or bind one explicit slot when overriding a model_path."
+                )
+            binding = plan.bindings[target_slot]
+            if binding.slice_name or binding.group:
+                raise ToolError("A PNG cannot select slices or groups. Use an .aseprite project.")
+            image = static_png(source)
+            slot_images[target_slot] = image
+            pack_target = plan.pack_textures.get(target_slot)
+            slot_meta[target_slot] = (
+                "png", None, Region(width=image.width, height=image.height),
+                str(pack_target) if pack_target is not None else source,
+            )
+            for name in plan.bindings:
+                if name == target_slot:
+                    continue
+                pack_img, pack_path = await _load_pack_slot(plan, name)
+                slot_images[name] = pack_img
+                slot_meta[name] = ("pack", None, Region(width=pack_img.width, height=pack_img.height), str(pack_path))
+        elif suffix in NATIVE_EXTENSIONS:
+            source_kind = "native"
+            optional = frozenset(
+                name for name in plan.bindings
+                if is_json_model
+                and name not in plan.explicit_slots
+                and plan.pack_textures.get(name) is not None
+            )
+            samples, native_imgs = await _native_samples(source, plan.bindings, optional_slots=optional)
+            if is_json_model and not native_imgs:
+                expected = ", ".join(plan.bindings)
+                raise ToolError(
+                    f"No matching slices found in '{source}' for model slots [{expected}]. "
+                    "Add matching slices, bind textures, or omit filename to preview pack PNGs directly."
+                )
+            for sample in samples:
+                name = sample.name
+                pack_target = plan.pack_textures.get(name)
+                if sample.found:
+                    assert sample.region is not None
+                    slot_images[name] = native_imgs[name]
+                    slot_meta[name] = (
+                        "native", sample.slice_name, sample.region,
+                        str(pack_target) if pack_target is not None else None,
+                    )
+                else:
+                    pack_img, pack_path = await _load_pack_slot(plan, name)
+                    slot_images[name] = pack_img
+                    slot_meta[name] = (
+                        "pack", None, Region(width=pack_img.width, height=pack_img.height), str(pack_path),
+                    )
+        else:
+            raise ToolError("Use a single-frame .aseprite/.ase project or a static .png")
+
+    slots: dict[str, ModelSlot] = {}
+    diagnostics: list[TextureDiagnostic] = list(plan.model_diagnostics)
+    for name, binding in plan.bindings.items():
+        slot_source, slice_name, region, texture_file = slot_meta[name]
+        image = slot_images[name]
+        alpha = alpha_counts(PixelGrid(region, image.tobytes()), limit=12)
+        detected = _classify(alpha)
+        if binding.render_layer and binding.render_layer != detected:
+            diagnostics.append(TextureDiagnostic(
+                level="warning", code="render_layer_mismatch", slot=name, samples=alpha.samples,
+                message=f"Expected {binding.render_layer}, detected {detected}. Check pixels or omit render_layer.",
+            ))
+        slots[name] = ModelSlot(
+            source=slot_source,
+            slice_name=slice_name,
+            group=binding.group if slot_source == "native" else None,
+            texture_file=texture_file,
+            region=region,
+            alpha=alpha,
+            detected_render_layer=detected,
+            render_layer="translucent" if binding.force_translucent else detected,
+        )
+
+    uv_mappings = build_uv_mappings(
+        plan.elements,
+        {name: (image.width, image.height) for name, image in slot_images.items()},
+    )
+    faces = [face for element in plan.elements for face in element.faces]
+    geometry = GeometrySummary(
+        elements=len(plan.elements), faces=len(faces), auto_uv_faces=sum(face.auto_uv for face in faces),
+        cullfaces=dict(Counter(face.cullface for face in faces if face.cullface)),
+    )
+    layers = ("solid", "cutout", "translucent")
+    report = ModelReport(
+        filename=source,
+        source_kind=source_kind,
+        model_path=str(plan.model_path) if plan.model_path is not None else None,
+        parent_chain=list(plan.parent_chain),
+        minecraft_version=plan.version.version,
+        resource_pack_format=plan.version.resource_pack_format,
+        resource_pack_minor=plan.version.resource_pack_minor,
+        preset=plan.preset,
+        uv_mode=plan.uv_mode,
+        geometry=geometry,
+        slots=slots,
+        uv_mappings=uv_mappings,
+        diagnostics=diagnostics,
+        detected_render_layer=max((slot.detected_render_layer for slot in slots.values()), key=layers.index),
+        render_layer=max((slot.render_layer for slot in slots.values()), key=layers.index),
+    )
+    return ModelSource(report, slot_images)

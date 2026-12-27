@@ -17,7 +17,7 @@ from ..editing import NATIVE_EXTENSIONS
 from ..pixel_metrics import Coordinate, PixelGrid, alpha_counts
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..static_textures import composite_frames
-from .geometry import Quad, Vec3, build_element_quads
+from .geometry import Quad, Rotation, Vec3, build_element_quads
 
 PlantModelName = Literal["cross", "crop"]
 PlantView = Literal["isometric", "front", "side", "top"]
@@ -120,14 +120,14 @@ def _cross_quads() -> tuple[Quad, ...]:
         (0.8, 0.0, 8.0),
         (15.2, 16.0, 8.0),
         {"north": (0.0, 0.0, 16.0, 16.0), "south": (0.0, 0.0, 16.0, 16.0)},
-        rotation=(origin, 45.0, True),
+        rotation=Rotation((0, 45, 0), origin, True),
         shade=False,
     )
     plane_b = build_element_quads(
         (8.0, 0.0, 0.8),
         (8.0, 16.0, 15.2),
         {"west": (0.0, 0.0, 16.0, 16.0), "east": (0.0, 0.0, 16.0, 16.0)},
-        rotation=(origin, 45.0, True),
+        rotation=Rotation((0, 45, 0), origin, True),
         shade=False,
     )
     return *plane_a, *plane_b

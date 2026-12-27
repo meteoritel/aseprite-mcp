@@ -72,18 +72,23 @@ def check_static_sidecar(sidecar: Path) -> None:
         raise ToolError(f"Static PNG conflicts with existing animation metadata in '{sidecar}'. {advice}")
 
 
-def _same_contents(item: Texture | Definition) -> bool:
+def _same_contents(item: Texture | Definition, encoding: PngEncoding) -> bool:
     if isinstance(item, Definition):
         return json.loads(item.target.read_text(encoding="utf-8-sig")) == item.document
     with Image.open(item.target) as existing:
-        return (
-            existing.format == "PNG" and existing.n_frames == 1
-            and existing.size == item.image.size
-            and existing.convert("RGBA").tobytes() == item.image.convert("RGBA").tobytes()
-        )
+        if existing.format != "PNG" or existing.n_frames != 1 or existing.size != item.image.size:
+            return False
+        expected = item.image.convert("RGBA")
+        if existing.mode == "P" and encoding != "default":
+            # Indexed output maps every fully transparent source color to transparent black.
+            transparent = expected.getchannel("A").point([255] + [0] * 255)
+            expected.paste((0, 0, 0, 0), mask=transparent)
+        return existing.convert("RGBA").tobytes() == expected.tobytes()
 
 
-def _compare(item: Texture | Definition, overwrite: Overwrite, destinations: set[Path]) -> FileChange:
+def _compare(
+    item: Texture | Definition, overwrite: Overwrite, destinations: set[Path], encoding: PngEncoding,
+) -> FileChange:
     path = item.target
     exists = path.exists()
 
@@ -103,7 +108,7 @@ def _compare(item: Texture | Definition, overwrite: Overwrite, destinations: set
     if not exists:
         return FileChange(path=str(path), exists=False, status="created", reason="New file")
     try:
-        same = _same_contents(item)
+        same = _same_contents(item, encoding)
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
         return conflict(f"Cannot compare existing file: {exc}")
     if same:
@@ -129,7 +134,7 @@ async def deliver_static(
             raise ToolError(f"Invalid destination under output_directory: {path}")
 
     await reserve_artifacts(targets, read_only=dry_run, sidecars=True)
-    changes = [_compare(item, overwrite, destinations) for item in items]
+    changes = [_compare(item, overwrite, destinations, png_encoding) for item in items]
     receipt = Publication(dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding, changes=changes, files=[])
     conflicts = [f"{c.path}: {c.reason}" for c in changes if c.status == "conflict"]
     if conflicts and not dry_run:

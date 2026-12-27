@@ -10,13 +10,11 @@ from ..pixel_metrics import edge_delta
 from ..sheets import PAD, ParsedBackground, SheetText, checker_image, sheet_pages
 from .block import BlockSource
 from .geometry import FaceDirection
-from .render import OrthoCamera, render_quad_scene, texture_bytes, translate_quad
+from .render import FACE_CAMERAS, OrthoCamera, render_quad_scene, texture_bytes, translate_quad
 from .seams import Edge, EdgeComparison, cube_faces, edge_pixel
 
 WallMode = Literal["tile", "array", "mixed"]
 PageKind = Literal["overview", "views", "wall-tile", "wall-array", "wall-mixed", "seams"]
-_CAMERAS = {"south": (0, 0), "north": (180, 0), "east": (90, 0), "west": (-90, 0),
-            "up": (0, 90), "down": (0, -90)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +175,7 @@ def render_block_pages(
     if views:
         panels = []
         for view in views:
-            image, label, face_scale = _project(block, OrthoCamera.from_angles(*_CAMERAS[view]), 300, shaded, bg)
+            image, label, face_scale = _project(block, OrthoCamera.from_angles(*FACE_CAMERAS[view]), 300, shaded, bg)
             slot = block.rule.faces[view]
             panels.append(Panel(f"{label}  /  {slot}", image, (slot,), view))
         pages.extend(_pack("views", heading, panels, text, 3, face_scale))

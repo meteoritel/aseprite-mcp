@@ -14,6 +14,9 @@ from support import call, connected_server
 pytestmark = pytest.mark.contract
 
 CHINESE_INTENTS = {
+    "预览玻璃": "review_minecraft_model",
+    "导出非完整方块": "export_minecraft_model",
+    "导出半透明玻璃": "export_minecraft_model",
     "导出第一帧": "export_frame",
     "添加分组": "add_group",
     "添加一帧": "add_frames",
@@ -46,6 +49,8 @@ CHINESE_INTENTS = {
     "瓦片图信息": "get_tilemap_info",
 }
 ENGLISH_INTENTS = {
+    "preview minecraft model": "review_minecraft_model",
+    "export glass": "export_minecraft_model",
     "export first frame": "export_frame",
     "create a layer group": "add_group",
     "new frame": "add_frames",
@@ -719,12 +724,70 @@ def test_contract_validation_failures_extensions_and_no_project_recovery(discove
     assert receive(201) == initial
 
 
+def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tmp_path):
+    create, = search("create_minecraft_model", detail="full")["data"]["tools"]
+    review, = search("review_minecraft_model", detail="full")["data"]["tools"]
+    export, = search("export_minecraft_model", detail="full")["data"]["tools"]
+    assert create["invocation"] == "call_tool" and create["inputSchema"]["required"] == ["filename"]
+    assert create["exclusive_constraints"] == [["preset", "elements", "model_path"]]
+    assert search("创建模型")["data"]["tools"][0]["name"] == "create_minecraft_model"
+    assert review["invocation"] == "call_tool" and not review["inputSchema"].get("required")
+    assert set(export["inputSchema"]["required"]) == {"block_id", "output_directory"}
+    assert review["exclusive_constraints"] == [["preset", "elements", "model_path"]]
+    assert export["exclusive_constraints"] == [["preset", "elements"]]
+
+    def invoke(**args):
+        return call(*discovery_session, "call_tool", {"name": review["name"], "arguments": args})
+
+    for args, hint in [
+        ({"elements": [{}], "preset": "pane"}, "Choose at most one"),
+        ({"preset": "slab", "model_path": str(tmp_path / "m.json")}, "Choose at most one"),
+        ({"resource_roots": [str(tmp_path)]}, "resource_roots requires model_path"),
+        ({"elements": [{"from": [-17, 2, 3]}]}, "from"),
+        ({"elements": [{"to": [0, 0, 2]}]}, "positive dimensions"),
+        ({"elements": [{"faces": {"up": {"rotation": False}}}]}, "rotation"),
+        ({"elements": [{"faces": {"top": {}}}]}, "faces"),
+        ({"elements": [{"texture": "../bad"}]}, "texture"),
+        ({"elements": [{"rotation": {"x": 45, "y": 45}}]}, "1.21.11"),
+        ({"textures": {"all": {"force_translucent": True}}}, "26.1"),
+        ({"textures": {"other": {}}}, "Unused textures"),
+    ]:
+        _assert_tool_error(invoke(**args), hint)
+
+    source = tmp_path / "trellis.png"
+    image = Image.new("RGBA", (4, 4), "red")
+    image.putpixel((0, 0), (0, 0, 0, 0))
+    image.save(source)
+    elements = [{"from": [1, 0, 7], "to": [15, 16, 9], "faces": {"up": None, "north": {"rotation": 90}}}]
+    textures = {"all": {"render_layer": "solid"}}
+    reply = invoke(filename=str(source), elements=elements, textures=textures, uv_mode="auto_size", uv_overlay=True)
+    assert not reply["isError"], reply
+    payload = reply["structuredContent"]
+    validate(payload, review["outputSchema"])
+    assert payload["data"]["detected_render_layer"] == "cutout"
+    assert payload["data"]["diagnostics"][0]["code"] == "render_layer_mismatch"
+    assert [p["kind"] for p in payload["data"]["previews"]] == ["views", "uv_overlay"]
+    assert payload["data"]["uv_mappings"]["all"]["width"] == 4
+    inspect, again, publish = payload["next"]
+    assert inspect["tool"] == "review_frame"
+    assert again["args"]["arguments"]["elements"] == elements
+    assert again["args"]["arguments"]["uv_overlay"] is True
+    handoff = publish["args"]
+    assert handoff["name"] == export["name"]
+    assert handoff["arguments"]["textures"] == textures and handoff["arguments"]["uv_mode"] == "auto_size"
+    handoff["arguments"].update(block_id="test:trellis", output_directory=str(tmp_path / "pack"))
+    result = call(*discovery_session, "call_tool", handoff)
+    assert not result["isError"], result
+    validate(result["structuredContent"], export["outputSchema"])
+    assert result["structuredContent"]["data"]["dry_run"]
+
+
 def test_pure_png_export_tools_share_png_encoding_contract(search, discovery_session):
     pure_png = (
         "export_frame", "export_minecraft_texture", "export_slices_to_minecraft",
         "export_minecraft_gui_sprites", "export_atlas", "export_spritesheet",
         "export_layers", "export_group_sprites",
-        "export_static_textures", "export_minecraft_block", "export_minecraft_plant",
+        "export_static_textures", "export_minecraft_block", "export_minecraft_plant", "export_minecraft_model",
     )
     excluded = ("export_sprite", "export_tag", "export_animation_gifs", "copy_sprite", "export_slice_project")
     for name in pure_png:
