@@ -43,8 +43,7 @@ Use this loop when only specific rows or sub-rectangles of a layered UI PNG may 
 
 ## 3. Decoded RGBA & Hidden-RGB Fidelity Rules
 
-- **Compare decoded pixels, not PNG file bytes**: Re-exported PNG files can have different compression streams while decoding to identical RGBA pixels. Never use quantized character maps (`lossy=true`) to prove lossless preservation.
-- **Hidden RGB on fully transparent pixels (`alpha == 0`)**:
-  - `review_frame`'s pixel diff (`changes`) treats two fully transparent pixels as identical even if their hidden RGB channels differ.
-  - Pure PNG exporters with `png_encoding="auto"` or `"indexed"` also collapse every `alpha == 0` pixel to palette index 0 `(0, 0, 0, 0)`.
-  - Decide whether hidden RGB under `alpha == 0` is part of the target contract. When hidden transparent RGB must be preserved verbatim, keep `png_encoding="default"` and verify decoded RGBA outside the edited rectangles directly.
+For PNG compression, `png_encoding`, and indexed transparent-pixel normalization rules, see [PNG encoding and RGBA fidelity](static-delivery.md#png-encoding-and-rgba-fidelity).
+
+- **No quantized proof**: Never use quantized character maps (`lossy=true`) to prove lossless preservation.
+- **Hidden RGB under `alpha == 0` in `review_frame`**: `review_frame`'s pixel diff (`changes`) treats any two fully transparent pixels as identical even when their hidden RGB channels differ. When hidden transparent RGB must be preserved verbatim, keep `png_encoding="default"` and verify decoded RGBA outside the edited rectangles directly.

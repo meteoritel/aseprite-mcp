@@ -1,6 +1,6 @@
 # Pixel Art Craft
 
-Use this guide for static pixel-art craft decisions, semantic layer organization, 1× visual diagnosis, `inspect_pixel_quality` interpretation, repeating tiles, contact sheets, and asset variants across canvas sizes. For multi-frame timelines and spritesheets, see [Animation & Spritesheets](animation-and-spritesheets.md); for PNG atlas migration and fidelity-critical row patches, see [Atlas & UI Migration](atlas-and-ui-migration.md).
+Use this guide for static pixel-art craft decisions, semantic layer organization, 1× visual diagnosis, `inspect_pixel_quality` interpretation, repeating tiles, and asset variants across canvas sizes. For multi-frame timelines and spritesheets, see [Animation & Spritesheets](animation-and-spritesheets.md); for PNG atlas migration and fidelity-critical row patches, see [Atlas & UI Migration](atlas-and-ui-migration.md).
 
 ## Layer Stack & Shading Ramps
 
@@ -8,7 +8,8 @@ Use this guide for static pixel-art craft decisions, semantic layer organization
 - **Occlusion boundary**: Place `outline` **below** `accents` when decorative accessories protrude past the main silhouette; place `outline` **above** `highlight` when accessories sit strictly inside the contour.
 - **Per-piece & per-material group isolation**: Pass `layer_groups` to `create_canvas` (or expand later with `add_group` and `add_layer`) so `outline_cel`, `drop_shadow`, and color adjustments stay isolated to exact paths such as `["helmet", "base"]`. For multi-material assets (e.g., a wooden handle with an iron blade or ceramic trim), separate each material into its own layer group (`wood`, `iron`, `trim`) and keep specular accents/refinements on a dedicated layer—this preserves material identity even when two materials share similar RGBs, letting you swap one material's ramp via `recolor_by_luminance` without touching other parts. Keep single-patch fixes, simple icons, and single-material recolors on the short direct `draw_sprite_maps` path. Use `rename_layer` to keep semantic roles clear.
 - **Shading ramps & stored palettes**: `generate_color_ramp` defaults to `tone_mode="cool_shadow"` and `preserve_endpoint_contrast=True`, shifting shadows toward cool hues and preventing pale endpoints from collapsing into repeated `#FFFFFF` or `#000000`. Switch to `tone_mode="warm_shadow"` or `"linear"` when warm shadows or fixed linear hue offsets are desired. Store a planned palette with `create_canvas(palette=...)`, `set_palette`, or `draw_sprite_maps(sync_palette=true)`; `quantize_to_palette` snaps pixels to that stored palette. Distinguish design-time value plans (per-material ramp steps) from `diagnostic_views=["grayscale"]` and `checks=["luminance"]`, which measure final rendered sRGB luminance.
-- **UI panels & bevels**: For pixel UI panels and slots, discover `draw_bevel_panel` (`preset`: `"custom"`, `"mc_slot"`, `"mc_panel"`, `"mc_button"`), or define a template slice with `create_slice` + `set_slice_center` and render arbitrary dimensions via `draw_nine_slice_panel`.
+- **Sharing one palette between geometry and grids**: Keep one planned color map across drawing tools—block broad fills and contours with `call_tool` -> `draw_geometry` (`polygon` with `fill=true` and `path` strokes) using its concrete hex strings, then refine pixel marks on detail layers with `draw_sprite_maps` using the matching character-to-hex `palette` dictionary (and `sync_palette=true` when updating the sprite's stored palette).
+- **UI panels & bevels**: For pixel UI panels, use `call_tool` -> `draw_bevel_panel`, or define a template slice with `create_slice` + `set_slice_center` and render arbitrary dimensions via `call_tool` -> `draw_nine_slice_panel`.
 
 ## Scale Strategy by Canvas Size
 
@@ -79,29 +80,6 @@ Requires an existing `.aseprite` project or external raster image at frame 1:
   - Review reported coordinates before cleaning. Keep intentional isolated pixels (eye glints, metal rivets, stars, 1px speculars). Only call `call_tool` -> `clean_isolated_pixels` with an explicit `layer_name` (and tight `region` on larger canvases) with `protect_diagonals=true` to remove genuine stray noise—note it uses a separate 4-neighbor dominant-color replacement rule rather than removing every `isolated` pixel.
 - Inspect the changed bounds and outline thickness after a local edit.
 
-### Contact sheets
-
-Compare original projects, GIFs, or external rasters directly with `review_contact_sheet` (always provide exactly one of `filenames`, `frame_indices`, or `slice_names`; choose either `scale` or `panel_size`, never both). Fixed `scale` (default 8) preserves relative source dimensions; `scale="auto"` fits the sheet with the largest common integer from 1 to 16. For equally sized display areas, omit `scale` and set `panel_size` in output pixels (at least as large as the longest source edge; each item scales by a whole number up to 16×).
-
-Requires existing source files; replace `<local_cjk_font_from_list_text_fonts>` with a font name or `.ttf`/`.otf`/`.ttc` path installed on this host, and omit `save_preview_to` unless a persistent PNG was requested:
-
-**Example (`review_contact_sheet`)**:
-
-```json
-{
-  "filenames": ["D:/art/small.aseprite", "D:/art/medium.aseprite", "D:/art/large.aseprite"],
-  "labels": ["鲸鱼 16", "末影 32", "星光 64"],
-  "label_font": "<local_cjk_font_from_list_text_fonts>",
-  "panel_size": 256,
-  "backgrounds": ["dark", "light"],
-  "save_preview_to": "D:/art/comparison.png"
-}
-```
-
-Find fonts with `list_text_fonts`. Titles preserve case. For missing glyphs, set `label_font` to a compatible font such as `msyh.ttc` or `NotoSansCJK-Regular.ttc`. Automatic titles fall back to numbered `display_label` values linked to `entries[].label`.
-
-`columns` sets the target items per group; each group repeats the same items in `backgrounds` order. By default `overflow_policy="wrap"` reduces columns to fit the budget (reporting `requested_columns` and `layout_adjustment_reason` when wrapped); pass `overflow_policy="fit_scale"` to keep columns aligned and shrink scale when needed (reporting `requested_scale`, `preview_scale`, and `layout_adjustment_reason`). Read `preview_width` and `preview_height` for the PNG dimensions. Each entry reports source dimensions, `effective_scale`, and `content_boxes` in background order. Mixed scales return `preview_scale=null`. If even 1× exceeds the budget, split the sources or backgrounds.
-
 ## Gate 4: Repeating Tiles & Asset Variants
 
 - **Repeating surfaces (tiles & seamless backgrounds)**:
@@ -109,7 +87,7 @@ Find fonts with `list_text_fonts`. Titles preserve case. For missing glyphs, set
   - Trace major veins/lines across opposite edges and scan for periodic bright or dark spots.
   - Run `call_tool` -> `inspect_pixel_quality` with `checks=["seams"]` on the tile `region` to measure left/right and top/bottom edge jumps.
 - **Sets & variants**:
-  - Compare pieces at native scale by passing `scale=1` together with your source selector (`filenames`, `frame_indices`, or `slice_names`) in `review_contact_sheet` to verify silhouette footprint, outline weight, and shared anchors.
+  - Compare pieces at native scale with [contact sheets](../SKILL.md#contact-sheets) (`scale=1`) to verify silhouette footprint, outline weight, and shared anchors.
 
 | Variant type | What to preserve & tool to use | How to verify |
 | --- | --- | --- |

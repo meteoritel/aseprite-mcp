@@ -1,12 +1,6 @@
 # Minecraft Java Edition full cubes and plants
 
-Use [Minecraft pixel art](minecraft-pixel-art.md) for the artwork. Keep `minecraft_version` consistent from review through export. Set the output directory to the resource root containing `assets/` and [preview publication](static-textures.md#publication-options) before writing.
-
-| Target | Workflow |
-| --- | --- |
-| Opaque full cube with a standard texture net | `create_minecraft_block` → paint the slot groups → `review_minecraft_block` → `export_minecraft_block` |
-| Single-block plant or crop | `create_canvas` → draw growth frames → `review_minecraft_plant` → `export_minecraft_plant` |
-| Custom faces, glass, non-full shapes, facing variants or an existing JSON model | Use [static block models and UVs](minecraft-models.md). A cube with a custom UV layout belongs here too. |
+Use [Minecraft pixel art](pixel-art.md) for visual craft decisions and [Static models and UVs](models-and-uvs.md) for custom faces, glass, non-full shapes, facing variants, custom cube UVs, or existing JSON models. Keep `minecraft_version` consistent from review through export, set `output_directory` to the resource root containing `assets/`, and check [publication options](../static-delivery.md#publication-options) before writing.
 
 ## Opaque Full Cubes
 
@@ -40,7 +34,7 @@ Draw inside each matching slot using the complete layer path, such as `["front",
   - Works read-only on a native block project (auto-detecting unambiguous `template`, or validating an explicit `template`) or a single square external `.png` (`cube_all`).
   - Default `overview` shows the unshaded texture net and two opposite 3D diagonal corners covering all six faces (`front`-bearing templates aim the primary upper corner at north `front`).
   - Use `views` for individual faces. Choose `wall_modes` from `tile` for repeats, `array` for a solid wall, and `mixed` for an orientable front surrounded by sides.
-  - Use `backgrounds` for comparison, `shading="flat"` for unlit colors, and `seam_preview=true` for aligned edge differences. `save_preview_to` saves the overview. Extra pages use background, purpose and page suffixes.
+  - Use `backgrounds` for comparison, `shading="flat"` for unlit colors, and `seam_preview=true` for aligned edge differences. `save_preview_to` saves the overview. Extra pages use background, purpose, and page suffixes.
   - Check diagnostics & metrics before exporting:
     - `warning`: `empty_slot`, `non_opaque` (`alpha < 255`; original alpha is preserved on export), `slot_overflow` (visible pixels inside a slot group spilled outside its `N×N` slice—excluded from slot sampling and reported with `layer_path`, `samples`, `local_samples`). Fix via `review_frame` and `draw_sprite_maps`.
     - `info`: `duplicate_slot`, `tile_seam` (paired edge metrics in `tile_seams`), `edge_seam` (shared physical edges, `reversed` orientation, `local_samples`, and `samples` in `edge_seams`; intentional borders or mortar still emit `info` without blocking).
@@ -54,8 +48,8 @@ Draw inside each matching slot using the complete layer path, such as `["front",
 - **Full resource delivery (`call_tool` -> `export_minecraft_block`)**:
   - Requires a native project, explicit `template`, `block_id` (`<namespace>:<path>`, nested subdirectories allowed), and `output_directory` (mod resource root containing `assets/`).
   - Generates `assets/<ns>/textures/block/<path>.png` (`cube_all`) or `<path>_<slot>.png` (shared faces reuse slots), `models/block/<path>.json` (`parent: "minecraft:block/<template>"`; `cube` writes `"particle": "#south"` by default, or override `particle_slot` with any slot in the template), and `blockstates/<path>.json` (`variants: {"": {"model": "<ns>:block/<path>"}}`).
-  - Check `faces`, `textures`, `particle_slot` and `changes` with `dry_run=true`.
-  - To update only one modified slot PNG later without touching JSON or unchanged slots, use `export_static_textures` with `block_template` and `slice_names` pointing `output_directory` directly at the texture folder (see [Maintain Existing Textures](static-textures.md)).
+  - Check `faces`, `textures`, `particle_slot`, and `changes` with `dry_run=true`.
+  - To update only one modified slot PNG later without touching JSON or unchanged slots, use `export_static_textures` with `block_template` and `slice_names` pointing `output_directory` directly at the texture folder (see [Static delivery](../static-delivery.md)).
 
 **Example (`call_tool` -> `export_minecraft_block`)**:
 
@@ -68,7 +62,7 @@ Draw inside each matching slot using the complete layer path, such as `["front",
 Use this workflow for single-block `cross` and `crop` plants/crops (such as flowers, herbs, saplings, and staged crops) targeting verified Java Edition releases (`1.20.1`–`26.4.1`, default `1.21.1`).
 
 - **Authoring setup**:
-  - Use a square canvas (`16x16` or a higher square resolution such as `32x32`). Place growth stages left-to-right across timeline frames and group active stages under a named tag when keeping scratch frames elsewhere; hidden layers are excluded automatically. If stages live in separate layered `.aseprite` files, combine them with `merge_sprites_as_frames` or update frames via `copy_layers_between_sprites` (see [Assemble or Update Layered Timelines](animation-and-spritesheets.md#assemble-or-update-layered-timelines)).
+  - Use a square canvas (`16x16` or a higher square resolution such as `32x32`). Place growth stages left-to-right across timeline frames and group active stages under a named tag when keeping scratch frames elsewhere; hidden layers are excluded automatically. If stages live in separate layered `.aseprite` files, combine them with `merge_sprites_as_frames` or update frames via `copy_layers_between_sprites` (see [Assemble or Update Layered Timelines](../animation-and-spritesheets.md#assemble-or-update-layered-timelines)).
   - Anchor the plant base to the bottom pixel row. Inspect `bottom_gap > 0` on the selected ground. Use binary Alpha for crisp cutouts and check semi-transparent edges against the target version's rendering rules.
 - **3D review loop (`call_tool` -> `review_minecraft_plant`)**:
   - Works read-only on a native `.aseprite`/`.ase` project or a single square external `.png`, comparing `cross` and `crop` side by side by default (four views for a single stage; uniform-scale paginated `isometric` sheets for multiple stages).

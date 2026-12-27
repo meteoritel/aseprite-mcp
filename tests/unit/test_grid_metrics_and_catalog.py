@@ -331,17 +331,19 @@ def test_companion_skill_entrypoint_and_reference_links():
 
     references_dir = skill.parent / "references"
     expected_references = {
-        "references/drawing-recipes.md",
         "references/pixel-art-craft.md",
         "references/atlas-and-ui-migration.md",
         "references/animation-and-spritesheets.md",
-        "references/minecraft-textures.md",
-        "references/minecraft-blocks.md",
-        "references/minecraft-models.md",
-        "references/minecraft-pixel-art.md",
-        "references/static-textures.md",
+        "references/static-delivery.md",
+        "references/minecraft/pixel-art.md",
+        "references/minecraft/items-and-gui.md",
+        "references/minecraft/blocks-and-plants.md",
+        "references/minecraft/models-and-uvs.md",
     }
-    actual_references = {f"references/{path.name}" for path in references_dir.glob("*.md")}
+    actual_references = {
+        path.relative_to(skill.parent).as_posix()
+        for path in references_dir.rglob("*.md")
+    }
     assert actual_references == expected_references
 
     for reference in expected_references:
@@ -349,6 +351,7 @@ def test_companion_skill_entrypoint_and_reference_links():
         _assert_relative_markdown_links(skill.parent / reference)
     _assert_relative_markdown_links(skill)
     _assert_relative_markdown_links(root / "README.md", scope_prefix="skills/aseprite-mcp-use/")
+    _assert_relative_markdown_links(root / "docs" / "README.md", scope_prefix="../skills/aseprite-mcp-use/")
 
 
 def test_fonts_resolve_bare_filename_and_suggest_closest(tmp_path, monkeypatch):

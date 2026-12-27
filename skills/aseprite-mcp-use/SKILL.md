@@ -1,24 +1,33 @@
 ---
 name: aseprite-mcp-use
-description: Author, edit, inspect, and export pixel art, animations, spritesheets, GIFs, UI atlases, and contact sheets with Aseprite MCP. Use for Minecraft pixel art, static Java block JSON modeling, face UV mapping, texture packs, plants, items and GUI sprites. Also covers .aseprite/.ase edits and read-only raster references. Excludes general image conversion and server development.
+description: Author, edit, inspect, and export pixel art, animations, spritesheets, GIFs, UI atlases, and contact sheets with Aseprite MCP. Use for .aseprite/.ase projects, read-only raster references, and Minecraft Java Edition pixel art, blocks, plants, static JSON models, face UVs, items, and GUI sprites. Excludes general image conversion and server development.
 ---
 
 # Aseprite MCP Workflow
 
 ## Choose a task
 
+### General workflows
+
 | Goal | Start here |
 | --- | --- |
-| Create a sprite, icon or set | `create_canvas` with known layers and palette → `draw_sprite_maps` → `review_frame` → `export_frame`. See [drawing recipes](references/drawing-recipes.md) and [pixel art craft](references/pixel-art-craft.md). |
+| Create or diagnose a sprite, icon or tile | `create_canvas` with known layers and palette → `draw_sprite_maps` → `review_frame` → `export_frame`. See [Pixel art craft](references/pixel-art-craft.md). |
 | Patch an existing project | `get_sprite_info` → review the exact layer and region → edit a copy of `cel.edit` → compare with `before_id`. |
-| Migrate or edit a PNG atlas | [Atlas and UI migration](references/atlas-and-ui-migration.md) |
-| Compare assets | `review_contact_sheet` with one of `filenames`, `frame_indices` or `slice_names`. See [contact sheets](references/pixel-art-craft.md#contact-sheets). |
-| Merge projects, copy frames or animate | [Animation and spritesheets](references/animation-and-spritesheets.md) |
-| Update PNGs from frames, slices or block slots | [Static textures](references/static-textures.md) |
-| Draw or critique any Minecraft asset | [Minecraft pixel art](references/minecraft-pixel-art.md) for shared style, materials and use-specific checks. For a format-only operation go straight to its reference below. |
-| Design a static Java block, map UVs, texture glass or inspect existing model JSON | [Static block models and UVs](references/minecraft-models.md) |
-| Create an opaque full cube, review tiled walls or deliver plant growth stages | [Minecraft blocks and plants](references/minecraft-blocks.md) |
-| Make Minecraft items, armor, GUI sprites or animated strips | [Minecraft textures](references/minecraft-textures.md) |
+| Compare files, frames or slices | [Contact sheets](#contact-sheets) |
+| Merge projects, copy frames, animate or export GIFs/sheets | [Animation and spritesheets](references/animation-and-spritesheets.md) |
+| Migrate a PNG atlas or patch selected UI PNG regions | [Atlas and UI migration](references/atlas-and-ui-migration.md) |
+| Update static PNGs safely or check publication/encoding rules | [Static delivery](references/static-delivery.md) |
+
+### Minecraft Java Edition
+
+For any task that draws or critiques Minecraft artwork, read [Minecraft pixel art](references/minecraft/pixel-art.md) alongside the matching workflow below. For format-only inspection or delivery, open only the workflow you need.
+
+| Asset or goal | Start here |
+| --- | --- |
+| Style calibration, material cues, lighting and Minecraft visual checks | [Minecraft pixel art](references/minecraft/pixel-art.md) |
+| Items, armor icons or worn layers, GUI panels/sprites and animated strips | [Items, GUI and strips](references/minecraft/items-and-gui.md) |
+| Opaque full cubes, tiled walls and single-block plants/crops | [Blocks and plants](references/minecraft/blocks-and-plants.md) |
+| Custom block models, glass, face UVs or existing model JSON | [Static models and UVs](references/minecraft/models-and-uvs.md) |
 
 ## Tool calls
 
@@ -34,11 +43,32 @@ Frames start at 1. Use exact `layers[].path` arrays and reuse `region` objects w
 
 ## Read-only review
 
-Use `review_frame` for the visible composite or `preview_mode="layer"` for raw cels. To change visibility for subset comparisons, work on a `copy_sprite` copy. Use `preview_scale="auto"` or 1–8 for frame and inline previews. Contact sheet `scale` accepts `"auto"` or 1–16. Use `save_preview_to` for persistent output.
+Use `review_frame` for the visible composite or `preview_mode="layer"` for raw cels. To change visibility for subset comparisons, work on a `copy_sprite` copy. Use `preview_scale="auto"` or 1–8 for frame and inline previews. Use `save_preview_to` for persistent output.
 
 - `get_palette` reads stored colors. `get_color_stats` counts visible colors. `extract_palette` replaces a native project's stored palette.
 - External PNG, BMP and WebP images open read-only on frame 1. Use `import_image_as_layer` to bring a raster into an RGB project.
-- For inspection with `animation_sanitize`, set `report_only=true`.
+
+### Contact sheets
+
+Compare projects, GIFs or external rasters with `review_contact_sheet`. Pass exactly one selector (`filenames`, `frame_indices` or `slice_names`) and choose either `scale` (`"auto"` or 1–16; default 8 preserves relative source dimensions) or `panel_size` (uniform output panels scaled by whole numbers up to 16×), never both.
+
+- `columns` sets items per background group. Default `overflow_policy="wrap"` reduces columns to fit budget; `"fit_scale"` keeps columns aligned and shrinks scale. Split sources or backgrounds if 1× still exceeds budget.
+- Find installed fonts with `list_text_fonts` and pass `label_font` (such as `msyh.ttc` or `NotoSansCJK-Regular.ttc`) for non-ASCII titles. Titles preserve case and fall back to numbered `display_label` values when glyphs are missing.
+
+Requires existing source files; replace `<local_cjk_font_from_list_text_fonts>` with a font name or `.ttf`/`.otf`/`.ttc` path installed on this host, and omit `save_preview_to` unless a persistent PNG was requested:
+
+**Example (`review_contact_sheet`)**:
+
+```json
+{
+  "filenames": ["D:/art/small.aseprite", "D:/art/medium.aseprite", "D:/art/large.aseprite"],
+  "labels": ["鲸鱼 16", "末影 32", "星光 64"],
+  "label_font": "<local_cjk_font_from_list_text_fonts>",
+  "panel_size": 256,
+  "backgrounds": ["dark", "light"],
+  "save_preview_to": "D:/art/comparison.png"
+}
+```
 
 ## Grid edits
 
@@ -46,10 +76,6 @@ Use `review_frame` for the visible composite or `preview_mode="layer"` for raw c
 - `review_frame` defaults to `grid_mode="full"`. Request a small region and a specific layer for an editable grid. Copy a non-null `cel.edit` and preserve unchanged pixels in the rectangle. Its `erase_transparent=true` makes `.` clear pixels. New maps default to preserving pixels under `.`.
 - For comparison, save `snapshot_id` and reuse it as `before_id` in the same session, file, frame and region with a subset of the sampled layers. Capture a fresh baseline if it expires.
 - Inline `review` defaults to `grid_mode="none"`. Check `write_status` and `patches`. After a committed edit with a preview error, retry only `review_frame` with the suggested scale.
-
-## PNG encoding
-
-For exporters with `png_encoding`, `"default"` keeps the generated PNG. `"auto"` uses indexed output when smaller. `"indexed"` requires at most 256 distinct RGBA entries per image. Indexed output combines fully transparent pixels into transparent black.
 
 ## Core request templates
 

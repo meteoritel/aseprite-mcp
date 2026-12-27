@@ -256,29 +256,6 @@ def test_discovery_ranking_and_slice_export_distinctions(search):
     assert "entire .aseprite" in copy_card["distinction"]
 
 
-def test_drawing_recipes_match_published_extension_contracts(search):
-    reference = Path(__file__).resolve().parents[2] / "skills/aseprite-mcp-use/references/drawing-recipes.md"
-    examples = re.findall(r"```json\n(.*?)\n```", reference.read_text(encoding="utf-8"), re.DOTALL)
-    contracts = {}
-    geometry_kinds = set()
-    for example in examples:
-        recipe = json.loads(example)
-        name, arguments = recipe["name"], recipe["arguments"]
-        if name not in contracts:
-            contract, = search(name, detail="call", limit=1)["data"]["tools"]
-            assert contract["name"] == name and contract["invocation"] == "call_tool"
-            assert contract["effect"] == "edit_project"
-            contracts[name] = contract["inputSchema"]
-        assert arguments in TOOL_CATALOG[name].examples
-        validate(arguments, contracts[name])
-        for choice in TOOL_CATALOG[name].exclusive_arguments:
-            choice.select(arguments)
-        if name == "draw_geometry":
-            geometry_kinds.update(op["kind"] for op in arguments["operations"])
-    assert contracts.keys() == {"draw_geometry", "draw_ellipse_at", "draw_pixels_at", "apply_dither_gradient", "outline_native"}
-    assert geometry_kinds == {"polygon", "path"}
-
-
 def test_skill_documented_json_examples_match_published_contracts(search, discovery_session):
     send, receive = discovery_session
     send("tools/list", {}, 150)
@@ -287,7 +264,7 @@ def test_skill_documented_json_examples_match_published_contracts(search, discov
     header_pattern = re.compile(r"^\*\*Example \((?:(`call_tool`) -> )?`([a-z0-9_]+)`\)\*\*:$")
 
     skill_root = Path(__file__).resolve().parents[2] / "skills/aseprite-mcp-use"
-    docs = [skill_root / "SKILL.md", *(path for path in sorted((skill_root / "references").glob("*.md")) if path.name != "drawing-recipes.md")]
+    docs = [skill_root / "SKILL.md", *sorted((skill_root / "references").rglob("*.md"))]
     validated_direct = 0
     validated_extension = 0
     for doc in docs:

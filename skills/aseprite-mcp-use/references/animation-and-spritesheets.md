@@ -58,10 +58,10 @@ Hide or remove only scratch/reference layers created for this task (`set_layer_v
 | **Separate GIFs for layer groups or named slices** | `call_tool` | `export_animation_gifs` (`targets=[...]`, optional `tag_name` or `start_frame`+`end_frame`) |
 | **Spritesheet + optional Aseprite JSON** | `call_tool` | `export_spritesheet` (`output_filename`, `sheet_type` in `horizontal`/`vertical`/`rows`/`columns`/`packed`, optional `data_filename`, `data_format`, `list_tags`, `padding`, `scale`, `tag_name`) |
 | **Per-layer PNGs** | `call_tool` | `export_layers` (`output_directory`, `include_hidden=false`) |
-| **Static per-frame or per-slice PNGs preserving JSON/sidecars** | `call_tool` | `export_static_textures` (`dry_run` / `overwrite` safety; see [Maintain Existing Textures](static-textures.md)) |
-| **Minecraft Java Edition animated strip + `.png.mcmeta`** | `call_tool` | `export_minecraft_texture` (see [Minecraft Textures](minecraft-textures.md) for 50ms tick rules) |
+| **Static per-frame or per-slice PNGs preserving JSON/sidecars** | `call_tool` | `export_static_textures` (`dry_run` / `overwrite` safety; see [Static delivery](static-delivery.md)) |
+| **Minecraft Java Edition animated strip + `.png.mcmeta`** | `call_tool` | `export_minecraft_texture` (see [Items, GUI and strips](minecraft/items-and-gui.md#java-edition-2d-delivery) for 50ms tick rules) |
 
-For lossless indexed images see [PNG encoding](../SKILL.md#png-encoding).
+For lossless indexed images see [PNG encoding and RGBA fidelity](static-delivery.md#png-encoding-and-rgba-fidelity).
 
 Fetch the exact `export_animation_gifs` contract with `search_tools(query="export_animation_gifs", detail="call", limit=1)`. Give each target its own `output_filename` and select it with an exact `group_path` or a `slice_name`. A group uses one crop around its visible pixels across the chosen frames; add `slice_name` to a group target to preserve a fixed rectangle with transparent margins. Choose the entire timeline, an existing `tag_name`, or an inclusive `start_frame` and `end_frame` pair.
 
