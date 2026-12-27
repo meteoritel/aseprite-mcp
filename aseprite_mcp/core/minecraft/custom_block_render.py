@@ -64,11 +64,13 @@ def render_uv_guide_image(
     """Draw face UV wireframes and orientation cues in texture space (or over a scaled backdrop)."""
     out_w, out_h = width * scale, height * scale
     canvas = backdrop.copy() if backdrop is not None else Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
-    overlay = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+    tint = Image.new("RGBA", (out_w, out_h))
+    fill = ImageDraw.Draw(tint)
+    lines = Image.new("RGBA", (out_w, out_h))
+    draw = ImageDraw.Draw(lines)
 
     multi_element = len({face.element_index for face in faces}) > 1
-    placed_labels: list[tuple[int, int, int, int]] = []
+    labels: list[tuple[tuple[int, int, int, int], str, FaceDirection]] = []
 
     for face in faces:
         rect = face.pixel_rect
@@ -77,8 +79,9 @@ def render_uv_guide_image(
         x1 = (rect.x + rect.width) * scale - 1
         y1 = (rect.y + rect.height) * scale - 1
         color = _FACE_COLORS[face.direction]
-        fill = (color[0], color[1], color[2], 32 if backdrop is not None else 44)
-        draw.rectangle((x0, y0, x1, y1), fill=fill, outline=color)
+        # Nested UV crops share the backdrop. Fill the regions beneath all borders and labels.
+        fill.rectangle((x0, y0, x1, y1), fill=(*color[:3], 32 if backdrop is not None else 44))
+        draw.rectangle((x0, y0, x1, y1), outline=color)
         if scale >= 4 and x1 - x0 >= 3 and y1 - y0 >= 3:
             draw.rectangle((x0 + 1, y0 + 1, x1 - 1, y1 - 1), outline=(0, 0, 0, 140))
 
@@ -96,15 +99,18 @@ def render_uv_guide_image(
             if box_w >= tw + 4 and box_h >= 9:
                 lx, ly = x0 + 2, y0 + 2
                 # Nudge vertically if overlapping faces share the exact same corner.
-                for px0, py0, px1, py1 in placed_labels:
-                    if not (lx + tw + 2 < px0 or lx > px1 or ly + 7 < py0 or ly > py1):
-                        ly = py1 + 2
+                for (px0, py0, px1, py1), _, _ in labels:
+                    if lx + tw + 1 >= px0 and lx - 1 <= px1 and ly + 6 >= py0 and ly - 1 <= py1:
+                        ly = py1 + 3
                 if ly + 7 <= y1:
-                    draw.rectangle((lx - 1, ly - 1, lx + tw + 1, ly + 6), fill=(18, 20, 24, 210))
-                    _draw_bitmap_text(overlay, lx, ly, tag, color)
-                    placed_labels.append((lx - 1, ly - 1, lx + tw + 1, ly + 6))
+                    labels.append(((lx - 1, ly - 1, lx + tw + 1, ly + 6), tag, face.direction))
 
-    return Image.alpha_composite(canvas, overlay)
+    for bounds, tag, direction in labels:
+        draw.rectangle(bounds, fill=(18, 20, 24, 210))
+        _draw_bitmap_text(lines, bounds[0] + 1, bounds[1] + 1, tag, _FACE_COLORS[direction])
+    canvas.alpha_composite(tint)
+    canvas.alpha_composite(lines)
+    return canvas
 
 
 def _render_uv_pages(plan: ModelPlan, source: ModelSource) -> list[ModelPage]:
@@ -198,7 +204,8 @@ def render_model_pages(
     vertices = []
     for element in plan.elements:
         for face in element.faces:
-            batch = translucent if source.report.slots[face.slot].render_layer == "translucent" else opaque
+            detected = source.report.slots[face.slot].detected_render_layer
+            batch = translucent if detected == "translucent" or plan.forces_translucency(face) else opaque
             batch.append((face.quad, textures[face.slot]))
             vertices.extend(face.quad.vertices)
 

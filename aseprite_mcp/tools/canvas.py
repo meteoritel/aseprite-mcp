@@ -24,6 +24,7 @@ from ..core.minecraft.version import DEFAULT_MINECRAFT_VERSION
 from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
+from ..core.static_textures import TextureDiagnostic
 
 
 class _CanvasCreation(ContractModel):
@@ -105,7 +106,10 @@ class ModelCanvas(CreateCanvasReceipt):
     width: int
     height: int
     slots: dict[str, Region]
+    slot_aliases: dict[str, str]
+    texture_references: dict[str, str]
     uv_mappings: dict[str, SlotUvSummary]
+    diagnostics: list[TextureDiagnostic]
     imported_slots: dict[str, str]
     uv_guide_layer: str | None = None
 
@@ -125,7 +129,10 @@ async def create_minecraft_model(
     palette: StoredPaletteColors | None = None,
     overwrite: bool = False,
 ) -> ToolOutput[ModelCanvas]:
-    """Create a one-frame RGB project with named slices, semantic groups, optional imported textures and a hidden UV guide.
+    """Create a one-frame RGB project with a hidden UV guide. Inspect uv_mappings and diagnostics before painting.
+
+    Each sprite gets a named slice and layers for base, shade, highlight and accents. For model_path,
+    slot_aliases maps other variables using the same sprite to that slice. Retain the geometry in next.
 
     Args:
         filename: New .aseprite or .ase project path (absolute, or relative when ASEPRITE_MCP_WORKSPACE is configured).
@@ -133,7 +140,7 @@ async def create_minecraft_model(
         elements: Custom boxes in -16..32 units, e.g. [{"to":[16,8,16],"texture":"base"}].
         model_path: Existing static Java block model .json whose slots and UVs define the project layout.
         resource_roots: Optional local resource root directories (containing assets/) searched for parent models and existing PNGs.
-        uv_mode: Automatic UV projection when authoring from preset or elements (default 'auto_relative').
+        uv_mode: auto_relative aligns rotated pieces across the block. auto_size starts at zero. stretch uses the full sprite.
         minecraft_version: Verified Java Edition release (default '1.21.1').
         texture_size: Default square pixel size for slots without an imported PNG (default 16).
         import_existing_textures: When model_path resolves existing PNGs, import them into each slot's base layer (default True).
@@ -173,7 +180,10 @@ async def create_minecraft_model(
         width=project_plan.width,
         height=project_plan.height,
         slots=project_plan.slots,
+        slot_aliases=plan.slot_aliases,
+        texture_references=plan.texture_references,
         uv_mappings=project_plan.uv_mappings,
+        diagnostics=project_plan.diagnostics,
         imported_slots=project_plan.imported_slots,
         uv_guide_layer=project_plan.uv_guide_layer,
         layer_paths=execution.layer_paths,

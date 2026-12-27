@@ -24,6 +24,29 @@ class Quad:
     direction: FaceDirection
     shade: bool = False
 
+    @property
+    def oriented_plane(self) -> tuple[float, ...]:
+        """Group matching planes after rotation, keeping opposing contact surfaces separate."""
+        offset = math.sumprod(self.normal, self.vertices[0])
+        return tuple(round(component, 8) for component in (*self.normal, offset))
+
+
+def coplanar_overlap(first: Quad, second: Quad) -> bool:
+    """Test positive area on a common plane using the separating axes of both parallelograms."""
+    # Dropping the dominant normal component preserves the area test even for slanted faces.
+    drop = max(range(3), key=lambda axis: abs(first.normal[axis]))
+    i, j = (drop + 1) % 3, (drop + 2) % 3
+    for quad in (first, second):
+        origin = quad.vertices[0]
+        for corner in (quad.vertices[1], quad.vertices[3]):
+            dx, dy = corner[i] - origin[i], corner[j] - origin[j]
+            a = [dx * p[j] - dy * p[i] for p in first.vertices]
+            b = [dx * p[j] - dy * p[i] for p in second.vertices]
+            overlap = min(max(a), max(b)) - max(min(a), min(b))
+            if overlap <= 1e-8 * math.hypot(dx, dy):
+                return False
+    return True
+
 
 @dataclass(frozen=True, slots=True)
 class Rotation:
@@ -68,10 +91,15 @@ def projected_uv(start: Vec3, end: Vec3, direction: FaceDirection) -> UV:
     }[direction]
 
 
-def automatic_uv(start: Vec3, end: Vec3, direction: FaceDirection, mode: UVMode) -> UV:
+def automatic_uv(
+    start: Vec3, end: Vec3, direction: FaceDirection, mode: UVMode, *, rotation: int = 0,
+) -> UV:
     if mode == "stretch":
         return 0, 0, 16, 16
     u, v, right, bottom = projected_uv(start, end, direction)
+    # Invert the face turn on the whole sprite so adjoining rotated pieces still line up.
+    for _ in range(rotation // 90):
+        u, v, right, bottom = v, 16 - right, bottom, 16 - u
     width, height = min(16, right - u), min(16, bottom - v)
     # Slide an overflowing interval back into the sprite without shrinking it.
     left = min(max(u, 0), 16 - width) if mode == "auto_relative" else 0

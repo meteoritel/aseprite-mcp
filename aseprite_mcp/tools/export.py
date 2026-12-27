@@ -851,12 +851,12 @@ async def export_minecraft_model(
     """Publish a Java model, blockstate and PNGs using the same boxes, UVs and Alpha as review_minecraft_model.
 
     Args:
-        filename: Active single-frame .aseprite/.ase by default, or one square PNG.
+        filename: Active single-frame .aseprite/.ase by default, or a static PNG. Omit for all-png_path bindings.
         block_id: Namespaced ID, e.g. example:windows/blue.
         output_directory: Resource root containing assets.
         preset: Default cube. Slab, stairs and pane use all. framed_glass uses frame and glass.
         elements: Custom boxes, e.g. [{"to":[16,8,16]}]. Defaults to all faces and texture all.
-        textures: Optional slot settings. Sample matching slices or the whole square canvas for one slot.
+        textures: Bind slices, isolated groups or per-slot png_path files. One slot can sample the whole canvas.
         uv_mode: Project by block position (default), fit local size from UV zero, or stretch the whole sprite.
         minecraft_version: Java release, default 1.21.1. Multi-axis rotation needs 1.21.11+, force_translucent 26.1+.
         mod_loader: Vanilla by default. Fabric adds client hints. NeoForge adds render_type.

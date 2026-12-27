@@ -675,10 +675,11 @@ _TOOLS = (
         "review", "minecraft", "review_minecraft_model", "extension", Stage.REVIEW,
         effect="read", intent_group="minecraft_model", resources=locks.lock_model_review,
         exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
-        distinction="Preview static Java block models (presets, boxes, or existing model JSON) with UV maps and Alpha blending.",
+        distinction="Review static Java boxes or model JSON for UV distortion, shared sprites, coplanar faces and Alpha.",
         effect_note="Only save_preview_to persists PNGs.",
         terms=(*_MODEL_TERMS, *_PREVIEW_3D_TERMS, "预览非完整方块", "预览玻璃", "预览半透明方块", "审阅模型",
-               "读取模型", "模型JSON", "UV展开", "UV线框", "静态方块模型",
+               "读取模型", "模型JSON", "UV展开", "UV线框", "静态方块模型", "UV拉伸", "像素密度", "共面重叠",
+               "texel density", "uv distortion", "z-fighting",
                "review minecraft model", "preview glass", "preview minecraft model", "model json", "uv overlay", "uv map"),
         examples=(
             {"preset": "slab"},

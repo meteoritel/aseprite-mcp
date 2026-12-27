@@ -7,7 +7,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 import pytest
 
-from aseprite_mcp.core.minecraft.custom_block import ElementRotation, ModelElementSpec, TextureSlotBinding, plan_model
+from aseprite_mcp.core.minecraft.custom_block import (
+    ElementRotation, ModelElementSpec, TextureSlotBinding, build_uv_mappings, collect_model_diagnostics, plan_model,
+)
 from aseprite_mcp.core.minecraft.geometry import Rotation, automatic_uv, build_element_quads
 from aseprite_mcp.core.minecraft.render import OrthoCamera, render_quad_scene, texture_bytes
 from aseprite_mcp.core.minecraft.version import resolve_minecraft_version
@@ -36,6 +38,47 @@ def test_stair_projection_and_clamping():
     assert automatic_uv(start, end, "up", "auto_size") == (0, 0, 9, 3)
     assert automatic_uv(start, end, "up", "stretch") == (0, 0, 16, 16)
     assert automatic_uv((-16, 0, 0), (32, 16, 16), "south", "auto_relative") == (0, 0, 16, 16)
+
+
+def test_rotated_automatic_uv_keeps_the_shared_edge_and_density():
+    pieces = [
+        ModelElementSpec.model_validate({
+            "from": [left, 4, 16], "to": [left + 6, 8, 16],
+            "faces": {"north": None, "south": {"rotation": 90}},
+        })
+        for left in (2, 8)
+    ]
+    plan = plan_model("1.21.1", None, pieces, None, "auto_relative")
+    left, right = (element.faces[0] for element in plan.elements)
+    assert left.uv == (8, 8, 12, 14)
+    assert right.uv == (8, 2, 12, 8)
+    assert left.quad.uvs[3] == right.quad.uvs[0]
+    assert left.quad.uvs[2] == right.quad.uvs[1]
+    summary = build_uv_mappings(plan.elements, {"all": (16, 16)})["all"]
+    assert not summary.has_overlapping_uv
+    for face in summary.faces:
+        assert face.cullface == "south"
+        assert face.texel_density_x == face.texel_density_y == 1
+
+
+def test_coplanar_overlap_excludes_rotated_edge_contact_and_collapsed_uv_has_no_area():
+    def panel(x, y, width, uv):
+        return ModelElementSpec.model_validate({
+            "from": [x, y, 8], "to": [x + width, y + width, 8],
+            "rotation": {"z": 45, "origin": [8, 8, 8]},
+            "faces": {"north": None, "south": {"uv": uv}},
+        })
+
+    # The first two panels meet along a diagonal. Only the inset overlaps a surface.
+    plan = plan_model("1.21.1", None, [
+        panel(0, 0, 4, [0, 0, 4, 4]), panel(4, 0, 4, [4, 0, 8, 4]), panel(5, 1, 2, [1, 1, 1, 3]),
+    ], None, "auto_size")
+    mappings = build_uv_mappings(plan.elements, {"all": (16, 16)})
+    assert not mappings["all"].has_overlapping_uv
+    findings = {item.code: item for item in collect_model_diagnostics(plan, mappings)}
+    assert "elements[1].south and elements[2].south" in findings["coplanar_faces"].message
+    assert findings["collapsed_uv"].slot == "all"
+    assert "elements[2].south" in findings["collapsed_uv"].message
 
 
 def test_thin_glass_and_transformed_face_geometry():

@@ -19,7 +19,7 @@ from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..state import prepare_filename, resolve_filename
 from ..static_textures import TextureDiagnostic
 from .custom_block import (
-    Bindings, ModelPlan, ModelPreset, RenderLayer, SlotUvSummary, build_uv_mappings, collect_uv_diagnostics,
+    Bindings, ModelPlan, ModelPreset, RenderLayer, SlotUvSummary, build_uv_mappings, collect_model_diagnostics,
 )
 from .geometry import FaceDirection, UVMode
 
@@ -66,6 +66,8 @@ class ModelReport(ContractModel):
     uv_mode: UVMode
     geometry: GeometrySummary
     slots: dict[str, ModelSlot]
+    slot_aliases: dict[str, str]
+    texture_references: dict[str, str]
     uv_mappings: dict[str, SlotUvSummary]
     detected_render_layer: RenderLayer
     render_layer: RenderLayer
@@ -257,11 +259,7 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
                 raise ToolError("A PNG cannot select slices or groups. Use an .aseprite project.")
             image = static_png(source)
             slot_images[target_slot] = image
-            pack_target = plan.pack_textures.get(target_slot)
-            slot_meta[target_slot] = (
-                "png", None, Region(width=image.width, height=image.height),
-                str(pack_target) if pack_target is not None else source,
-            )
+            slot_meta[target_slot] = ("png", None, Region(width=image.width, height=image.height), source)
             for name in remaining:
                 if name == target_slot:
                     continue
@@ -302,8 +300,10 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
         else:
             raise ToolError("Use a single-frame .aseprite/.ase project or a static .png")
 
+    faces = [face for element in plan.elements for face in element.faces]
+    forced_slots = {face.slot for face in faces if plan.forces_translucency(face)}
     slots: dict[str, ModelSlot] = {}
-    diagnostics: list[TextureDiagnostic] = list(plan.model_diagnostics)
+    diagnostics: list[TextureDiagnostic] = []
     for name, binding in plan.bindings.items():
         slot_source, slice_name, region, texture_file = slot_meta[name]
         image = slot_images[name]
@@ -322,15 +322,14 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
             region=region,
             alpha=alpha,
             detected_render_layer=detected,
-            render_layer="translucent" if binding.force_translucent else detected,
+            render_layer="translucent" if name in forced_slots else detected,
         )
 
     uv_mappings = build_uv_mappings(
         plan.elements,
         {name: (image.width, image.height) for name, image in slot_images.items()},
     )
-    diagnostics.extend(collect_uv_diagnostics(uv_mappings))
-    faces = [face for element in plan.elements for face in element.faces]
+    diagnostics.extend(collect_model_diagnostics(plan, uv_mappings))
     geometry = GeometrySummary(
         elements=len(plan.elements), faces=len(faces), auto_uv_faces=sum(face.auto_uv for face in faces),
         cullfaces=dict(Counter(face.cullface for face in faces if face.cullface)),
@@ -348,6 +347,8 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
         uv_mode=plan.uv_mode,
         geometry=geometry,
         slots=slots,
+        slot_aliases=plan.slot_aliases,
+        texture_references=plan.texture_references,
         uv_mappings=uv_mappings,
         diagnostics=diagnostics,
         detected_render_layer=max((slot.detected_render_layer for slot in slots.values()), key=layers.index),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -16,9 +17,9 @@ from ..concurrency import reserve_artifacts
 from ..state import prepare_filename
 from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS, TEMPLATES, BlockTemplate
-from .custom_block import Bindings, ModelElement, ModelFace, ModelPlan, TextureSlotBinding
+from .custom_block import Bindings, ModelElement, ModelFace, ModelPlan, resolve_slot_bindings
 from .geometry import UV, FaceDirection, Rotation, Vec3, build_element_quads, projected_uv
-from .resources import parse_block_id
+from .resources import ParsedBlockId, parse_block_id
 from .version import MinecraftRelease, resolve_minecraft_version
 
 _MAX_CACHE_ENTRIES = 64
@@ -74,29 +75,28 @@ def resolve_resource_roots(model_path: Path, resource_roots: Sequence[str] | Non
     return roots
 
 
-def _parse_resource_ref(raw: str, *, context: str) -> tuple[str, str]:
+def _parse_resource_ref(raw: str, *, context: str) -> ParsedBlockId:
     if not isinstance(raw, str) or not raw.strip():
         raise ToolError(f"Invalid {context}: expected a non-empty Minecraft resource ID")
     cleaned = raw.strip()
     if ":" not in cleaned:
         cleaned = f"minecraft:{cleaned}"
-    parsed = parse_block_id(cleaned)
-    return parsed.namespace, parsed.resource_path
+    return parse_block_id(cleaned)
 
 
-def _safe_asset_file(root: Path, namespace: str, category: str, resource_path: str, suffix: str) -> Path:
+def _safe_asset_file(root: Path, resource: ParsedBlockId, category: str, suffix: str) -> Path:
     resolved_root = root.resolve()
-    candidate = (resolved_root / "assets" / namespace / category / f"{resource_path}{suffix}").resolve()
+    candidate = (resource.assets(resolved_root) / category / f"{resource.resource_path}{suffix}").resolve()
     if not candidate.is_relative_to(resolved_root):
         raise ToolError(f"Resolved asset escapes resource root '{resolved_root}': {candidate}")
     return candidate
 
 
 def _find_asset_in_roots(
-    roots: Sequence[Path], namespace: str, category: str, resource_path: str, suffix: str,
+    roots: Sequence[Path], resource: ParsedBlockId, category: str, suffix: str,
 ) -> Path | None:
     for root in roots:
-        candidate = _safe_asset_file(root, namespace, category, resource_path, suffix)
+        candidate = _safe_asset_file(root, resource, category, suffix)
         if candidate.is_file():
             return candidate
     return None
@@ -125,12 +125,11 @@ def _read_model_json_cached(path: Path) -> dict[str, Any]:
     return parsed
 
 
-def _builtin_vanilla_elements(parent_id: str) -> tuple[list[dict[str, Any]], dict[str, str]] | None:
+def _builtin_vanilla_elements(parent: ParsedBlockId) -> tuple[list[dict[str, Any]], dict[str, str]] | None:
     """Provide exact vanilla static geometry for standard cube/plant parents when vanilla assets are absent."""
-    namespace, rel_path = _parse_resource_ref(parent_id, context="parent")
-    if namespace != "minecraft" or not rel_path.startswith("block/"):
+    if parent.namespace != "minecraft" or not parent.resource_path.startswith("block/"):
         return None
-    name = rel_path.removeprefix("block/")
+    name = parent.resource_path.removeprefix("block/")
     if name in TEMPLATES:
         template: BlockTemplate = name  # type: ignore[assignment]
         rule = TEMPLATES[template]
@@ -231,20 +230,26 @@ def _extract_texture_entry(raw: Any, key: str) -> tuple[str, bool]:
     raise ToolError(f"textures.{key} must be a texture ID string, '#variable', or texture object")
 
 
+@dataclass(frozen=True, slots=True)
+class _FaceTexture:
+    slot_chain: tuple[str, ...]
+    sprite: ParsedBlockId | None
+    force_translucent: bool
+
+
 def _resolve_texture_ref(
     raw_ref: str,
     merged_textures: dict[str, tuple[str, bool]],
     label: str,
-) -> tuple[str, str | None, bool]:
-    """Resolve a face texture reference into (slot_name, resolved_resource_id_or_None, force_translucent)."""
+) -> _FaceTexture:
     if not isinstance(raw_ref, str) or not raw_ref.strip():
         raise ToolError(f"{label}.texture must be a non-empty string")
     value = raw_ref.strip()
     if not value.startswith("#"):
         # Literal sprite ID directly on a face; normalize slot name from leaf segment.
-        ns, rel = _parse_resource_ref(value, context=f"{label}.texture")
-        slot = rel.rsplit("/", 1)[-1]
-        return slot, f"{ns}:{rel}", False
+        sprite = _parse_resource_ref(value, context=f"{label}.texture")
+        slot = sprite.resource_path.rsplit("/", 1)[-1]
+        return _FaceTexture((slot,), sprite, False)
 
     key = value[1:]
     if not key:
@@ -259,7 +264,7 @@ def _resolve_texture_ref(
         entry = merged_textures.get(key)
         if entry is None:
             # Unbound variable: keep terminal key as slot name so native slices can still supply it.
-            return key, None, force_translucent
+            return _FaceTexture(tuple(visited), None, force_translucent)
         target, entry_force = entry
         force_translucent = force_translucent or entry_force
         if target.startswith("#"):
@@ -268,8 +273,8 @@ def _resolve_texture_ref(
                 raise ToolError(f"textures.{key} cannot point to bare '#'")
             key = next_key
             continue
-        ns, rel = _parse_resource_ref(target, context=f"textures.{key}")
-        return key, f"{ns}:{rel}", force_translucent
+        sprite = _parse_resource_ref(target, context=f"textures.{key}")
+        return _FaceTexture(tuple(visited), sprite, force_translucent)
 
 
 def _parse_json_uv(raw: Any, label: str) -> UV:
@@ -325,8 +330,8 @@ async def load_model_json_plan(
         raw_parent = doc.get("parent")
         if raw_parent is None:
             break
-        ns, rel = _parse_resource_ref(raw_parent, context=f"{current_path.name}.parent")
-        parent_id = f"{ns}:{rel}"
+        parent = _parse_resource_ref(raw_parent, context=f"{current_path.name}.parent")
+        parent_id = parent.full_id
         if parent_id in _NON_STATIC_PARENTS:
             raise ToolError(
                 f"Model '{resolved_model.name}' inherits non-static parent '{parent_id}'. "
@@ -337,7 +342,7 @@ async def load_model_json_plan(
         visited_parents.add(parent_id)
         parent_chain.append(parent_id)
 
-        disk_parent = _find_asset_in_roots(roots, ns, "models", rel, ".json")
+        disk_parent = _find_asset_in_roots(roots, parent, "models", ".json")
         if disk_parent is not None:
             current_path = disk_parent
             continue
@@ -349,7 +354,7 @@ async def load_model_json_plan(
             ))
             break
 
-        builtin = _builtin_vanilla_elements(parent_id)
+        builtin = _builtin_vanilla_elements(parent)
         if builtin is not None:
             builtin_elements, builtin_textures = builtin
             diagnostics.append(TextureDiagnostic(
@@ -398,9 +403,9 @@ async def load_model_json_plan(
         )
 
     compiled_elements: list[ModelElement] = []
-    texture_references: dict[str, str] = {}
-    pack_textures: dict[str, Path | None] = {}
-    slot_force_translucent: dict[str, bool] = {}
+    slot_sprites: dict[str, ParsedBlockId | None] = {}
+    owners: dict[ParsedBlockId, str] = {}
+    aliases: dict[str, str] = {}
 
     for index, elem in enumerate(raw_elements):
         label = f"elements[{index}]"
@@ -423,7 +428,7 @@ async def load_model_json_plan(
 
         uvs: dict[FaceDirection, UV] = {}
         turns: dict[FaceDirection, int] = {}
-        face_meta: dict[FaceDirection, tuple[str, bool, FaceDirection | None]] = {}
+        face_meta: dict[FaceDirection, tuple[_FaceTexture, bool, FaceDirection | None]] = {}
         for direction_key, face_obj in raw_faces.items():
             if direction_key not in _VALID_DIRECTIONS:
                 raise ToolError(f"{label}.faces contains unknown direction {direction_key!r}")
@@ -432,18 +437,9 @@ async def load_model_json_plan(
             direction: FaceDirection = direction_key  # type: ignore[assignment]
             face_label = f"{label}.faces.{direction}"
 
-            slot, resolved_ref, force_trans = _resolve_texture_ref(
+            texture = _resolve_texture_ref(
                 face_obj.get("texture"), merged_textures, face_label,
             )
-            if resolved_ref is not None:
-                if slot in texture_references and texture_references[slot] != resolved_ref:
-                    raise ToolError(f"Slot {slot!r} resolves to conflicting textures")
-                texture_references[slot] = resolved_ref
-                ns, rel = _parse_resource_ref(resolved_ref, context=f"textures.{slot}")
-                pack_textures[slot] = _find_asset_in_roots(roots, ns, "textures", rel, ".png")
-            else:
-                pack_textures.setdefault(slot, None)
-            slot_force_translucent[slot] = slot_force_translucent.get(slot, False) or force_trans
 
             if "uv" in face_obj and face_obj["uv"] is not None:
                 uvs[direction] = _parse_json_uv(face_obj["uv"], face_label)
@@ -462,16 +458,27 @@ async def load_model_json_plan(
                 raise ToolError(f"{face_label}.cullface must be a valid face direction")
             if "tintindex" in face_obj:
                 has_tint = True
-            face_meta[direction] = (slot, auto_uv, cullface)
+            face_meta[direction] = (texture, auto_uv, cullface)
 
         quads = build_element_quads(start, end, uvs, rotation=rotation, uv_rotations=turns, shade=shade)
         if not quads:
             continue
         faces: list[ModelFace] = []
         for quad in quads:
-            slot, auto_uv, cullface = face_meta[quad.direction]
-            faces.append(ModelFace(quad, slot, uvs[quad.direction], turns[quad.direction], cullface, auto_uv))
-        compiled_elements.append(ModelElement(start, end, rotation, faces))
+            texture, auto_uv, cullface = face_meta[quad.direction]
+            slot = texture.slot_chain[-1]
+            if texture.sprite is not None:
+                # One resource has one editable slice, even across different face render passes.
+                slot = owners.setdefault(texture.sprite, slot)
+            for name in texture.slot_chain:
+                if slot_sprites.setdefault(name, texture.sprite) != texture.sprite:
+                    raise ToolError(f"Slot {name!r} resolves to conflicting textures")
+                if name != slot:
+                    aliases[name] = slot
+            faces.append(ModelFace(
+                quad, slot, uvs[quad.direction], turns[quad.direction], cullface, auto_uv, texture.force_translucent,
+            ))
+        compiled_elements.append(ModelElement(index, start, end, rotation, faces))
 
     if not compiled_elements:
         raise ToolError(f"Model '{resolved_model.name}' produced no visible non-degenerate faces")
@@ -487,22 +494,7 @@ async def load_model_json_plan(
             message="Static preview uses orthographic block cameras and ignores model display transforms.",
         ))
 
-    slots = dict.fromkeys(face.slot for element in compiled_elements for face in element.faces)
-    supplied = textures or {}
-    unused = supplied.keys() - slots.keys()
-    if unused:
-        raise ToolError(f"Unused textures: {', '.join(sorted(unused))}. Model slots: {', '.join(slots)}")
-
-    bindings: Bindings = {}
-    for key in slots:
-        base = supplied.get(key, TextureSlotBinding())
-        if slot_force_translucent.get(key) and not base.force_translucent:
-            base = base.model_copy(update={"force_translucent": True})
-        bindings[key] = base
-
-    if "texture_object" not in version.verified and any(b.force_translucent for b in bindings.values()):
-        raise ToolError("force_translucent requires minecraft_version='26.1' or later. Omit it for ordinary glass.")
-
+    bindings, explicit_slots = resolve_slot_bindings(version, compiled_elements, textures or {}, aliases)
     return ModelPlan(
         version=version,
         preset=None,
@@ -512,8 +504,11 @@ async def load_model_json_plan(
         source_kind="model_json",
         model_path=resolved_model,
         parent_chain=tuple(parent_chain),
-        pack_textures=pack_textures,
-        texture_references=texture_references,
-        explicit_slots=frozenset(supplied),
+        pack_textures={
+            owner: _find_asset_in_roots(roots, sprite, "textures", ".png") for sprite, owner in owners.items()
+        },
+        texture_references={owner: sprite.full_id for sprite, owner in owners.items()},
+        slot_aliases=aliases,
+        explicit_slots=explicit_slots,
         model_diagnostics=tuple(diagnostics),
     )

@@ -318,12 +318,13 @@ def test_create_minecraft_model_end_to_end_with_uv_guide_and_existing_json(invok
     model_file = pack / "assets/demo/models/block/lantern.json"
     model_file.parent.mkdir(parents=True)
     model_file.write_text(json.dumps({
-        "textures": {"body": "demo:block/lantern_body", "cap": "demo:block/lantern_cap"},
+        "textures": {"body": "demo:block/lantern_body", "cap": "demo:block/lantern_cap", "rim": "demo:block/lantern_cap"},
         "elements": [
             {"from": [4, 0, 4], "to": [12, 10, 12],
              "faces": {"north": {"texture": "#body", "uv": [0, 0, 8, 10]}, "south": {"texture": "#body", "uv": [8, 0, 16, 10]}}},
             {"from": [5, 10, 5], "to": [11, 13, 11],
-             "faces": {"up": {"texture": "#cap", "uv": [0, 0, 6, 6]}}},
+             "faces": {"up": {"texture": "#cap", "uv": [0, 0, 6, 6]},
+                       "north": {"texture": "#rim", "uv": [0, 0, 6, 3]}}},
         ],
     }, indent=2), encoding="utf-8")
     model_before = digest(model_file)
@@ -341,6 +342,9 @@ def test_create_minecraft_model_end_to_end_with_uv_guide_and_existing_json(invok
     assert created["slots"]["body"] == {"x": 0, "y": 0, "width": 32, "height": 16}
     assert created["slots"]["cap"] == {"x": 32, "y": 0, "width": 16, "height": 16}
     assert set(created["imported_slots"]) == {"body", "cap"}
+    assert created["slot_aliases"] == {"rim": "cap"}
+    assert created["uv_mappings"]["cap"]["has_overlapping_uv"]
+    assert any(item["code"] == "non_square_texels" and item["slot"] == "body" for item in created["diagnostics"])
     assert created["uv_guide_layer"] == "uv_guide"
     assert created["first_image_layer"] == ["body", "base"]
 
@@ -355,17 +359,52 @@ def test_create_minecraft_model_end_to_end_with_uv_guide_and_existing_json(invok
     }])
     review_step = created_env["next"][1]["args"]
     reviewed = invoke(review_step["name"], **review_step["arguments"], envelope=True)
+    assert reviewed["data"]["slot_aliases"] == created["slot_aliases"]
+    assert reviewed["data"]["diagnostics"] == created["diagnostics"]
     assert reviewed["data"]["slots"]["cap"]["alpha"]["opaque"] == 256
     assert reviewed["data"]["slots"]["body"]["alpha"]["opaque"] == 512
 
     export_step = next(step for step in reviewed["next"] if step["args"].get("name") == "export_static_textures")
     export_args = dict(export_step["args"]["arguments"], dry_run=False)
+    assert export_args["slice_names"] == ["body", "cap"]
+    assert export_args["filenames"] == [body_png.name, cap_png.name]
     exported = invoke("export_static_textures", **export_args)
     assert exported["files"] == [str(cap_png)]
     assert digest(model_file) == model_before
     with Image.open(cap_png) as updated:
         assert updated.convert("RGBA").getpixel((0, 0)) == (255, 238, 34, 255)
         assert updated.convert("RGBA").getpixel((15, 15)) == (60, 70, 80, 255)
+
+
+def test_custom_beam_keeps_face_crops_from_project_through_published_json(invoke, tmp_path):
+    project = str(tmp_path / "beam.aseprite")
+    created = invoke(
+        "create_minecraft_model", filename=project, minecraft_version="1.21.11", uv_mode="auto_size",
+        elements=[{
+            "from": [2, 4, 6], "to": [14, 8, 9], "texture": "grain",
+            "faces": {"east": {"texture": "end"}, "west": {"texture": "end"},
+                      "north": {"rotation": 270}, "down": None},
+        }], envelope=True,
+    )
+    end_faces = created["data"]["uv_mappings"]["end"]["faces"]
+    assert {face["direction"] for face in end_faces} == {"east", "west"}
+    assert all(face["pixel_rect"] == {"x": 0, "y": 0, "width": 3, "height": 4} for face in end_faces)
+    invoke("draw_sprite_maps", filename=project, frame_index=1, maps=[
+        {"slice_name": slot, "layer_name": [slot, "base"], "rows": ["x" * 16] * 16, "palette": {"x": color}}
+        for slot, color in [("grain", "#925F3E"), ("end", "#BC8953")]
+    ])
+    review = created["next"][1]["args"]
+    reviewed = invoke(review["name"], **review["arguments"], envelope=True)
+    assert reviewed["data"]["diagnostics"] == []
+    publish = reviewed["next"][-1]["args"]
+    args = dict(publish["arguments"], block_id="demo:beam", output_directory=str(tmp_path / "pack"), dry_run=False)
+    saved = invoke(publish["name"], **args)
+    assert saved["minecraft_version"] == "1.21.11"
+    assert saved["uv_mappings"] == created["data"]["uv_mappings"]
+    faces = json.loads(Path(saved["model_file"]).read_text())["elements"][0]["faces"]
+    assert "down" not in faces
+    assert faces["north"] == {"texture": "#grain", "uv": [0, 0, 4, 12], "rotation": 270}
+    assert faces["east"] == {"texture": "#end", "uv": [0, 0, 3, 4]}
 
 
 def test_model_multi_slot_slices_pure_groups_export_and_sorted_slices(invoke, tmp_path):

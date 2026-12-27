@@ -337,6 +337,8 @@ def test_companion_skill_entrypoint_and_reference_links():
         "references/animation-and-spritesheets.md",
         "references/minecraft-textures.md",
         "references/minecraft-blocks.md",
+        "references/minecraft-models.md",
+        "references/minecraft-pixel-art.md",
         "references/static-textures.md",
     }
     actual_references = {f"references/{path.name}" for path in references_dir.glob("*.md")}

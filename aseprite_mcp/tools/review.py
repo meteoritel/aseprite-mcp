@@ -410,7 +410,10 @@ async def review_minecraft_model(
     panel_size: Annotated[StrictInt, Field(ge=32, le=512)] | None = None,
     backgrounds: ReviewBackgrounds | None = None, uv_overlay: bool = False, save_preview_to: str = "",
 ) -> ToolOutput[ModelReviewResult]:
-    """Preview a static Java block model with UV mappings, texel density checks, and Alpha blending.
+    """Preview a static Java block model with UV mappings, texel density, coplanar face checks and Alpha blending.
+
+    Use slot_aliases to find shared sprites. In uv_mappings, pixel_rect is slot-local and element_index
+    refers to the source elements array. Check diagnostics, including intentional shared surfaces.
 
     Args:
         filename: Native .aseprite/.ase (defaults to active unless model_path or per-slot png_path reads PNGs directly) or a static PNG.
@@ -419,7 +422,7 @@ async def review_minecraft_model(
         model_path: Existing static Java block model .json to load with parent and #texture resolution (read-only).
         resource_roots: Optional local resource root directories (containing assets/) searched in order for parents and PNGs.
         textures: Optional slot settings (slice_name, group, or standalone png_path). Untouched slots on model_path fall back to pack PNGs.
-        uv_mode: Project by block position (default), fit local size from UV zero, or stretch the whole sprite. Ignored for explicit UVs in model_path.
+        uv_mode: Project by block position (default), fit local size from UV zero, or stretch the whole sprite. Existing JSON keeps Java UVs.
         minecraft_version: Java release, default 1.21.1. Multi-axis rotation needs 1.21.11+, force_translucent 26.1+.
         views: Camera views: orthographic faces (north/south/east/west/up/down) or 3D corners (se_above, sw_above, ne_above, nw_above, se_below, sw_below, ne_below, nw_below).
         include_default_corners: Prepend the default SE/above and NW/below corners before views (default True). Set False with views (e.g. ['ne_above', 'north']) for custom camera sets.

@@ -1,6 +1,6 @@
 ---
 name: aseprite-mcp-use
-description: Author, edit, inspect, and export pixel art, animations, spritesheets, GIFs, UI atlases, contact sheets, and Minecraft textures, GUI sprites, 3D blocks, and plants/crops via the Aseprite MCP server. Use for .aseprite/.ase projects, localized pixel patches, and Aseprite-based inspection of reference PNG/BMP/WebP files. Scope to Aseprite MCP pixel-art workflows rather than general image conversion or developing this server.
+description: Author, edit, inspect, and export pixel art, animations, spritesheets, GIFs, UI atlases, and contact sheets with Aseprite MCP. Use for Minecraft pixel art, static Java block JSON modeling, face UV mapping, texture packs, plants, items and GUI sprites. Also covers .aseprite/.ase edits and read-only raster references. Excludes general image conversion and server development.
 ---
 
 # Aseprite MCP Workflow
@@ -15,8 +15,10 @@ description: Author, edit, inspect, and export pixel art, animations, spriteshee
 | Compare assets | `review_contact_sheet` with one of `filenames`, `frame_indices` or `slice_names`. See [contact sheets](references/pixel-art-craft.md#contact-sheets). |
 | Merge projects, copy frames or animate | [Animation and spritesheets](references/animation-and-spritesheets.md) |
 | Update PNGs from frames, slices or block slots | [Static textures](references/static-textures.md) |
+| Draw or critique any Minecraft asset | [Minecraft pixel art](references/minecraft-pixel-art.md) for shared style, materials and use-specific checks. For a format-only operation go straight to its reference below. |
+| Design a static Java block, map UVs, texture glass or inspect existing model JSON | [Static block models and UVs](references/minecraft-models.md) |
+| Create an opaque full cube, review tiled walls or deliver plant growth stages | [Minecraft blocks and plants](references/minecraft-blocks.md) |
 | Make Minecraft items, armor, GUI sprites or animated strips | [Minecraft textures](references/minecraft-textures.md) |
-| Author or review static Minecraft block models, UV maps, glass, cubes or plants in 3D and export assets | [Minecraft blocks and plants](references/minecraft-blocks.md) |
 
 ## Tool calls
 

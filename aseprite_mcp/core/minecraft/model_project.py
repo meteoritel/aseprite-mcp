@@ -14,8 +14,9 @@ from ..concurrency import reserve_artifacts
 from ..contracts import LayerGroupSpec, Region
 from ..editing import compile_canvas_layers, parse_palette_colors
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
+from ..static_textures import TextureDiagnostic
 from .custom_block import (
-    Elements, ModelPlan, ModelPreset, SlotUvSummary, build_uv_mappings, plan_model,
+    Elements, ModelPlan, ModelPreset, SlotUvSummary, build_uv_mappings, collect_model_diagnostics, plan_model,
 )
 from .custom_block_render import render_uv_guide_image
 from .geometry import UVMode
@@ -30,6 +31,7 @@ class ModelProjectPlan:
     height: int
     slots: dict[str, Region]
     uv_mappings: dict[str, SlotUvSummary]
+    diagnostics: list[TextureDiagnostic]
     imported_slots: dict[str, str]
     imported_images: dict[str, Image.Image]
     uv_guide_layer: str | None
@@ -106,6 +108,7 @@ async def plan_model_project(
         height=max_height,
         slots=slots,
         uv_mappings=uv_mappings,
+        diagnostics=collect_model_diagnostics(plan, uv_mappings),
         imported_slots=imported_slots,
         imported_images=imported_images,
         uv_guide_layer=guide_name,

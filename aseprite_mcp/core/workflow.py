@@ -17,6 +17,8 @@ from .state import resolve_filename, resolve_path
 
 if TYPE_CHECKING:
     from .frame_review import EditReview, FrameReview, ReviewFailure
+    from ..tools.canvas import ModelCanvas
+    from ..tools.review import ModelReviewResult
 
 
 def _next_step(
@@ -164,6 +166,25 @@ def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
     return steps or [_next_step("review_frame", when="review the sampled artwork in context", args=target)]
 
 
+def _model_shape(arguments: Mapping[str, Any], data: ModelCanvas | ModelReviewResult) -> dict[str, Any]:
+    """Carry the reviewed geometry through the workflow independently of the active project."""
+    shape: dict[str, Any] = {"minecraft_version": data.minecraft_version}
+    if data.model_path is not None:
+        shape["model_path"] = data.model_path
+        if arguments["resource_roots"]:
+            shape["resource_roots"] = list(arguments["resource_roots"])
+        return shape
+
+    shape["uv_mode"] = data.uv_mode
+    if data.preset is not None:
+        shape["preset"] = data.preset
+    else:
+        shape["elements"] = [
+            box.model_dump(mode="json", by_alias=True, exclude_defaults=True) for box in arguments["elements"]
+        ]
+    return shape
+
+
 def build_next_steps(
     tool_name: str, *, arguments: Mapping[str, Any], data: Any,
 ) -> list[NextStep]:
@@ -191,26 +212,10 @@ def build_next_steps(
 
     if tool_name == "create_minecraft_model":
         slot = next(iter(data.slots))
-        review_args: dict[str, Any] = {
-            "filename": data.filename,
-            "minecraft_version": data.minecraft_version,
-            "uv_overlay": True,
-        }
-        if data.model_path is not None:
-            review_args["model_path"] = data.model_path
-            if arguments.get("resource_roots"):
-                review_args["resource_roots"] = list(arguments["resource_roots"])
-        elif data.preset is not None:
-            review_args["preset"] = data.preset
-            review_args["uv_mode"] = data.uv_mode
-        else:
-            review_args["elements"] = [
-                box.model_dump(mode="json", by_alias=True, exclude_defaults=True) for box in arguments["elements"]
-            ]
-            review_args["uv_mode"] = data.uv_mode
+        review_args = {**_model_shape(arguments, data), "filename": data.filename, "uv_overlay": True}
         return [
             _edit_target_next(data.filename, 1, [slot, "base"], stored_colors=arguments.get("palette"), slice_name=slot),
-            _next_step("review_minecraft_model", when="inspect 3D faces and 2D UV overlays after editing",
+            _next_step("review_minecraft_model", when="check the blockout, then inspect mapped textures against the UV overlay",
                        args=review_args),
         ]
 
@@ -312,7 +317,7 @@ def build_next_steps(
     if tool_name == "review_minecraft_model":
         steps = []
         warning = next(
-            (item for item in data.diagnostics if item.level == "warning" and item.slot in data.slots),
+            (item for item in data.diagnostics if item.code == "render_layer_mismatch"),
             None,
         )
         if warning is not None:
@@ -324,35 +329,31 @@ def build_next_steps(
                     args={"filename": inspect_file, "frame_index": 1, "region": slot.region.model_dump()},
                 ))
 
-        if data.model_path is not None:
-            again_args: dict[str, Any] = {
-                "model_path": data.model_path,
-                "minecraft_version": data.minecraft_version,
-                "views": arguments["views"] or [],
-                "backgrounds": data.backgrounds,
+        shape = _model_shape(arguments, data)
+        base = shape.copy()
+        if data.filename != data.model_path and (arguments["filename"] or data.source_kind == "native"):
+            base["filename"] = data.filename
+        if arguments["textures"]:
+            base["textures"] = {
+                name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
             }
-            if data.source_kind != "pack":
-                again_args["filename"] = data.filename
-            if arguments.get("resource_roots"):
-                again_args["resource_roots"] = list(arguments["resource_roots"])
-            if arguments.get("uv_overlay"):
-                again_args["uv_overlay"] = True
-            if arguments.get("include_default_corners") is False:
-                again_args["include_default_corners"] = False
-            if arguments.get("bare"):
-                again_args["bare"] = True
-            if arguments.get("panel_size") is not None:
-                again_args["panel_size"] = arguments["panel_size"]
-            if arguments["textures"]:
-                again_args["textures"] = {
-                    name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
-                }
-            steps.append(_next_step("review_minecraft_model", when="compare the model after edits", args=again_args))
+        again = {**base, "views": arguments["views"] or [], "backgrounds": data.backgrounds}
+        if arguments["uv_overlay"]:
+            again["uv_overlay"] = True
+        if not arguments["include_default_corners"]:
+            again["include_default_corners"] = False
+        if arguments["bare"]:
+            again["bare"] = True
+        if arguments["panel_size"] is not None:
+            again["panel_size"] = arguments["panel_size"]
+        steps.append(_next_step("review_minecraft_model", when="compare the model after edits", args=again))
 
+        if data.model_path is not None:
             if data.source_kind == "native":
                 by_dir: dict[str, list[tuple[str | None, str]]] = {}
                 for slot in data.slots.values():
-                    if slot.source != "native" or not slot.texture_file:
+                    # Static slice delivery samples the visible composite, never an isolated group.
+                    if slot.source != "native" or not slot.texture_file or slot.group is not None:
                         continue
                     target = Path(slot.texture_file)
                     by_dir.setdefault(str(target.parent), []).append((slot.slice_name, target.name))
@@ -384,52 +385,18 @@ def build_next_steps(
                             },
                         ))
             elif data.source_kind == "pack":
-                init_args: dict[str, Any] = {
-                    "model_path": data.model_path,
-                    "minecraft_version": data.minecraft_version,
-                }
-                if arguments.get("resource_roots"):
-                    init_args["resource_roots"] = list(arguments["resource_roots"])
                 steps.append(_next_step(
                     "create_minecraft_model",
                     when="create an editable layered project from this model with named slices, imported PNGs and a hidden UV guide",
-                    args=init_args,
+                    args=shape,
                     missing=("filename",),
                 ))
             return steps
 
-        all_slot_pngs = bool(arguments["textures"]) and all(
-            binding.png_path is not None for binding in arguments["textures"].values()
-        )
-        base: dict[str, Any] = {
-            "minecraft_version": data.minecraft_version, "uv_mode": data.uv_mode,
-        }
-        if arguments["filename"] or not all_slot_pngs:
-            base["filename"] = data.filename
-        if data.preset:
-            base["preset"] = data.preset
-        else:
-            base["elements"] = [
-                box.model_dump(mode="json", by_alias=True, exclude_defaults=True) for box in arguments["elements"]
-            ]
-        if arguments["textures"]:
-            base["textures"] = {
-                name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
-            }
-        again_extra: dict[str, Any] = {"views": arguments["views"] or [], "backgrounds": data.backgrounds}
-        if arguments.get("uv_overlay"):
-            again_extra["uv_overlay"] = True
-        if arguments.get("include_default_corners") is False:
-            again_extra["include_default_corners"] = False
-        if arguments.get("bare"):
-            again_extra["bare"] = True
-        if arguments.get("panel_size") is not None:
-            again_extra["panel_size"] = arguments["panel_size"]
-        steps.extend([
-            _next_step("review_minecraft_model", when="compare the model after edits", args={**base, **again_extra}),
-            _next_step("export_minecraft_model", when="preview model, textures and blockstate before writing",
-                       args={**base, "dry_run": True}, missing=("block_id", "output_directory")),
-        ])
+        steps.append(_next_step(
+            "export_minecraft_model", when="preview model, textures and blockstate before writing",
+            args={**base, "dry_run": True}, missing=("block_id", "output_directory"),
+        ))
         return steps
 
     if tool_name == "review_minecraft_block":

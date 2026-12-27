@@ -15,6 +15,7 @@ pytestmark = pytest.mark.contract
 
 CHINESE_INTENTS = {
     "预览玻璃": "review_minecraft_model",
+    "共面重叠": "review_minecraft_model",
     "导出非完整方块": "export_minecraft_model",
     "导出半透明玻璃": "export_minecraft_model",
     "导出第一帧": "export_frame",
@@ -792,6 +793,9 @@ def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tm
     assert payload["data"]["diagnostics"][0]["code"] == "render_layer_mismatch"
     assert [p["kind"] for p in payload["data"]["previews"]] == ["views", "uv_overlay"]
     assert payload["data"]["uv_mappings"]["all"]["width"] == 4
+    north = next(face for face in payload["data"]["uv_mappings"]["all"]["faces"] if face["direction"] == "north")
+    assert north["uv"] == [0, 0, 16, 14]
+    assert north["texel_aspect_ratio"] == 1
     inspect, again, publish = payload["next"]
     assert inspect["tool"] == "review_frame"
     assert again["args"]["arguments"]["elements"] == elements
@@ -804,6 +808,28 @@ def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tm
     assert not result["isError"], result
     validate(result["structuredContent"], export["outputSchema"])
     assert result["structuredContent"]["data"]["dry_run"]
+
+
+def test_model_review_keeps_png_override_separate_from_json_source(discovery_session, tmp_path):
+    model_path = tmp_path / "sign.json"
+    model_path.write_text(json.dumps({
+        "textures": {"main": "demo:block/sign", "plate": "#main"},
+        "elements": [{"from": [0, 0, 7], "to": [16, 8, 9], "faces": {"north": {"texture": "#plate"}}}],
+    }), encoding="utf-8")
+    png = tmp_path / "replacement.png"
+    Image.new("RGBA", (16, 16), (100, 100, 100, 128)).save(png)
+    textures = {"plate": {"png_path": str(png), "render_layer": "solid"}}
+    reply = call(*discovery_session, "call_tool", {
+        "name": "review_minecraft_model",
+        "arguments": {"model_path": str(model_path), "textures": textures, "views": ["north"], "bare": True},
+    })
+    assert not reply["isError"], reply
+    inspect, again = reply["structuredContent"]["next"]
+    assert inspect["args"]["filename"] == str(png)
+    replay = again["args"]["arguments"]
+    assert "filename" not in replay
+    assert replay["model_path"] == str(model_path) and replay["textures"] == textures
+    assert replay["bare"] and replay["views"] == ["north"]
 
 
 def test_pure_png_export_tools_share_png_encoding_contract(search, discovery_session):

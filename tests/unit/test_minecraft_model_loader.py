@@ -9,6 +9,7 @@ from PIL import Image
 import pytest
 
 from aseprite_mcp.core.contracts import Region
+from aseprite_mcp.core.minecraft.custom_block import TextureSlotBinding
 from aseprite_mcp.core.minecraft.model_loader import infer_resource_root, load_model_json_plan
 from aseprite_mcp.core.minecraft.model_project import build_model_canvas_request, plan_model_project
 from aseprite_mcp.tools.review import review_minecraft_model
@@ -74,6 +75,8 @@ def test_model_loader_parent_inheritance_variable_chains_and_rectangular_uv_mapp
     assert report.model_path == str(child_json.resolve())
     assert report.parent_chain == ["demo:block/pot_base"]
     assert set(report.slots) == {"body", "top"}
+    assert report.slot_aliases == {"side": "body"}
+    assert report.texture_references["body"] == "demo:block/wet_pot_atlas"
     assert report.slots["body"].source == "pack"
     assert report.slots["body"].texture_file == str(body_png.resolve())
     assert report.slots["body"].region == Region(width=32, height=16)
@@ -105,6 +108,44 @@ def test_model_loader_parent_inheritance_variable_chains_and_rectangular_uv_mapp
     assert (tmp_path / "pot_preview-uv.png").is_file()
     with Image.open(BytesIO(reviewed.pngs[-1])) as uv_sheet:
         assert uv_sheet.width > 0 and uv_sheet.height > 0
+
+
+def test_shared_sprite_binding_preserves_each_face_render_pass_and_json_index(tmp_path):
+    model_json = _write_json(tmp_path / "assets/demo/models/block/screen.json", {
+        "textures": {
+            "front": "demo:block/screen",
+            "back": {"sprite": "demo:block/screen", "force_translucent": True},
+        },
+        "elements": [
+            {"from": [0, 0, 0], "to": [8, 8, 8], "faces": {}},
+            {"from": [2, 3, 8], "to": [14, 7, 8], "faces": {
+                "north": {"texture": "#front", "rotation": 90},
+                "south": {"texture": "#back"},
+            }},
+        ],
+    })
+    alias_binding = TextureSlotBinding(slice_name="screen")
+    plan = run(load_model_json_plan(str(model_json), minecraft_version="26.1", textures={"back": alias_binding}))
+    assert plan.slot_aliases == {"back": "front"}
+    assert plan.bindings == {"front": alias_binding}
+    assert plan.explicit_slots == {"front"}
+    sheet, = plan.elements
+    assert sheet.index == 1
+    north, south = sheet.faces
+    assert north.slot == south.slot == "front"
+    assert north.uv == (2, 9, 14, 13)  # Implicit UVs in existing JSON follow Java projection.
+    assert not plan.forces_translucency(north) and plan.forces_translucency(south)
+
+
+def test_unbound_variable_rejects_conflicting_alias_bindings_before_pack_lookup(tmp_path):
+    model_json = _write_json(tmp_path / "template.json", {
+        "textures": {"top": "#wood"},
+        "elements": [{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"up": {"texture": "#top"}}}],
+    })
+    with pytest.raises(ToolError, match="Conflicting bindings for shared sprite slot 'wood'"):
+        run(load_model_json_plan(str(model_json), minecraft_version="1.21.1", textures={
+            "wood": TextureSlotBinding(slice_name="side"), "top": TextureSlotBinding(slice_name="end"),
+        }))
 
 
 def test_model_loader_builtin_vanilla_parent_and_cache_invalidation(tmp_path):

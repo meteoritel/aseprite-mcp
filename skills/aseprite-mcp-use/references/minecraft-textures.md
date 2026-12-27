@@ -1,39 +1,13 @@
-# Minecraft Java Edition items, armor and GUI
+# Minecraft Java Edition items, armor, animated strips and GUI
 
-For cube nets or crop growth stages see [Blocks and plants](minecraft-blocks.md). For PNG-only updates see [Static textures](static-textures.md).
+For drawing decisions use [Minecraft pixel art](minecraft-pixel-art.md). Route [static model JSON and UV work](minecraft-models.md), [cube nets and plant growth stages](minecraft-blocks.md) and [PNG-only updates](static-textures.md) by the intended deliverable.
 
-## Disambiguate Deliverable Scope First
+## Identify the target before laying out armor
 
-When a request asks for a **Minecraft armor or equipment set**, confirm which resource-pack artifact is needed before initializing the canvas:
+An equipment set can mean inventory icons, worn textures, or both. Use the supplied target and pack layout. Clarify if the choice is unresolved and changes the canvas.
 
-- **Inventory item icons (`16x16`)**: `textures/item/<piece>.png` (helmet, chestplate, leggings, boots icons displayed in hotbar/inventory).
-- **Worn entity armor maps (`64x32`)**: `textures/models/armor/<name>_layer_1.png` (helmet, chestplate, boots) and `<name>_layer_2.png` (leggings) UV-mapped onto the player armor model.
-
-## JAPPA Style & Resolution Guidelines
-
-### `16x16` Item Icons & Standard Blocks
-
-- **Vanilla 1× side-by-side calibration**: Compare against a same-version, same-use vanilla texture at `scale=1` over `mc_hud` and `mc_slot` backgrounds to check silhouette footprint, major value shapes, and contrast against neighboring pack assets.
-
-Requires an existing item `.aseprite` project and vanilla reference PNG:
-
-**Example (`review_contact_sheet`)**:
-
-```json
-{"filenames": ["D:/art/item.aseprite", "D:/art/vanilla_ref.png"], "scale": 1, "backgrounds": ["mc_hud", "mc_slot"]}
-```
-
-- **Soft color density reference**: Start with roughly up to 8 visible colors for a standalone `16x16` item icon, up to 16 for a standard block face, or 16–28 for a `32x32` asset. Confirm each color separates two planes at 1×.
-- **Margins & lighting**: Leave 1–2px transparent breathing room around `16x16` item icons unless the item deliberately extends to corners (e.g., long swords/tools). Anchor primary icon light from top-left and apply selective colored outlines (darker/cooler than adjacent fill) instead of uniform heavy `#000000` borders.
-- **Material cues & multi-material layering**:
-  - **Fur / plush / cloth**: Break rigid straight contour runs with 1px stepped notches and soft cool-tinted shadow transitions (`generate_color_ramp` with default `tone_mode="cool_shadow"`).
-  - **Metal / gem / glass**: Use crisp specular highlights and higher value contrast between midtone and highlight steps.
-  - **Wood / stone**: Follow directional grain clusters; reserve Bayer dithering (`apply_dither_pattern`) for larger surfaces or tightly scoped regions so small icons stay crisp.
-  - **Multi-material items (e.g., tools, pots, trims)**: Organize distinct materials in separate layer groups (e.g., `wood`, `metal`, `accents`) via `create_canvas(layer_groups=...)`, assign each material its own ramp from `generate_color_ramp`, and keep specular touches on a separate layer so later material swaps only call `recolor_by_luminance` on the target material layer without altering neighboring parts.
-
-### `32x32+` Textures & GUI Surfaces
-
-- Block broad silhouettes and borders with `draw_geometry` (polygon or path) or `draw_bevel_panel`, add gradients/dither for surface variation, and finish edges with localized `draw_sprite_maps` edits.
+- Inventory icons commonly use separate 16×16 images under `textures/item/`. A set can share one editable slice project.
+- Worn armor follows the target model's UV template. Match the version's actual paths, layers and resolution. A pack using `textures/models/armor/<name>_layer_1.png` and `_layer_2.png` typically uses 64×32 maps for helmet/chestplate/boots and leggings respectively. Keep each template's padding and examine seams on the wearer.
 
 ## Single-Canvas Item/Armor Set Workflow (Slices + `layer_groups`)
 
@@ -49,8 +23,8 @@ Creates a new `16x64` grouped armor-set project:
 {"width": 16, "height": 64, "filename": "D:/art/cat_set.aseprite", "layer_groups": [{"name": "helmet", "layers": ["base", "shade", "highlight", "accents", "outline"]}, {"name": "chestplate", "layers": ["base", "shade", "highlight", "accents", "outline"]}, {"name": "leggings", "layers": ["base", "shade", "highlight", "accents", "outline"]}, {"name": "boots", "layers": ["base", "shade", "highlight", "accents", "outline"]}], "palette": ["#1E1428", "#6DC2CA", "#DEEED6"]}
 ```
 
-2. **Draw with slice offsets or `slice_name`**: Target explicit group paths (`["chestplate", "base"]`) with `y` offsets (`0`, `16`, `32`, `48` for `16x64`), or define named slices first (Step 3) and pass `slice_name` to `draw_sprite_maps` (`maps[].slice_name`), `draw_geometry`, `outline_cel`, and `drop_shadow` to work in slice-local coordinates and clip edits inside each `16x16` cell. Keep layer FX scoped to single-piece group layers so neighboring slices stay untouched.
-3. **Define named slices**: Run `call_tool` -> `create_slice` for each region (`cat_helmet` at `y=0`, `cat_chestplate` at `y=16`, `cat_leggings` at `y=32`, `cat_boots` at `y=48`, each `16x16`).
+2. Define fixed slices with `create_slice` for each 16×16 cell, with `cat_helmet` at `y=0`, `cat_chestplate` at `y=16`, `cat_leggings` at `y=32` and `cat_boots` at `y=48`.
+3. Draw with the group path and slice together, e.g. `layer_name=["chestplate","base"]` and `slice_name="cat_chestplate"` inside a map. Coordinates start at the slice origin. Keep layer effects scoped to the same piece.
 4. **Compare whole canvas & side-by-side slices**: Run `review_frame` (`frame_index=1`, `grid_mode="none"`) on the full `16x64` sheet, or compare slices side-by-side with `review_contact_sheet` (`filename`, `slice_names`, `backgrounds=["mc_hud", "mc_slot", "mc_dark", "checker"]`).
 5. Use `export_slices_to_minecraft` for named item PNGs with empty sidecars. Use `export_slice_project` to extract an editable layered project with the full slice padding.
 
@@ -97,6 +71,7 @@ Use [publication options](static-textures.md#publication-options) to check confl
 | Lowercase item slices | `export_slices_to_minecraft` | Texture folder, one PNG per slice |
 | GUI sprites | `export_minecraft_gui_sprites` | `textures/gui/sprites` |
 | Cube or plant with model and blockstate | [Block and plant exporters](minecraft-blocks.md) | Resource root containing `assets/` |
+| Static custom boxes and glass | [Model exporter](minecraft-models.md#deliver-the-reviewed-assets) | Resource root containing `assets/` |
 
 For a strip, select `tag_name` or omit selectors for the full timeline. Use positive multiples of 50 ms for frame durations. The exporter writes the frames vertically and records playback order and ticks in `.png.mcmeta`. Indexed strips share one palette. Use `review_frame` for a magnified view.
 

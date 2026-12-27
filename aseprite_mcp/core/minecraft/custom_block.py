@@ -1,6 +1,7 @@
 """Compile Java model presets, custom boxes, and static JSON models into shared faces."""
 
 from dataclasses import dataclass, field
+from itertools import combinations
 import math
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -13,6 +14,7 @@ from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS
 from .geometry import (
     UV, UVMode, FaceDirection, Quad, Rotation, Vec3, automatic_uv, boundary_face, build_element_quads,
+    coplanar_overlap,
 )
 from .version import MinecraftRelease, resolve_minecraft_version
 
@@ -126,10 +128,12 @@ class ModelFace:
     rotation: int
     cullface: FaceDirection | None
     auto_uv: bool
+    force_translucent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class ModelElement:
+    index: int
     start: Vec3
     end: Vec3
     rotation: Rotation | None
@@ -148,8 +152,12 @@ class ModelPlan:
     parent_chain: tuple[str, ...] = ()
     pack_textures: dict[str, Path | None] = field(default_factory=dict)
     texture_references: dict[str, str] = field(default_factory=dict)
+    slot_aliases: dict[str, str] = field(default_factory=dict)
     explicit_slots: frozenset[str] = field(default_factory=frozenset)
     model_diagnostics: tuple[TextureDiagnostic, ...] = ()
+
+    def forces_translucency(self, face: ModelFace) -> bool:
+        return face.force_translucent or self.bindings[face.slot].force_translucent
 
 
 _NON_SQUARE_TEXEL_THRESHOLD = 1.25
@@ -160,6 +168,7 @@ _SUBPIXEL_UV_EPSILON = 1e-4
 class FaceUvMapping(ContractModel):
     element_index: int
     direction: FaceDirection
+    cullface: FaceDirection | None
     uv: tuple[float, float, float, float]
     pixel_rect: Region
     rotation: int
@@ -196,10 +205,12 @@ def uv_to_pixel_rect(uv: UV, width: int, height: int) -> Region:
 
 
 def _uv_boxes_overlap(first: UV, second: UV) -> bool:
-    eps = 1e-6
-    au0, av0, au1, av1 = min(first[0], first[2]), min(first[1], first[3]), max(first[0], first[2]), max(first[1], first[3])
-    bu0, bv0, bu1, bv1 = min(second[0], second[2]), min(second[1], second[3]), max(second[0], second[2]), max(second[1], second[3])
-    return au0 < bu1 - eps and au1 > bu0 + eps and av0 < bv1 - eps and av1 > bv0 + eps
+    for axis in (0, 1):
+        a0, a1 = sorted(first[axis::2])
+        b0, b1 = sorted(second[axis::2])
+        if min(a1, b1) - max(a0, b0) <= 1e-6:
+            return False
+    return True
 
 
 def build_uv_mappings(
@@ -207,7 +218,7 @@ def build_uv_mappings(
 ) -> dict[str, SlotUvSummary]:
     """Project compiled model faces onto each slot's pixel coordinates, texel density, and UV overlap flags."""
     per_slot: dict[str, list[FaceUvMapping]] = {slot: [] for slot in slot_sizes}
-    for element_index, element in enumerate(elements):
+    for element in elements:
         for face in element.faces:
             width, height = slot_sizes[face.slot]
             u1, v1, u2, v2 = face.uv
@@ -228,8 +239,9 @@ def build_uv_mappings(
                 else None
             )
             per_slot[face.slot].append(FaceUvMapping(
-                element_index=element_index,
+                element_index=element.index,
                 direction=face.quad.direction,
+                cullface=face.cullface,
                 uv=face.uv,
                 pixel_rect=uv_to_pixel_rect(face.uv, width, height),
                 rotation=face.rotation,
@@ -248,11 +260,7 @@ def build_uv_mappings(
     summaries: dict[str, SlotUvSummary] = {}
     for slot, (width, height) in slot_sizes.items():
         faces = per_slot[slot]
-        overlapping = any(
-            _uv_boxes_overlap(faces[i].uv, faces[j].uv)
-            for i in range(len(faces))
-            for j in range(i + 1, len(faces))
-        )
+        overlapping = any(_uv_boxes_overlap(a.uv, b.uv) for a, b in combinations(faces, 2))
         mirrored = any(face.mirrored_x or face.mirrored_y for face in faces)
         summaries[slot] = SlotUvSummary(
             width=width,
@@ -270,12 +278,48 @@ def _has_subpixel_uv(face: FaceUvMapping, width: int, height: int) -> bool:
     return any(abs(value - round(value)) > _SUBPIXEL_UV_EPSILON for value in coords)
 
 
-def collect_uv_diagnostics(uv_mappings: dict[str, SlotUvSummary]) -> list[TextureDiagnostic]:
-    """Detect stretched non-square texels, mixed cross-face texel density, and fractional pixel UVs."""
-    findings: list[TextureDiagnostic] = []
+def _coplanar_diagnostics(elements: list[ModelElement]) -> list[TextureDiagnostic]:
+    planes: dict[tuple[float, ...], list[tuple[int, Quad]]] = {}
+    for element in elements:
+        for face in element.faces:
+            planes.setdefault(face.quad.oriented_plane, []).append((element.index, face.quad))
+
+    findings = []
+    for surfaces in planes.values():
+        for (i, a), (j, b) in combinations(surfaces, 2):
+            if not coplanar_overlap(a, b):
+                continue
+            findings.append(TextureDiagnostic(
+                level="info", code="coplanar_faces", slot="model",
+                message=(
+                    f"Same-facing overlap on this plane, first on "
+                    f"elements[{i}].{a.direction} and elements[{j}].{b.direction}. "
+                    "Check for intentional overlays or z-fighting."
+                ),
+            ))
+            break
+    return findings
+
+
+def collect_model_diagnostics(
+    plan: ModelPlan, uv_mappings: dict[str, SlotUvSummary],
+) -> list[TextureDiagnostic]:
+    """Check the same transformed geometry and sampling footprints before painting and at delivery."""
+    findings = [*plan.model_diagnostics, *_coplanar_diagnostics(plan.elements)]
     density_samples: list[tuple[float, str, FaceUvMapping]] = []
 
     for slot_name, summary in uv_mappings.items():
+        collapsed = [face for face in summary.faces if face.texel_aspect_ratio is None]
+        if collapsed:
+            first_face = collapsed[0]
+            findings.append(TextureDiagnostic(
+                level="warning", code="collapsed_uv", slot=slot_name,
+                message=(
+                    f"{len(collapsed)} face(s) sample a zero-width or zero-height UV region "
+                    f"(first: elements[{first_face.element_index}].{first_face.direction}). "
+                    "Check whether constant sampling is intentional."
+                ),
+            ))
         non_square = [
             face for face in summary.faces
             if face.texel_aspect_ratio is not None and face.texel_aspect_ratio > _NON_SQUARE_TEXEL_THRESHOLD
@@ -333,7 +377,7 @@ def collect_uv_diagnostics(uv_mappings: dict[str, SlotUvSummary]) -> list[Textur
     return findings
 
 
-def _compile_box(box: ModelElementSpec, mode: UVMode, version: MinecraftRelease) -> ModelElement:
+def _compile_box(index: int, box: ModelElementSpec, mode: UVMode, version: MinecraftRelease) -> ModelElement:
     rotation = box.rotation.resolve(box.start, box.to, version) if box.rotation else None
     overrides = {}
     uvs = {}
@@ -342,7 +386,9 @@ def _compile_box(box: ModelElementSpec, mode: UVMode, version: MinecraftRelease)
         if override is None:
             continue
         overrides[direction] = override
-        uvs[direction] = override.uv or automatic_uv(box.start, box.to, direction, mode)
+        uvs[direction] = override.uv or automatic_uv(
+            box.start, box.to, direction, mode, rotation=override.rotation,
+        )
     turns = {key: face.rotation for key, face in overrides.items()}
     quads = build_element_quads(box.start, box.to, uvs, rotation=rotation, uv_rotations=turns, shade=True)
     if not quads:
@@ -354,7 +400,31 @@ def _compile_box(box: ModelElementSpec, mode: UVMode, version: MinecraftRelease)
             quad, override.texture or box.texture, uvs[quad.direction], override.rotation,
             boundary_face(quad, rotation) if override.cull else None, override.uv is None,
         ))
-    return ModelElement(box.start, box.to, rotation, faces)
+    return ModelElement(index, box.start, box.to, rotation, faces)
+
+
+def resolve_slot_bindings(
+    version: MinecraftRelease, elements: list[ModelElement], supplied: Bindings, aliases: dict[str, str],
+) -> tuple[Bindings, frozenset[str]]:
+    """Bind each editable sprite once, retaining face-specific render passes from Java models."""
+    slots = dict.fromkeys(face.slot for element in elements for face in element.faces)
+    unused = supplied.keys() - slots.keys() - aliases.keys()
+    if unused:
+        raise ToolError(f"Unused textures: {', '.join(sorted(unused))}. Model slots: {', '.join(slots)}")
+
+    overrides: Bindings = {}
+    for name, binding in supplied.items():
+        slot = aliases.get(name, name)
+        if slot in overrides and overrides[slot] != binding:
+            raise ToolError(f"Conflicting bindings for shared sprite slot '{slot}'. Bind '{slot}' once.")
+        overrides[slot] = binding
+    if "texture_object" not in version.verified and (
+        any(binding.force_translucent for binding in overrides.values())
+        or any(face.force_translucent for element in elements for face in element.faces)
+    ):
+        raise ToolError("force_translucent requires minecraft_version='26.1' or later. Omit it for ordinary glass.")
+    bindings = {key: overrides.get(key, TextureSlotBinding()) for key in slots}
+    return bindings, frozenset(overrides)
 
 
 def plan_model(
@@ -367,17 +437,10 @@ def plan_model(
     compiled = []
     for index, box in enumerate(boxes):
         try:
-            compiled.append(_compile_box(box, uv_mode, version))
+            compiled.append(_compile_box(index, box, uv_mode, version))
         except (ValueError, ToolError) as exc:
             raise ToolError(f"elements[{index}]: {exc}") from exc
-    slots = dict.fromkeys(face.slot for element in compiled for face in element.faces)
-    supplied = textures or {}
-    unused = supplied.keys() - slots.keys()
-    if unused:
-        raise ToolError(f"Unused textures: {', '.join(sorted(unused))}. Model slots: {', '.join(slots)}")
-    bindings = {key: supplied.get(key, TextureSlotBinding()) for key in slots}
-    if "texture_object" not in version.verified and any(b.force_translucent for b in bindings.values()):
-        raise ToolError("force_translucent requires minecraft_version='26.1' or later. Omit it for ordinary glass.")
+    bindings, explicit_slots = resolve_slot_bindings(version, compiled, textures or {}, aliases={})
     return ModelPlan(
         version=version,
         preset=selected,
@@ -385,5 +448,5 @@ def plan_model(
         elements=compiled,
         bindings=bindings,
         source_kind="preset" if selected else "elements",
-        explicit_slots=frozenset(supplied),
+        explicit_slots=explicit_slots,
     )
