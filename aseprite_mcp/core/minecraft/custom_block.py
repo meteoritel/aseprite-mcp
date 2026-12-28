@@ -1,21 +1,21 @@
 """Compile Java model presets, custom boxes, and static JSON models into shared faces."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import combinations
-import json
 import math
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import AfterValidator, Field, FiniteFloat, ValidationError, model_validator
+from pydantic import AfterValidator, Field, FiniteFloat, model_validator
 
-from ..contracts import STRICT_INTEGER_LITERAL, ContractModel, NonEmptyStr, PositiveInt, Region
+from ..contracts import STRICT_INTEGER_LITERAL, ContractModel, NonEmptyStr, Region
 from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS
 from .geometry import (
     UV, UVMode, FaceDirection, HorizontalFacing, Quad, Rotation, Vec3, automatic_uv, boundary_face,
-    build_element_quads, coplanar_overlap,
+    build_element_quads, coplanar_overlap, face_has_area,
 )
 from .version import MinecraftRelease, resolve_minecraft_version
 
@@ -93,6 +93,12 @@ class ModelElementSpec(ContractModel):
             raise ValueError("Require from <= to with at least two positive dimensions")
         return self
 
+    def mapped_faces(self) -> Iterator[tuple[FaceDirection, FaceOverride, str]]:
+        for direction in DIRECTIONS:
+            override = self.faces.get(direction, FaceOverride())
+            if override is not None:
+                yield direction, override, override.texture or self.texture
+
 
 Elements = Annotated[list[ModelElementSpec], Field(min_length=1)]
 Bindings = dict[SlotName, TextureSlotBinding]
@@ -163,49 +169,6 @@ class ModelPlan:
 
     def forces_translucency(self, face: ModelFace) -> bool:
         return face.force_translucent or self.bindings[face.slot].force_translucent
-
-
-class EmbeddedModelSpec(ContractModel):
-    schema_version: Literal[1] = 1
-    source_kind: ModelSourceKind
-    minecraft_version: NonEmptyStr
-    uv_mode: UVMode = "auto_relative"
-    front_facing: HorizontalFacing = "north"
-    preset: ModelPreset | None = None
-    elements: list[ModelElementSpec] | None = None
-    model_path: NonEmptyStr | None = None
-    resource_roots: list[NonEmptyStr] | None = None
-    texture_size: PositiveInt = 16
-    uv_guide_layer: NonEmptyStr | None = None
-
-    @model_validator(mode="after")
-    def check_source_payload(self) -> Self:
-        if self.source_kind == "preset" and self.preset is None:
-            raise ValueError("Embedded preset spec requires preset")
-        if self.source_kind == "elements" and not self.elements:
-            raise ValueError("Embedded elements spec requires elements")
-        if self.source_kind == "model_json" and self.model_path is None:
-            raise ValueError("Embedded model_json spec requires model_path")
-        return self
-
-
-def parse_embedded_model_spec(raw: str) -> EmbeddedModelSpec:
-    """Validate an embedded Aseprite model spec string at the boundary."""
-    try:
-        decoded = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ToolError(f"Embedded Minecraft model spec is not valid JSON: {exc}") from exc
-    if not isinstance(decoded, dict):
-        raise ToolError("Embedded Minecraft model spec must be a JSON object")
-    version = decoded.get("schema_version")
-    if version != 1:
-        raise ToolError(
-            f"Unsupported embedded Minecraft model spec schema_version={version!r}; expected 1."
-        )
-    try:
-        return EmbeddedModelSpec.model_validate(decoded)
-    except ValidationError as exc:
-        raise ToolError(f"Invalid embedded Minecraft model spec: {exc}") from exc
 
 
 _NON_SQUARE_TEXEL_THRESHOLD = 1.25
@@ -458,15 +421,32 @@ def collect_model_diagnostics(
     return sorted(findings, key=lambda item: 0 if item.level == "warning" else 1)
 
 
+def _select_boxes(preset: ModelPreset | None, elements: Elements | None) -> tuple[ModelPreset | None, Elements]:
+    if elements is not None:
+        return None, elements
+    selected = preset or "cube"
+    return selected, _PRESETS[selected]
+
+
+def box_model_slots(preset: ModelPreset | None, elements: Elements | None) -> tuple[str, ...]:
+    """Slot ownership is independent of the project version, UV mode and rotation."""
+    _, boxes = _select_boxes(preset, elements)
+    slots = {}
+    for box in boxes:
+        for direction, _, slot in box.mapped_faces():
+            if face_has_area(box.start, box.to, direction):
+                slots[slot] = None
+    return tuple(slots)
+
+
 def _compile_box(index: int, box: ModelElementSpec, mode: UVMode, version: MinecraftRelease) -> ModelElement:
     rotation = box.rotation.resolve(box.start, box.to, version) if box.rotation else None
     overrides = {}
+    slots = {}
     uvs = {}
-    for direction in DIRECTIONS:
-        override = box.faces.get(direction, FaceOverride())
-        if override is None:
-            continue
+    for direction, override, slot in box.mapped_faces():
         overrides[direction] = override
+        slots[direction] = slot
         uvs[direction] = override.uv or automatic_uv(
             box.start, box.to, direction, mode, rotation=override.rotation,
         )
@@ -478,7 +458,7 @@ def _compile_box(index: int, box: ModelElementSpec, mode: UVMode, version: Minec
     for quad in quads:
         override = overrides[quad.direction]
         faces.append(ModelFace(
-            quad, override.texture or box.texture, uvs[quad.direction], override.rotation,
+            quad, slots[quad.direction], uvs[quad.direction], override.rotation,
             boundary_face(quad, rotation) if override.cull else None, override.uv is None,
         ))
     return ModelElement(index, box.start, box.to, rotation, faces)
@@ -514,8 +494,7 @@ def plan_model(
     front_facing: HorizontalFacing = "north", spec_source: ModelSpecSource = "explicit",
 ) -> ModelPlan:
     version = resolve_minecraft_version(minecraft_version, feature="model")
-    selected = (preset or "cube") if elements is None else None
-    boxes = _PRESETS[selected] if selected else elements
+    selected, boxes = _select_boxes(preset, elements)
     compiled = []
     for index, box in enumerate(boxes):
         try:

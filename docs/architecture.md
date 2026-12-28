@@ -51,7 +51,11 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 [Minecraft 子包](../aseprite_mcp/core/minecraft) 管理 Java Edition 资源路径、版本支持、模型几何与输出计划。[版本表](../aseprite_mcp/core/minecraft/versions.json) 按用途标明已验证的版本。方块模板定义固定切片、同名组和面到槽位的映射。植物按帧或标签顺序关联生长阶段、模型和方块状态。
 
-[自定义模型](../aseprite_mcp/core/minecraft/custom_block.py) 将预设、盒体或由[模型加载器](../aseprite_mcp/core/minecraft/model_loader.py)解析的静态 Java 模型 JSON 编译为带 UV、纹理槽、水平朝向和剔除方向的面，产出按槽组织的像素 UV 映射表及按严重级别排序的模型诊断（多槽 `subpixel_uv` 聚合为单条提示）。[模型工程规划](../aseprite_mcp/core/minecraft/model_project.py) 据此初始化或非破坏性更新含切片、语义分组、可选底图、隐藏 UV 参考层和原生嵌入式模型规格（`sprite.properties("aseprite_mcp").minecraft_model`）的 `.aseprite` 工程。[纹理采样](../aseprite_mcp/core/minecraft/model_textures.py) 在省略形状参数时自动继承原生工程内置规格，支持按槽混合读取原生切片、指定组、整张画布或资源包内的静态 PNG（含矩形图集），依据 Alpha 选择渲染层。[软光栅](../aseprite_mcp/core/minecraft/render.py) 先写入不透明与镂空面的深度，再按视图深度混合半透明面，并在[模型渲染](../aseprite_mcp/core/minecraft/custom_block_render.py)中支持正交、对角、基于 `front_facing` 的柔和正面 3/4、自定义 `(azimuth, elevation)` 视角及 2D UV 线框审阅页。[模型导出](../aseprite_mcp/core/minecraft/custom_block_export.py) 复用审阅所用的面、槽与 `front_facing` 朝向基准，按版本与加载器生成模型和方块状态；来自已有模型 JSON 的审阅通过 `next` 路由到 `export_static_textures`，仅更新贴图 PNG 而不覆写原模型与方块状态。
+[模型规格](../aseprite_mcp/core/minecraft/model_spec.py) 统一解析创建、更新、审阅和导出的几何与设置。显式形状替换工程几何，版本、水平朝向和 UV 模式各自按显式值、工程值、默认值取值。[自定义模型](../aseprite_mcp/core/minecraft/custom_block.py) 编译预设与盒体；[模型加载器](../aseprite_mcp/core/minecraft/model_loader.py) 解析静态 Java 模型 JSON 的继承链、贴图引用和 UV。两条路径都生成带 UV、纹理槽和剔除方向的面，供像素 UV 映射和按严重程度排序的诊断使用（多槽 `subpixel_uv` 聚合为单条提示）。
+
+[模型工程规划](../aseprite_mcp/core/minecraft/model_project.py) 初始化或非破坏性更新切片、语义分组、可选底图和隐藏 UV 参考层，将有效规格保存到 `sprite.properties("aseprite_mcp").minecraft_model`。[纹理采样](../aseprite_mcp/core/minecraft/model_textures.py) 使用解析时绑定的来源，按槽混合读取原生切片、指定组、整张画布或静态 PNG（含资源包和矩形图集），依据 Alpha 选择渲染层。审阅的 `next` 使用同一解析结果生成回放参数，固定所选工程并保留显式覆盖。
+
+[软光栅](../aseprite_mcp/core/minecraft/render.py) 先写入不透明与镂空面的深度，再按视图深度混合半透明面。[模型渲染](../aseprite_mcp/core/minecraft/custom_block_render.py) 支持正交、对角、基于 `front_facing` 的柔和正面 3/4、自定义 `(azimuth, elevation)` 视角及 2D UV 线框审阅页。[模型导出](../aseprite_mcp/core/minecraft/custom_block_export.py) 复用审阅所用的面、槽与 `front_facing` 朝向基准，按版本与加载器生成模型和方块状态。审阅已有模型 JSON 时，`next` 可建议从资源包创建可编辑工程，或用 `export_static_textures` 仅更新原生工程对应的贴图 PNG。
 
 [原生采样](../aseprite_mcp/lua_runtime/delivery.lua) 在一次打开工程的过程中识别方块布局、检查溢出、采样各组。植物和[通用静态纹理](../aseprite_mcp/core/static_textures.py) 共用选帧与合成操作。审阅将样本投影到方块、作物或交叉平面上。导出将纹理和 JSON 计划交给[发布模块](../aseprite_mcp/core/static_delivery.py)。
 

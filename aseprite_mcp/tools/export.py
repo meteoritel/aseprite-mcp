@@ -32,7 +32,7 @@ from ..core.minecraft.block_export import BlockExportReceipt, deliver_block
 from ..core.minecraft.custom_block import Bindings, Elements, ModelPreset, UVDetail
 from ..core.minecraft.custom_block_export import ModLoader, ModelExportReceipt, StateMode, deliver_model
 from ..core.minecraft.geometry import HorizontalFacing, UVMode
-from ..core.minecraft.model_textures import resolve_model_plan
+from ..core.minecraft.model_spec import ModelRequest
 from ..core.minecraft.resources import GuiTargets, ResourceNames, parse_block_id
 from ..core.minecraft.plant import AgeRange, PlantModelName, build_plant_model
 from ..core.minecraft.plant_export import PlantExportReceipt, deliver_plant
@@ -854,8 +854,9 @@ async def export_minecraft_model(
     """Publish a Java model, blockstate and PNGs using the same boxes, UVs and Alpha as review_minecraft_model.
 
     Projects created by create_minecraft_model embed their geometry, UV mode, version, and front_facing, so you
-    can export by filename, block_id, and output_directory alone. Texture dimensions are read from project slices
-    or PNGs. When blockstate='facing', rotations compensate for front_facing (default 'north').
+    can export by filename, block_id, and output_directory alone. Replacing geometry retains unspecified
+    project settings. Texture dimensions come from slices or PNGs. When blockstate='facing', rotations
+    compensate for front_facing (default 'north').
 
     Args:
         filename: Active single-frame .aseprite/.ase by default, or a static PNG. Omit for all-png_path bindings.
@@ -874,19 +875,12 @@ async def export_minecraft_model(
         overwrite: textures updates PNGs, none protects all changes, all also replaces differing JSON.
         png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
     """
-    plan = await resolve_model_plan(
-        filename=filename,
-        preset=preset,
-        elements=elements,
-        model_path=None,
-        resource_roots=None,
-        textures=textures,
-        uv_mode=uv_mode,
-        minecraft_version=minecraft_version,
-        front_facing=front_facing,
+    request = ModelRequest(
+        preset=preset, elements=elements, uv_mode=uv_mode,
+        minecraft_version=minecraft_version, front_facing=front_facing,
     )
     receipt = await deliver_model(
-        filename, plan, parse_block_id(block_id), _output_path(output_directory),
+        filename, request, parse_block_id(block_id), _output_path(output_directory), textures=textures,
         mod_loader=mod_loader, blockstate=blockstate, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
         uv_detail=uv_detail,
     )

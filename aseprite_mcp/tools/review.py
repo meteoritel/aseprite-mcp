@@ -4,13 +4,14 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 import tempfile
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 import uuid
 
 from PIL import Image
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field, StrictInt
+from pydantic.json_schema import SkipJsonSchema
 
 from ..core.contracts import (
     MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerRef, NonEmptyStr, Palette, Region, ToolOutput, unique_items,
@@ -30,7 +31,8 @@ from ..core.minecraft.block_render import PageKind, WallMode, render_block_pages
 from ..core.minecraft.custom_block import Bindings, Elements, ModelPreset, UVDetail, format_uv_mappings
 from ..core.minecraft.custom_block_render import CameraAngleSpec, ModelPreviewPanel, render_model_pages
 from ..core.minecraft.geometry import FaceDirection, HorizontalFacing, UVMode
-from ..core.minecraft.model_textures import ModelReport, load_model, resolve_model_plan
+from ..core.minecraft.model_spec import ModelRequest, resolve_model_input
+from ..core.minecraft.model_textures import ModelReport, load_model
 from ..core.minecraft.render import ModelView
 from ..core.minecraft.seams import EdgeComparison, compare_seams
 from ..core.minecraft.plant import (
@@ -395,6 +397,7 @@ class ModelPreviewArtifact(_SavedSheet):
 
 
 class ModelReviewResult(ModelReport):
+    model_args: SkipJsonSchema[dict[str, Any]] = Field(default_factory=dict, exclude=True)
     backgrounds: list[str]
     previews: list[ModelPreviewArtifact]
     preview_lifetime: Literal["session"] = "session"
@@ -415,8 +418,9 @@ async def review_minecraft_model(
     """Preview a static Java block model with UV mappings, texel density, coplanar face checks and Alpha blending.
 
     Projects created by create_minecraft_model embed their geometry, UV mode, version, and front_facing, so you
-    can review by filename alone without repeating elements. Texture dimensions are always read from project
-    slices or PNGs (no texture_size argument). Check diagnostics (warnings first), including coplanar overlaps.
+    can review by filename alone. Replacing geometry retains unspecified project settings; JSON models use
+    their own UVs. Texture dimensions come from slices or PNGs (no texture_size argument).
+    Check diagnostics (warnings first), including coplanar overlaps.
 
     Args:
         filename: Native .aseprite/.ase (defaults to active unless model_path or per-slot png_path reads PNGs directly) or a static PNG.
@@ -438,22 +442,16 @@ async def review_minecraft_model(
         uv_detail: 'full' includes per-face UV entries; 'summary' omits faces. Defaults to 'full' when uv_overlay=true, otherwise 'summary'.
         save_preview_to: Optional persistent PNG. Extra pages use -pageN and -uv suffixes.
     """
-    plan = await resolve_model_plan(
-        filename=filename,
-        preset=preset,
-        elements=elements,
-        model_path=model_path,
-        resource_roots=resource_roots,
-        textures=textures,
-        uv_mode=uv_mode,
-        minecraft_version=minecraft_version,
-        front_facing=front_facing,
+    request = ModelRequest(
+        preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
+        uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
     )
+    resolved = await resolve_model_input(filename, request, textures)
     parsed = parse_backgrounds(backgrounds or ["checker"])
     target = resolve_save_preview_path(save_preview_to)
-    source = await load_model(filename, plan)
+    source = await load_model(resolved)
     pages = render_model_pages(
-        plan,
+        resolved.plan,
         source,
         views or [],
         parsed,
@@ -491,6 +489,7 @@ async def review_minecraft_model(
         update={"uv_mappings": format_uv_mappings(source.report.uv_mappings, effective_uv_detail)},
     )
     receipt = ModelReviewResult(
+        model_args=resolved.replay_arguments(),
         **report.model_dump(), backgrounds=[bg.label for bg in parsed], previews=previews,
     )
     rendered_views = [view for page in pages if page.kind == "views" for view in page.views]

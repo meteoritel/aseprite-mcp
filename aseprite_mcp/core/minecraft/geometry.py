@@ -131,6 +131,11 @@ def boundary_face(quad: Quad, rotation: Rotation | None) -> FaceDirection | None
     return None
 
 
+def face_has_area(start: Vec3, end: Vec3, direction: FaceDirection) -> bool:
+    normal_axis = _AXES[direction]
+    return all(start[axis] != end[axis] for axis in range(3) if axis != normal_axis)
+
+
 def build_element_quads(
     from_pt: Vec3,
     to_pt: Vec3,
@@ -175,7 +180,7 @@ def build_element_quads(
     for direction in faces:
         u1, v1, u2, v2 = faces[direction]
         corners, normal = face_geometry[direction]
-        if corners[0] == corners[1] or corners[0] == corners[3]:
+        if not face_has_area(from_pt, to_pt, direction):
             continue
         if rotation is not None:
             corners = tuple(rotation.transform(vertex) for vertex in corners)

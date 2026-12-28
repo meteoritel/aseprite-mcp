@@ -6,12 +6,15 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
+from pydantic import TypeAdapter
 import pytest
 
 from aseprite_mcp.core.contracts import Region
-from aseprite_mcp.core.minecraft.custom_block import TextureSlotBinding
+from aseprite_mcp.core.minecraft.custom_block import ModelElementSpec, TextureSlotBinding
 from aseprite_mcp.core.minecraft.model_loader import infer_resource_root, load_model_json_plan
 from aseprite_mcp.core.minecraft.model_project import build_model_canvas_request, plan_model_project
+from aseprite_mcp.core.minecraft.model_spec import EmbeddedModelSpec, ModelRequest, parse_embedded_model_spec
+from aseprite_mcp.core.state import set_active_file
 from aseprite_mcp.tools.review import review_minecraft_model
 from support import run
 
@@ -63,7 +66,7 @@ def test_model_loader_parent_inheritance_variable_chains_and_rectangular_uv_mapp
     assert infer_resource_root(child_json) == pack.resolve()
     assert parent_json.is_file()
 
-    # Pure pack-PNG read-only review works without any active .aseprite project or explicit resource_roots.
+    set_active_file(str(tmp_path / "unrelated.aseprite"))
     preview_out = tmp_path / "pot_preview.png"
     reviewed = run(review_minecraft_model(
         model_path=str(child_json),
@@ -242,12 +245,7 @@ def test_plan_model_project_layout_imported_textures_and_guide_name_collision(tm
     atlas = _write_png(pack / "assets/demo/textures/block/atlas.png", (32, 16), (20, 40, 80, 255))
 
     planned = run(plan_model_project(
-        minecraft_version="1.21.1",
-        preset=None,
-        elements=None,
-        model_path=str(model_json),
-        resource_roots=None,
-        uv_mode="auto_relative",
+        ModelRequest(model_path=str(model_json)),
         texture_size=16,
         import_existing_textures=True,
         include_uv_guide=True,
@@ -268,9 +266,105 @@ def test_plan_model_project_layout_imported_textures_and_guide_name_collision(tm
     assert all(Path(stamp["image_path"]).is_file() for stamp in request["stamps"])
 
 
-def test_parse_embedded_model_spec_boundary_validation():
-    from aseprite_mcp.core.minecraft.custom_block import parse_embedded_model_spec
+@pytest.mark.parametrize("overrides, source, version, facing, uv_mode", [
+    ({}, "embedded", "1.21.11", "east", "stretch"),
+    ({"preset": "slab"}, "explicit", "1.21.11", "east", "stretch"),
+    ({"elements": [{"from": [0, 3, 0], "faces": {"up": None}}]}, "explicit", "1.21.11", "east", "stretch"),
+    ({"preset": "pane", "front_facing": "north"}, "explicit", "1.21.11", "north", "stretch"),
+    ({"elements": [{}], "uv_mode": "auto_relative"}, "explicit", "1.21.11", "east", "auto_relative"),
+    ({"minecraft_version": "1.21.1"}, "embedded", "1.21.1", "east", "stretch"),
+    ({"uv_mode": "auto_size", "front_facing": "north"}, "embedded", "1.21.11", "north", "auto_size"),
+])
+def test_model_overrides_round_trip_through_replay_and_project(overrides, source, version, facing, uv_mode):
+    embedded = EmbeddedModelSpec(
+        source_kind="preset", preset="stairs", minecraft_version="1.21.11", front_facing="east", uv_mode="stretch",
+    )
+    adapter = TypeAdapter(ModelRequest)
+    request = adapter.validate_json(json.dumps(overrides), strict=True)
+    resolved = run(request.resolve(embedded))
+    plan = resolved.plan
+    assert plan.spec_source == source
+    assert (plan.version.version, plan.front_facing, plan.uv_mode) == (version, facing, uv_mode)
+    if request.has_shape:
+        assert plan.preset == request.preset
+        assert request.known_slots == tuple(plan.bindings)
+    else:
+        assert plan.preset == embedded.preset
 
+    replay = adapter.validate_json(json.dumps(resolved.replay_arguments()), strict=True)
+    assert run(replay.resolve(embedded)).plan == plan
+    stored = resolved.for_project(texture_size=32, uv_guide_layer="guide")
+    restored = parse_embedded_model_spec(stored.model_dump_json(by_alias=True, exclude_none=True))
+    reopened = run(ModelRequest().resolve(restored))
+    assert reopened.for_project(texture_size=32, uv_guide_layer="guide") == stored
+    assert reopened.plan.elements == plan.elements
+
+
+def test_model_defaults_and_known_slots_follow_visible_faces():
+    cube = run(ModelRequest().resolve()).plan
+    assert (cube.preset, cube.version.version, cube.front_facing, cube.uv_mode) == (
+        "cube", "1.21.1", "north", "auto_relative",
+    )
+    request = ModelRequest(elements=[ModelElementSpec.model_validate({
+        "to": [8, 8, 0], "texture": "panel",
+        "faces": {"north": {"texture": "front"}, "up": {"texture": "edge"}},
+    })])
+    assert request.known_slots == tuple(run(request.resolve()).plan.bindings) == ("front", "panel")
+    with pytest.raises(ToolError, match="resource_roots requires model_path"):
+        run(ModelRequest(preset="slab", resource_roots=["pack"]).resolve())
+
+
+def test_model_json_roots_belong_to_the_selected_geometry(tmp_path):
+    model = _write_json(tmp_path / "crate.json", {
+        "parent": "minecraft:block/cube_all", "textures": {"all": "demo:block/crate"},
+    })
+    original, replacement = tmp_path / "first", tmp_path / "second"
+    for root in (original, replacement):
+        _write_png(root / "assets/demo/textures/block/crate.png", (2, 2), (20, 40, 60, 255))
+    embedded = EmbeddedModelSpec(
+        source_kind="model_json", model_path=str(model), resource_roots=[str(original)],
+        minecraft_version="1.21.11", front_facing="west",
+    )
+    for request, root in [
+        (ModelRequest(), original),
+        (ModelRequest(resource_roots=[str(replacement)]), replacement),
+        (ModelRequest(model_path=str(model), uv_mode="stretch"), None),
+        (ModelRequest(model_path=str(model), resource_roots=[str(replacement)]), replacement),
+    ]:
+        resolved = run(request.resolve(embedded))
+        plan = resolved.plan
+        assert (plan.version.version, plan.front_facing, plan.uv_mode) == ("1.21.11", "west", "auto_relative")
+        assert plan.pack_textures["all"] == (root / "assets/demo/textures/block/crate.png" if root else None)
+        saved = resolved.for_project(texture_size=16, uv_guide_layer=None)
+        assert saved.resource_roots == ([str(root)] if root else None)
+        replay = ModelRequest(**resolved.replay_arguments())
+        assert run(replay.resolve(embedded)).plan == plan
+
+    preset = run(ModelRequest(preset="pane").resolve(embedded))
+    assert preset.plan.preset == "pane" and preset.resource_roots is None
+    assert preset.plan.front_facing == "west"
+
+
+def test_standalone_bindings_do_not_consult_an_unrelated_active_project(tmp_path):
+    set_active_file(str(tmp_path / "unrelated.aseprite"))
+    png = _write_png(tmp_path / "tile.png", (2, 2), (10, 20, 30, 255))
+    textures = {"all": TextureSlotBinding(png_path=str(png))}
+    for preset in (None, "slab"):
+        result = run(review_minecraft_model(preset=preset, textures=textures))
+        assert result.data.filename == str(png)
+        assert result.data.source_kind == "png"
+
+
+def test_json_with_native_binding_requires_a_project_even_when_pack_has_png(tmp_path):
+    model = _write_json(tmp_path / "assets/demo/models/block/crate.json", {
+        "parent": "minecraft:block/cube_all", "textures": {"all": "demo:block/crate"},
+    })
+    _write_png(tmp_path / "assets/demo/textures/block/crate.png", (2, 2), (20, 40, 60, 255))
+    with pytest.raises(ToolError, match="no active project"):
+        run(review_minecraft_model(model_path=str(model), textures={"all": TextureSlotBinding(group="paint")}))
+
+
+def test_parse_embedded_model_spec_boundary_validation():
     valid = parse_embedded_model_spec(json.dumps({
         "schema_version": 1,
         "source_kind": "elements",

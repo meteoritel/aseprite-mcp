@@ -800,6 +800,7 @@ def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tm
     assert search("创建模型")["data"]["tools"][0]["name"] == "create_minecraft_model"
     assert search("更新模型")["data"]["tools"][0]["name"] == "update_minecraft_model"
     assert review["invocation"] == "call_tool" and not review["inputSchema"].get("required")
+    assert "model_args" not in json.dumps(review["outputSchema"])
     assert set(export["inputSchema"]["required"]) == {"block_id", "output_directory"}
     assert review["exclusive_constraints"] == [["preset", "elements", "model_path"]]
     assert export["exclusive_constraints"] == [["preset", "elements"]]
@@ -843,6 +844,7 @@ def test_model_contracts_and_followable_custom_uvs(search, discovery_session, tm
     assert all(block["type"] == "image" and block["mimeType"] == "image/png" and block["data"] for block in image_blocks)
     payload = reply["structuredContent"]
     validate(payload, review["outputSchema"])
+    assert "model_args" not in payload["data"]
     assert payload["data"]["detected_render_layer"] == "cutout"
     assert payload["data"]["diagnostics"][0]["code"] == "render_layer_mismatch"
     assert [p["kind"] for p in payload["data"]["previews"]] == ["views", "uv_overlay"]

@@ -21,6 +21,7 @@ from ..core.minecraft.model_project import (
     build_model_canvas_request, build_model_update_request, plan_model_project, plan_model_project_update,
     staged_model_canvas_dir,
 )
+from ..core.minecraft.model_spec import ModelRequest
 from ..core.minecraft.version import DEFAULT_MINECRAFT_VERSION
 from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
@@ -168,13 +169,10 @@ async def create_minecraft_model(
         raise ToolError(f"Project already exists: {target}. Use update_minecraft_model to preserve artwork, or overwrite=true to replace it")
 
     project_plan = await plan_model_project(
-        minecraft_version=minecraft_version,
-        preset=preset,
-        elements=elements,
-        model_path=model_path,
-        resource_roots=resource_roots,
-        uv_mode=uv_mode,
-        front_facing=front_facing,
+        ModelRequest(
+            preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
+            uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
+        ),
         texture_size=texture_size,
         import_existing_textures=import_existing_textures,
         include_uv_guide=include_uv_guide,
@@ -255,13 +253,10 @@ async def update_minecraft_model(
 
     update_plan = await plan_model_project_update(
         target,
-        minecraft_version=minecraft_version,
-        preset=preset,
-        elements=elements,
-        model_path=model_path,
-        resource_roots=resource_roots,
-        uv_mode=uv_mode,
-        front_facing=front_facing,
+        ModelRequest(
+            preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
+            uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
+        ),
         texture_size=texture_size,
         import_existing_textures=import_existing_textures,
         include_uv_guide=include_uv_guide,

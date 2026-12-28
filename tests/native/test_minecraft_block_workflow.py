@@ -357,8 +357,15 @@ def test_create_minecraft_model_end_to_end_with_uv_guide_and_existing_json(invok
         "layer_name": ["cap", "accents"], "frame_index": 1, "slice_name": "cap",
         "palette": {"g": "#FFEE22"}, "rows": ["gg", "gg"],
     }])
-    review_step = created_env["next"][1]["args"]
-    reviewed = invoke(review_step["name"], **review_step["arguments"], envelope=True)
+    reviewed = invoke("review_minecraft_model", uv_overlay=True, envelope=True)
+    assert reviewed["data"]["spec_source"] == "embedded"
+    assert reviewed["data"]["source_kind"] == "native"
+    assert reviewed["data"]["filename"] == project
+    replay = reviewed["next"][0]["args"]
+    invoke("create_canvas", filename=str(tmp_path / "other.aseprite"), width=4, height=4)
+    repeated = invoke(replay["name"], **replay["arguments"])
+    assert repeated["filename"] == project
+    assert repeated["slots"] == reviewed["data"]["slots"]
     assert reviewed["data"]["slot_aliases"] == created["slot_aliases"]
     assert reviewed["data"]["diagnostics"] == created["diagnostics"]
     assert reviewed["data"]["slots"]["cap"]["alpha"]["opaque"] == 256
@@ -495,6 +502,65 @@ def test_model_multi_slot_slices_pure_groups_export_and_sorted_slices(invoke, tm
         assert wood_img.convert("RGBA").getpixel((0, 0)) == (139, 90, 43, 255)
     with Image.open(exported["textures"]["mat_b"]["texture_file"]) as brass_img:
         assert brass_img.convert("RGBA").getpixel((0, 0)) == (212, 175, 55, 255)
+
+
+def test_geometry_override_keeps_project_settings_through_review_export_and_update(invoke, tmp_path):
+    project = str(tmp_path / "tile.aseprite")
+    invoke(
+        "create_minecraft_model", filename=project, preset="stairs",
+        uv_mode="stretch", minecraft_version="1.21.11", front_facing="east",
+    )
+    reviewed = invoke("review_minecraft_model", preset="slab", envelope=True)
+    report = reviewed["data"]
+    assert report["spec_source"] == "explicit"
+    assert "model_args" not in report
+    exported = invoke(
+        "export_minecraft_model", filename=project, preset="slab", block_id="demo:tile",
+        output_directory=str(tmp_path / "output"), dry_run=True,
+    )
+    updated = invoke("update_minecraft_model", filename=project, preset="slab")
+    for receipt in (report, exported, updated):
+        assert receipt["preset"] == "slab"
+        assert receipt["minecraft_version"] == "1.21.11"
+        assert receipt["front_facing"] == "east"
+        assert receipt["uv_mode"] == "stretch"
+    assert report["uv_mappings"] == exported["uv_mappings"]
+
+    north = invoke("review_minecraft_model", preset="pane", front_facing="north", envelope=True)
+    invoke("create_canvas", filename=str(tmp_path / "other.aseprite"), width=4, height=4)
+    repeat, publish = north["next"]
+    replayed = invoke(repeat["args"]["name"], **repeat["args"]["arguments"])
+    previewed = invoke(
+        publish["args"]["name"], **publish["args"]["arguments"],
+        block_id="demo:pane", output_directory=str(tmp_path / "output"),
+    )
+    for receipt in (replayed, previewed):
+        assert receipt["filename"] == project
+        assert receipt["front_facing"] == "north"
+        assert receipt["uv_mappings"] == north["data"]["uv_mappings"]
+
+
+def test_partial_png_binding_keeps_active_model_for_other_slots_and_replay(invoke, tmp_path):
+    project = str(tmp_path / "window.aseprite")
+    invoke("create_minecraft_model", filename=project, preset="framed_glass", front_facing="west")
+    glass = tmp_path / "glass.png"
+    Image.new("RGBA", (16, 16), (60, 120, 160, 128)).save(glass)
+    textures = {"glass": {"png_path": str(glass)}}
+
+    reviewed = invoke("review_minecraft_model", textures=textures, envelope=True)
+    report = reviewed["data"]
+    assert report["spec_source"] == "embedded"
+    assert report["filename"] == project
+    assert report["slots"]["frame"]["source"] == "native"
+    assert report["slots"]["glass"]["source"] == "png"
+    repeat, publish = reviewed["next"]
+    assert repeat["args"]["arguments"]["filename"] == project
+    assert publish["args"]["arguments"]["textures"] == textures
+
+    explicit = invoke("review_minecraft_model", preset="framed_glass", textures=textures)
+    assert explicit["spec_source"] == "explicit"
+    assert explicit["front_facing"] == "west"
+    assert explicit["slots"] == report["slots"]
 
 
 def test_embedded_model_spec_non_destructive_update_and_front_facing_workflow(invoke, tmp_path):

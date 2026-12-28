@@ -19,8 +19,6 @@ from .state import resolve_filename, resolve_path
 
 if TYPE_CHECKING:
     from .frame_review import EditReview, FrameReview, ReviewFailure
-    from ..tools.canvas import ModelCanvas
-    from ..tools.review import ModelReviewResult
 
 
 def _next_step(
@@ -179,27 +177,6 @@ def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
     return steps or [review("review the sampled artwork in context")]
 
 
-def _model_shape(arguments: Mapping[str, Any], data: ModelCanvas | ModelReviewResult) -> dict[str, Any]:
-    """Carry the reviewed geometry through the workflow independently of the active project."""
-    shape: dict[str, Any] = {"minecraft_version": data.minecraft_version}
-    if data.front_facing != "north":
-        shape["front_facing"] = data.front_facing
-    if data.model_path is not None:
-        shape["model_path"] = data.model_path
-        if arguments.get("resource_roots"):
-            shape["resource_roots"] = list(arguments["resource_roots"])
-        return shape
-
-    shape["uv_mode"] = data.uv_mode
-    if data.preset is not None:
-        shape["preset"] = data.preset
-    else:
-        shape["elements"] = [
-            box.model_dump(mode="json", by_alias=True, exclude_defaults=True) for box in arguments["elements"]
-        ]
-    return shape
-
-
 def build_next_steps(
     tool_name: str, *, arguments: Mapping[str, Any], data: Any,
 ) -> list[NextStep]:
@@ -348,18 +325,7 @@ def build_next_steps(
                     args={"filename": inspect_file, "frame_index": 1, "region": slot.region.model_dump()},
                 ))
 
-        if data.spec_source == "embedded":
-            base: dict[str, Any] = {"filename": data.filename}
-            for key in ("uv_mode", "minecraft_version", "front_facing"):
-                if arguments[key] is not None:
-                    base[key] = arguments[key]
-            if arguments["resource_roots"]:
-                base["resource_roots"] = list(arguments["resource_roots"])
-        else:
-            shape = _model_shape(arguments, data)
-            base = shape.copy()
-            if data.filename != data.model_path and (arguments["filename"] or data.source_kind == "native"):
-                base["filename"] = data.filename
+        base = data.model_args.copy()
         if arguments["textures"]:
             base["textures"] = {
                 name: binding.model_dump(exclude_defaults=True) for name, binding in arguments["textures"].items()
@@ -421,15 +387,14 @@ def build_next_steps(
                 steps.append(_next_step(
                     "create_minecraft_model",
                     when="create an editable layered project from this model with named slices, imported PNGs and a hidden UV guide",
-                    args=_model_shape(arguments, data),
+                    args=data.model_args,
                     missing=("filename",),
                 ))
             return steps
 
-        export_args = {key: value for key, value in base.items() if key != "resource_roots"}
         steps.append(_next_step(
             "export_minecraft_model", when="preview model, textures and blockstate before writing",
-            args={**export_args, "dry_run": True}, missing=("block_id", "output_directory"),
+            args={**base, "dry_run": True}, missing=("block_id", "output_directory"),
         ))
         return steps
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import tempfile
@@ -15,15 +14,10 @@ from ..contracts import LayerGroupSpec, Region
 from ..editing import compile_canvas_layers, parse_palette_colors
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..static_textures import TextureDiagnostic
-from .custom_block import (
-    Elements, EmbeddedModelSpec, ModelPlan, ModelPreset, SlotUvSummary, build_uv_mappings,
-    collect_model_diagnostics, plan_model,
-)
+from .custom_block import ModelPlan, SlotUvSummary, build_uv_mappings, collect_model_diagnostics
 from .custom_block_render import render_uv_guide_image
-from .geometry import HorizontalFacing, UVMode
-from .model_loader import load_model_json_plan
-from .model_textures import read_native_model_project_state, static_png
-from .version import DEFAULT_MINECRAFT_VERSION
+from .model_spec import EmbeddedModelSpec, ModelRequest, read_native_model_project_state
+from .model_textures import static_png
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,58 +65,16 @@ def _choose_uv_guide_layer_name(blocked_names: set[str], preferred: str | None =
     return f"_uv_guide_{suffix}"
 
 
-def _build_embedded_spec(
-    plan: ModelPlan,
-    *,
-    elements: Elements | None,
-    resource_roots: Sequence[str] | None,
-    texture_size: int,
-    uv_guide_layer: str | None,
-) -> EmbeddedModelSpec:
-    return EmbeddedModelSpec(
-        source_kind=plan.source_kind,
-        minecraft_version=plan.version.version,
-        uv_mode=plan.uv_mode,
-        front_facing=plan.front_facing,
-        preset=plan.preset if plan.source_kind == "preset" else None,
-        elements=list(elements) if plan.source_kind == "elements" and elements is not None else None,
-        model_path=str(plan.model_path) if plan.source_kind == "model_json" and plan.model_path is not None else None,
-        resource_roots=list(resource_roots) if plan.source_kind == "model_json" and resource_roots else None,
-        texture_size=texture_size,
-        uv_guide_layer=uv_guide_layer,
-    )
-
-
-def _serialize_embedded_spec(spec: EmbeddedModelSpec) -> str:
-    return spec.model_dump_json(by_alias=True, exclude_none=True)
-
-
 async def plan_model_project(
+    request: ModelRequest,
     *,
-    minecraft_version: str,
-    preset: ModelPreset | None,
-    elements: Elements | None,
-    model_path: str | None,
-    resource_roots: Sequence[str] | None,
-    uv_mode: UVMode,
-    front_facing: HorizontalFacing = "north",
     texture_size: int,
     import_existing_textures: bool,
     include_uv_guide: bool,
 ) -> ModelProjectPlan:
     """Resolve model geometry, slot rectangles, imported pack textures, and UV mappings."""
-    if resource_roots is not None and model_path is None:
-        raise ToolError("resource_roots requires model_path")
-
-    if model_path is not None:
-        plan = await load_model_json_plan(
-            model_path,
-            minecraft_version=minecraft_version,
-            resource_roots=resource_roots,
-            front_facing=front_facing,
-        )
-    else:
-        plan = plan_model(minecraft_version, preset, elements, None, uv_mode, front_facing=front_facing)
+    resolved = await request.resolve()
+    plan = resolved.plan
 
     imported_slots: dict[str, str] = {}
     imported_images: dict[str, Image.Image] = {}
@@ -155,13 +107,7 @@ async def plan_model_project(
     check_region_budget(Region(width=cursor_x, height=max_height), MAX_REGION_PIXELS)
     uv_mappings = build_uv_mappings(plan.elements, slot_sizes)
     guide_name = _choose_uv_guide_layer_name(set(slots)) if include_uv_guide else None
-    embedded_spec = _build_embedded_spec(
-        plan,
-        elements=elements,
-        resource_roots=resource_roots,
-        texture_size=texture_size,
-        uv_guide_layer=guide_name,
-    )
+    embedded_spec = resolved.for_project(texture_size=texture_size, uv_guide_layer=guide_name)
 
     return ModelProjectPlan(
         model_plan=plan,
@@ -179,14 +125,8 @@ async def plan_model_project(
 
 async def plan_model_project_update(
     filename: str,
+    request: ModelRequest,
     *,
-    minecraft_version: str | None,
-    preset: ModelPreset | None,
-    elements: Elements | None,
-    model_path: str | None,
-    resource_roots: Sequence[str] | None,
-    uv_mode: UVMode | None,
-    front_facing: HorizontalFacing | None,
     texture_size: int | None,
     import_existing_textures: bool,
     include_uv_guide: bool | None,
@@ -199,58 +139,20 @@ async def plan_model_project_update(
     if state.color_mode != "rgb":
         raise ToolError("update_minecraft_model requires an RGB project")
 
-    existing_spec = state.parsed_spec()
-    has_explicit_shape = preset is not None or elements is not None or model_path is not None
-    if not has_explicit_shape and existing_spec is None:
+    existing_spec = state.model_spec
+    if existing_spec is None and not request.has_shape:
         raise ToolError(
             "This project has no embedded Minecraft model spec. "
             "Pass preset, elements, or model_path to attach a model spec and update the project."
         )
 
-    effective_version = minecraft_version or (existing_spec.minecraft_version if existing_spec else DEFAULT_MINECRAFT_VERSION)
-    effective_uv_mode = uv_mode or (existing_spec.uv_mode if existing_spec else "auto_relative")
-    effective_facing: HorizontalFacing = front_facing or (existing_spec.front_facing if existing_spec else "north")
-    effective_texture_size = texture_size or (existing_spec.texture_size if existing_spec else 16)
-    effective_include_guide = (
-        include_uv_guide
-        if include_uv_guide is not None
-        else (existing_spec.uv_guide_layer is not None if existing_spec is not None else True)
-    )
-
-    if has_explicit_shape:
-        if resource_roots is not None and model_path is None:
-            raise ToolError("resource_roots requires model_path")
-        effective_preset = preset
-        effective_elements = elements
-        effective_model_path = model_path
-        effective_roots = resource_roots
-    else:
-        assert existing_spec is not None
-        if resource_roots is not None and existing_spec.source_kind != "model_json":
-            raise ToolError("resource_roots requires model_path")
-        effective_preset = existing_spec.preset
-        effective_elements = existing_spec.elements
-        effective_model_path = existing_spec.model_path
-        effective_roots = resource_roots if resource_roots is not None else existing_spec.resource_roots
-
-    if effective_model_path is not None:
-        plan = await load_model_json_plan(
-            effective_model_path,
-            minecraft_version=effective_version,
-            resource_roots=effective_roots,
-            front_facing=effective_facing,
-            spec_source="embedded",
-        )
-    else:
-        plan = plan_model(
-            effective_version,
-            effective_preset,
-            effective_elements,
-            None,
-            effective_uv_mode,
-            front_facing=effective_facing,
-            spec_source="embedded",
-        )
+    resolved = await request.resolve(existing_spec)
+    plan = resolved.plan
+    prior_guide = existing_spec.uv_guide_layer if existing_spec is not None else None
+    effective_texture_size = texture_size or (existing_spec.texture_size if existing_spec is not None else 16)
+    effective_include_guide = include_uv_guide
+    if effective_include_guide is None:
+        effective_include_guide = existing_spec is None or prior_guide is not None
 
     existing_slices: dict[str, Region] = {}
     for entry in state.slices:
@@ -319,7 +221,6 @@ async def plan_model_project_update(
             ),
         ))
 
-    prior_guide = existing_spec.uv_guide_layer if existing_spec is not None else None
     blocked_guide_names = set(slots) | set(existing_slices) | {
         layer.name for layer in state.top_layers
         if not layer.is_image or (prior_guide is None or layer.name != prior_guide)
@@ -331,13 +232,7 @@ async def plan_model_project_update(
     )
     remove_guide = prior_guide if not effective_include_guide and prior_guide else None
 
-    embedded_spec = _build_embedded_spec(
-        plan,
-        elements=effective_elements,
-        resource_roots=effective_roots,
-        texture_size=effective_texture_size,
-        uv_guide_layer=guide_name,
-    )
+    embedded_spec = resolved.for_project(texture_size=effective_texture_size, uv_guide_layer=guide_name)
 
     return ModelProjectUpdatePlan(
         model_plan=plan,
@@ -419,7 +314,7 @@ def build_model_canvas_request(
         "stamps": stamps,
         "slots": {name: region.model_dump() for name, region in project_plan.slots.items()},
         "palette": parse_palette_colors(palette) if palette else None,
-        "model_spec": _serialize_embedded_spec(project_plan.embedded_spec),
+        "model_spec": project_plan.embedded_spec.model_dump_json(by_alias=True, exclude_none=True),
     }
 
 
@@ -467,7 +362,7 @@ def build_model_update_request(
         "stamps": stamps,
         "uv_guide": uv_guide_payload,
         "remove_uv_guide_layer": update_plan.remove_uv_guide_layer,
-        "model_spec": _serialize_embedded_spec(update_plan.embedded_spec),
+        "model_spec": update_plan.embedded_spec.model_dump_json(by_alias=True, exclude_none=True),
     }
 
 

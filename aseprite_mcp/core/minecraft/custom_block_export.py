@@ -1,5 +1,6 @@
 """Serialize the reviewed faces, blockstate and sampled textures as one static delivery."""
 
+from collections.abc import Collection
 from pathlib import Path
 from typing import Literal
 
@@ -10,8 +11,9 @@ from ..concurrency import reserve_artifacts
 from ..png_encoding import PngEncoding
 from ..static_delivery import Definition, Overwrite, Publication, Texture, deliver_static
 from .block_export import SlotTexture
-from .custom_block import ModelElement, ModelPlan, RenderLayer, UVDetail, format_uv_mappings
+from .custom_block import Bindings, ModelElement, ModelPlan, RenderLayer, UVDetail, format_uv_mappings
 from .geometry import HORIZONTAL_FACINGS, HorizontalFacing, facing_y_rotation, projected_uv
+from .model_spec import ModelRequest, resolve_model_input
 from .model_textures import ModelReport, load_model
 from .resources import ParsedBlockId
 
@@ -118,23 +120,37 @@ def _rendering_hints(plan: ModelPlan, loader: ModLoader, layer: RenderLayer, blo
 
 
 async def deliver_model(
-    filename: str, plan: ModelPlan, resource: ParsedBlockId, root: Path, *,
-    mod_loader: ModLoader, blockstate: StateMode, dry_run: bool, overwrite: Overwrite, png_encoding: PngEncoding,
-    uv_detail: UVDetail = "summary",
+    filename: str, request: ModelRequest, resource: ParsedBlockId, root: Path, *,
+    textures: Bindings | None, mod_loader: ModLoader, blockstate: StateMode,
+    dry_run: bool, overwrite: Overwrite, png_encoding: PngEncoding, uv_detail: UVDetail = "summary",
 ) -> ModelExportReceipt:
     name = resource.resource_path
     model = f"{resource.namespace}:block/{name}"
     model_file = resource.model(root, name)
     state_file = resource.blockstate(root)
-    textures = {}
-    paths = {}
-    for slot in plan.bindings:
-        leaf = name if len(plan.bindings) == 1 else f"{name}_{slot}"
-        paths[slot] = resource.texture(root, leaf)
-        textures[slot] = SlotTexture(texture=f"{resource.namespace}:block/{leaf}", texture_file=str(paths[slot]))
 
-    await reserve_artifacts([*paths.values(), model_file, state_file], read_only=dry_run, sidecars=True)
-    source = await load_model(filename, plan)
+    async def reserve_targets(slots: Collection[str]) -> dict[str, SlotTexture]:
+        targets = {}
+        paths = [model_file, state_file]
+        for slot in slots:
+            leaf = name if len(slots) == 1 else f"{name}_{slot}"
+            path = resource.texture(root, leaf)
+            paths.append(path)
+            targets[slot] = SlotTexture(texture=f"{resource.namespace}:block/{leaf}", texture_file=str(path))
+        await reserve_artifacts(paths, read_only=dry_run, sidecars=True)
+        return targets
+
+    # Explicit boxes name every output before reading settings from the native project.
+    targets = None
+    if request.known_slots is not None:
+        targets = await reserve_targets(request.known_slots)
+    resolved = await resolve_model_input(filename, request, textures)
+    plan = resolved.plan
+    if targets is None:
+        targets = await reserve_targets(plan.bindings)
+
+    source = await load_model(resolved)
+    paths = {slot: Path(target.texture_file) for slot, target in targets.items()}
     destination_paths = {p.resolve() for p in (*paths.values(), model_file, state_file)}
     for slot_name, slot in source.report.slots.items():
         if slot.texture_file and Path(slot.texture_file).resolve() in destination_paths:
@@ -143,7 +159,7 @@ async def deliver_model(
             )
     layer = source.report.render_layer
     items: list[Texture | Definition] = [Texture(path, source.images[key]) for key, path in paths.items()]
-    items.append(Definition(model_file, model_document(plan, textures, mod_loader, layer)))
+    items.append(Definition(model_file, model_document(plan, targets, mod_loader, layer)))
     items.append(Definition(state_file, _blockstate(model, blockstate, plan.front_facing)))
     publication = await deliver_static(
         source.report.filename, root, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
@@ -152,6 +168,6 @@ async def deliver_model(
     return ModelExportReceipt(
         **report.model_dump(), **publication.model_dump(), block_id=resource.full_id,
         model=model, model_file=str(model_file), blockstate_file=str(state_file), blockstate=blockstate,
-        textures=textures, particle_slot=next(iter(textures)), mod_loader=mod_loader,
+        textures=targets, particle_slot=next(iter(targets)), mod_loader=mod_loader,
         rendering_hints=_rendering_hints(plan, mod_loader, layer, blockstate),
     )

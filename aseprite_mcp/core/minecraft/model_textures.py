@@ -1,7 +1,6 @@
 """Sample model slots from native projects or pack PNGs and classify Alpha and UVs."""
 
 from collections import Counter, OrderedDict
-from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -17,147 +16,19 @@ from ..editing import NATIVE_EXTENSIONS
 from ..operations import run_operation
 from ..pixel_metrics import AlphaCounts, PixelGrid, alpha_counts
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
-from ..state import prepare_filename, resolve_filename
+from ..state import NO_ACTIVE_FILE_ERROR, prepare_filename
 from ..static_textures import TextureDiagnostic
 from .custom_block import (
-    Bindings, Elements, EmbeddedModelSpec, ModelPlan, ModelPreset, ModelSpecSource, RenderLayer, SlotUvSummary,
-    build_uv_mappings, collect_model_diagnostics, parse_embedded_model_spec, plan_model,
+    Bindings, ModelPlan, ModelPreset, ModelSpecSource, RenderLayer, SlotUvSummary,
+    build_uv_mappings, collect_model_diagnostics,
 )
 from .geometry import FaceDirection, HorizontalFacing, UVMode
-from .model_loader import load_model_json_plan
-from .version import DEFAULT_MINECRAFT_VERSION
+from .model_spec import ResolvedModel
 
 SlotSourceKind = Literal["native", "png", "pack"]
 
 _MAX_PNG_CACHE_ENTRIES = 64
 _PNG_CACHE: OrderedDict[tuple[str, int, int], tuple[int, int, bytes]] = OrderedDict()
-
-
-class NativeSliceBounds(ContractModel):
-    name: str
-    x: int
-    y: int
-    width: int
-    height: int
-
-    def to_region(self) -> Region:
-        return Region(x=self.x, y=self.y, width=self.width, height=self.height)
-
-
-class NativeTopLayer(ContractModel):
-    name: str
-    is_group: bool
-    is_image: bool
-
-
-class NativeProjectState(ContractModel):
-    width: int
-    height: int
-    frames: int
-    color_mode: Literal["rgb", "other"]
-    slices: list[NativeSliceBounds]
-    top_layers: list[NativeTopLayer]
-    model_spec: str | None = None
-
-    def parsed_spec(self) -> EmbeddedModelSpec | None:
-        if self.model_spec is None:
-            return None
-        return parse_embedded_model_spec(self.model_spec)
-
-
-async def read_native_model_project_state(filename: str) -> NativeProjectState:
-    """Read canvas layout, slices, top-level layers, and any embedded model spec from a native project."""
-    return await run_operation("read_model_spec", {}, NativeProjectState, filename=filename)
-
-
-def _all_explicit_png_bindings(textures: Bindings | None) -> bool:
-    return bool(textures) and all(binding.png_path is not None for binding in textures.values())
-
-
-async def resolve_model_plan(
-    *,
-    filename: str,
-    preset: ModelPreset | None,
-    elements: Elements | None,
-    model_path: str | None,
-    resource_roots: Sequence[str] | None,
-    textures: Bindings | None,
-    uv_mode: UVMode | None,
-    minecraft_version: str | None,
-    front_facing: HorizontalFacing | None,
-) -> ModelPlan:
-    """Resolve model geometry from explicit arguments or from an embedded native project spec."""
-    has_explicit_shape = preset is not None or elements is not None or model_path is not None
-    if has_explicit_shape:
-        if resource_roots is not None and model_path is None:
-            raise ToolError("resource_roots requires model_path")
-        version = minecraft_version or DEFAULT_MINECRAFT_VERSION
-        facing: HorizontalFacing = front_facing or "north"
-        if model_path is not None:
-            return await load_model_json_plan(
-                model_path,
-                minecraft_version=version,
-                resource_roots=resource_roots,
-                textures=textures,
-                front_facing=facing,
-                spec_source="explicit",
-            )
-        return plan_model(
-            version,
-            preset,
-            elements,
-            textures,
-            uv_mode or "auto_relative",
-            front_facing=facing,
-            spec_source="explicit",
-        )
-
-    embedded: EmbeddedModelSpec | None = None
-    if not _all_explicit_png_bindings(textures):
-        raw_source = resolve_filename(filename)
-        if raw_source and Path(raw_source).suffix.lower() in NATIVE_EXTENSIONS:
-            source_path = prepare_filename(filename, anchor=False)
-            if not filename:
-                await reserve_artifacts([Path(source_path)], read_only=True)
-            state = await read_native_model_project_state(source_path)
-            embedded = state.parsed_spec()
-
-    if embedded is not None:
-        version = minecraft_version or embedded.minecraft_version
-        facing = front_facing or embedded.front_facing
-        if embedded.source_kind == "model_json":
-            assert embedded.model_path is not None
-            return await load_model_json_plan(
-                embedded.model_path,
-                minecraft_version=version,
-                resource_roots=resource_roots if resource_roots is not None else embedded.resource_roots,
-                textures=textures,
-                front_facing=facing,
-                spec_source="embedded",
-            )
-        if resource_roots is not None:
-            raise ToolError("resource_roots requires model_path")
-        return plan_model(
-            version,
-            embedded.preset,
-            embedded.elements,
-            textures,
-            uv_mode or embedded.uv_mode,
-            front_facing=facing,
-            spec_source="embedded",
-        )
-
-    if resource_roots is not None:
-        raise ToolError("resource_roots requires model_path")
-    return plan_model(
-        minecraft_version or DEFAULT_MINECRAFT_VERSION,
-        None,
-        None,
-        textures,
-        uv_mode or "auto_relative",
-        front_facing=front_facing or "north",
-        spec_source="explicit",
-    )
 
 
 class Sample(ContractModel):
@@ -329,15 +200,9 @@ async def _load_pack_slot(plan: ModelPlan, slot: str) -> tuple[Image.Image, Path
     return static_png(pack_path), pack_path
 
 
-def _has_native_binding(plan: ModelPlan, slot_names: set[str] | frozenset[str] | None = None) -> bool:
-    candidates = plan.explicit_slots if slot_names is None else (plan.explicit_slots & slot_names)
-    return any(
-        plan.bindings[name].slice_name is not None or plan.bindings[name].group is not None
-        for name in candidates
-    )
-
-
-async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
+async def load_model(resolved: ResolvedModel) -> ModelSource:
+    filename = resolved.filename
+    plan = resolved.plan
     is_json_model = plan.source_kind == "model_json"
 
     slot_images: dict[str, Image.Image] = {}
@@ -347,10 +212,10 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
     for name, binding in plan.bindings.items():
         if binding.png_path is None:
             continue
-        resolved = Path(prepare_filename(binding.png_path, must_exist=True, anchor=False))
-        if resolved.suffix.lower() != ".png":
-            raise ToolError(f"textures.{name}.png_path must point to a .png file: '{resolved}'")
-        explicit_png_paths[name] = resolved
+        png_path = Path(prepare_filename(binding.png_path, anchor=False))
+        if png_path.suffix.lower() != ".png":
+            raise ToolError(f"textures.{name}.png_path must point to a .png file: '{png_path}'")
+        explicit_png_paths[name] = png_path
     if explicit_png_paths:
         await reserve_artifacts(list(explicit_png_paths.values()), read_only=True)
     for name, png_file in explicit_png_paths.items():
@@ -368,7 +233,7 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
             source = str(plan.model_path)
         else:
             source = str(next(iter(explicit_png_paths.values())))
-    elif is_json_model and not filename and not _has_native_binding(plan, remaining_names):
+    elif is_json_model and filename is None:
         assert plan.model_path is not None
         source = str(plan.model_path)
         source_kind = "png" if explicit_png_paths else "pack"
@@ -380,10 +245,10 @@ async def load_model(filename: str, plan: ModelPlan) -> ModelSource:
             slot_images[name] = image
             slot_meta[name] = ("pack", None, Region(width=image.width, height=image.height), str(pack_path))
     else:
-        suffix = Path(resolve_filename(filename) or "").suffix.lower()
-        source = prepare_filename(filename, anchor=suffix != ".png")
-        if not filename:
-            await reserve_artifacts([Path(source)], read_only=True)
+        if filename is None:
+            raise ToolError(NO_ACTIVE_FILE_ERROR)
+        source = filename
+        suffix = Path(source).suffix.lower()
         if suffix == ".png":
             source_kind = "png"
             explicit_remaining = plan.explicit_slots & remaining_names
