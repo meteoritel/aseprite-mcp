@@ -47,11 +47,11 @@ class AtlasRegion(ContractModel):
 
 
 async def create_atlas_project(
-    *,
-    filename: NonEmptyStr,
-    image_path: NonEmptyStr,
-    regions: Annotated[list[AtlasRegion], Field(min_length=1)],
-    overwrite: bool = False,
+        *,
+        filename: NonEmptyStr,
+        image_path: NonEmptyStr,
+        regions: Annotated[list[AtlasRegion], Field(min_length=1)],
+        overwrite: bool = False,
 ) -> ToolOutput[EditReceipt]:
     """Create and anchor a layered single-frame project from selected regions of a PNG.
 
@@ -91,6 +91,7 @@ async def create_atlas_project(
     notice = anchor_created_project(filename)
     return edit_output(f"Atlas project created: {filename} ({notice}).", filename, execution, frame=1)
 
+
 class BlockCanvas(CreateCanvasReceipt):
     template: BlockTemplate
     face_size: int
@@ -125,21 +126,21 @@ class ModelCanvasUpdate(ModelCanvas):
 
 
 async def create_minecraft_model(
-    *,
-    filename: NonEmptyStr,
-    preset: ModelPreset | None = None,
-    elements: Elements | None = None,
-    model_path: NonEmptyStr | None = None,
-    resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
-    uv_mode: UVMode = "auto_relative",
-    minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
-    front_facing: HorizontalFacing = "north",
-    texture_size: PositiveInt = 16,
-    import_existing_textures: bool = True,
-    include_uv_guide: bool = True,
-    uv_detail: UVDetail = "full",
-    palette: StoredPaletteColors | None = None,
-    overwrite: bool = False,
+        *,
+        filename: NonEmptyStr,
+        preset: ModelPreset | None = None,
+        elements: Elements | None = None,
+        model_path: NonEmptyStr | None = None,
+        resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+        uv_mode: UVMode = "auto_relative",
+        minecraft_version: str = DEFAULT_MINECRAFT_VERSION,
+        front_facing: HorizontalFacing = "north",
+        texture_size: PositiveInt = 16,
+        import_existing_textures: bool = True,
+        include_uv_guide: bool = True,
+        uv_detail: UVDetail = "full",
+        palette: StoredPaletteColors | None = None,
+        overwrite: bool = False,
 ) -> ToolOutput[ModelCanvas]:
     """Create a one-frame RGB project with an embedded model spec and hidden UV guide.
 
@@ -166,7 +167,8 @@ async def create_minecraft_model(
     """
     target = new_project_path(filename)
     if os.path.exists(target) and not overwrite:
-        raise ToolError(f"Project already exists: {target}. Use update_minecraft_model to preserve artwork, or overwrite=true to replace it")
+        raise ToolError(
+            f"Project already exists: {target}. Use update_minecraft_model to preserve artwork, or overwrite=true to replace it")
 
     project_plan = await plan_model_project(
         ModelRequest(
@@ -211,20 +213,20 @@ async def create_minecraft_model(
 
 
 async def update_minecraft_model(
-    *,
-    filename: str = "",
-    preset: ModelPreset | None = None,
-    elements: Elements | None = None,
-    model_path: NonEmptyStr | None = None,
-    resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
-    uv_mode: UVMode | None = None,
-    minecraft_version: str | None = None,
-    front_facing: HorizontalFacing | None = None,
-    texture_size: PositiveInt | None = None,
-    import_existing_textures: bool = True,
-    include_uv_guide: bool | None = None,
-    remove_unused_slots: bool = False,
-    uv_detail: UVDetail = "full",
+        *,
+        filename: str = "",
+        preset: ModelPreset | None = None,
+        elements: Elements | None = None,
+        model_path: NonEmptyStr | None = None,
+        resource_roots: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+        uv_mode: UVMode | None = None,
+        minecraft_version: str | None = None,
+        front_facing: HorizontalFacing | None = None,
+        texture_size: PositiveInt | None = None,
+        import_existing_textures: bool = True,
+        include_uv_guide: bool | None = None,
+        remove_unused_slots: bool = False,
+        uv_detail: UVDetail = "full",
 ) -> ToolOutput[ModelCanvasUpdate]:
     """Update a Minecraft model project's geometry, UVs, front_facing, and hidden UV guide while preserving painted slots.
 
@@ -303,8 +305,8 @@ async def update_minecraft_model(
 
 
 async def create_minecraft_block(
-    *, filename: NonEmptyStr, template: BlockTemplate, face_size: PositiveInt = 16,
-    palette: StoredPaletteColors | None = None, overwrite: bool = False,
+        *, filename: NonEmptyStr, template: BlockTemplate, face_size: PositiveInt = 16,
+        palette: StoredPaletteColors | None = None, overwrite: bool = False,
 ) -> ToolOutput[BlockCanvas]:
     """Create a one-frame RGB full cube with fixed square slices and matching layer groups.
 
@@ -338,14 +340,14 @@ async def create_minecraft_block(
 
 
 async def create_canvas(
-    width: PositiveInt,
-    height: PositiveInt,
-    *,
-    filename: NonEmptyStr,
-    overwrite: bool = False,
-    initial_layers: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
-    layer_groups: Annotated[list[LayerGroupSpec], Field(min_length=1)] | None = None,
-    palette: StoredPaletteColors | None = None,
+        width: PositiveInt,
+        height: PositiveInt,
+        *,
+        filename: NonEmptyStr,
+        overwrite: bool = False,
+        initial_layers: Annotated[list[NonEmptyStr], Field(min_length=1)] | None = None,
+        layer_groups: Annotated[list[LayerGroupSpec], Field(min_length=1)] | None = None,
+        palette: StoredPaletteColors | None = None,
 ) -> ToolOutput[CreateCanvasReceipt]:
     """Create and anchor a new .aseprite/.ase project (call BEFORE Step 2/3/4 tools).
 
@@ -386,7 +388,9 @@ async def create_canvas(
         data=receipt,
     )
 
-async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: LayerRef | None = None) -> ToolOutput[EditReceipt]:
+
+async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: LayerRef | None = None) -> ToolOutput[
+    EditReceipt]:
     """Add a new layer to the Aseprite file.
 
     Args:
@@ -402,7 +406,9 @@ async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: Layer
     location = f" inside group '{group}'" if group else ""
     return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None)
 
-async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group: LayerRef | None = None) -> ToolOutput[EditReceipt]:
+
+async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group: LayerRef | None = None) -> ToolOutput[
+    EditReceipt]:
     """Add a new, empty group layer.
 
     Combine with add_layer(group=...) / duplicate_layer(group=...) to build a
@@ -416,7 +422,8 @@ async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group
     """
     filename = prepare_filename(filename)
 
-    execution = await execute_edit_operation("add_group", {"group_name": group_name, "parent_group": parent_group}, filename)
+    execution = await execute_edit_operation("add_group", {"group_name": group_name, "parent_group": parent_group},
+                                             filename)
 
     location = f" inside '{parent_group}'" if parent_group else ""
     return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None)
