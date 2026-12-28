@@ -97,3 +97,7 @@ args = ["run", "--project", "YOUR_ASEPRITE_MCP_PATH", "--locked", "aseprite-mcp"
 ## 开发
 
 项目结构、执行流程和测试入口见 [开发者文档](docs/README.md)。
+
+## 致谢
+
+本项目在 [diivi/aseprite-mcp](https://github.com/diivi/aseprite-mcp) 的基础上进一步开发，感谢上游仓库提供的结构与思路。
