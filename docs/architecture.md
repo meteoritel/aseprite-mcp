@@ -61,7 +61,7 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 `export_static_textures` 只计划 PNG。方块和植物可同时发布模型与方块状态。Minecraft 动画条用 `.png.mcmeta` 表达帧序与时长，GUI 切片用它记录九宫格边界。未计划写入的相邻元数据保留原样，并检查静态纹理与动画元数据的冲突。
 
-发布模块持锁比较解码后的 RGBA 和解析后的 JSON。预演、冲突或内容全部相同时跳过交付暂存。仅对待写文件执行[编码](../aseprite_mcp/core/png_encoding.py)和[批量发布](../aseprite_mcp/core/file_publication.py)。发布失败时尝试恢复已替换的文件。强制索引输出时，即使预演也检查调色板容量。
+发布模块持锁比较解析后的 JSON，并将 PNG 等价判断交给 [PNG 编码模块](../aseprite_mcp/core/png_encoding.py)。默认比较完整的解码 RGBA；仅当已有 PNG 为调色板模式且请求为 `auto` 或 `indexed` 时，候选图的全透明像素按索引编码规则归为透明黑。等价文件保留原字节。预演和未变更项仍检查强制索引的调色板容量。预演或实际交付有冲突时不暂存，仅对待写文件编码和[批量发布](../aseprite_mcp/core/file_publication.py)。发布失败时尝试恢复已替换的文件。
 
 ## 会话与并发
 

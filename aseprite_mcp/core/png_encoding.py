@@ -50,19 +50,32 @@ def _chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
-def _palette(rgba: Image.Image, encoding: PngEncoding) -> tuple[list[tuple[int, int, int, int]], bool]:
-    pixels = rgba.tobytes()
-    transparent = False
-    visible: set[tuple[int, int, int, int]] = set()
-    for offset in range(0, len(pixels), 4):
-        alpha = pixels[offset + 3]
-        if alpha == 0:
-            transparent = True
+def _indexed_rgba(image: Image.Image) -> Image.Image:
+    # A single palette entry represents all fully transparent colors.
+    rgba = image.convert("RGBA")
+    transparent = rgba.getchannel("A").point([255] + [0] * 255)
+    rgba.paste((0, 0, 0, 0), mask=transparent)
+    return rgba
+
+
+def matches_png(path: Path, candidate: Image.Image, encoding: PngEncoding) -> bool:
+    """Compare decoded pixels without re-encoding or modifying either input."""
+    with Image.open(path) as existing:
+        if existing.format != "PNG" or existing.n_frames != 1 or existing.size != candidate.size:
+            return False
+        # Auto may have kept RGBA. Only an existing indexed PNG warrants normalization.
+        if existing.mode == "P" and encoding != "default":
+            expected = _indexed_rgba(candidate)
         else:
-            visible.add((pixels[offset], pixels[offset + 1], pixels[offset + 2], alpha))
-    entries: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)] if transparent else []
-    entries.extend(sorted(pixel for pixel in visible if pixel[3] < 255))
-    entries.extend(sorted(pixel for pixel in visible if pixel[3] == 255))
+            expected = candidate.convert("RGBA")
+        return existing.convert("RGBA").tobytes() == expected.tobytes()
+
+
+def _palette(rgba: Image.Image, encoding: PngEncoding) -> list[tuple[int, int, int, int]]:
+    colors = set(struct.iter_unpack("4B", rgba.tobytes()))
+    entries = [pixel for pixel in colors if pixel[3] == 0]
+    entries.extend(sorted(pixel for pixel in colors if 0 < pixel[3] < 255))
+    entries.extend(sorted(pixel for pixel in colors if pixel[3] == 255))
     count = len(entries)
     if encoding == "indexed" and count > MAX_PALETTE_ENTRIES:
         raise ToolError(
@@ -70,11 +83,11 @@ def _palette(rgba: Image.Image, encoding: PngEncoding) -> tuple[list[tuple[int, 
             f"exceeding the {MAX_PALETTE_ENTRIES}-entry PNG-3 palette limit. "
             "Use png_encoding='auto' or 'default' to keep the RGBA output.",
         )
-    return entries, transparent
+    return entries
 
 
 def require_indexable(image: Image.Image) -> None:
-    _palette(image, "indexed")
+    _palette(_indexed_rgba(image), "indexed")
 
 
 def _bit_depth(entries: int) -> int:
@@ -87,7 +100,7 @@ def _bit_depth(entries: int) -> int:
     return 8
 
 
-def _scanlines(rgba: Image.Image, entries: list[tuple[int, int, int, int]], transparent: bool, bit_depth: int) -> bytes:
+def _scanlines(rgba: Image.Image, entries: list[tuple[int, int, int, int]], bit_depth: int) -> bytes:
     mapping = {color: index for index, color in enumerate(entries)}
     index_bytes = rgba.tobytes()
     width, height = rgba.size
@@ -100,11 +113,8 @@ def _scanlines(rgba: Image.Image, entries: list[tuple[int, int, int, int]], tran
         base = y * stride
         for x in range(width):
             offset = base + x * 4
-            alpha = index_bytes[offset + 3]
-            if transparent and alpha == 0:
-                row.append(0)
-            else:
-                row.append(mapping[(index_bytes[offset], index_bytes[offset + 1], index_bytes[offset + 2], alpha)])
+            pixel = struct.unpack_from("4B", index_bytes, offset)
+            row.append(mapping[pixel])
         if bit_depth == 8:
             scanlines.extend(row)
         else:
@@ -121,7 +131,6 @@ def _scanlines(rgba: Image.Image, entries: list[tuple[int, int, int, int]], tran
 def _indexed_png(
     rgba: Image.Image,
     entries: list[tuple[int, int, int, int]],
-    transparent: bool,
     bit_depth: int,
     metadata: list[tuple[bytes, bytes]],
 ) -> bytes:
@@ -135,7 +144,7 @@ def _indexed_png(
         alphas.pop()
     if alphas:
         parts.append(_chunk(b"tRNS", bytes(alphas)))
-    parts.append(_chunk(b"IDAT", zlib.compress(_scanlines(rgba, entries, transparent, bit_depth), 9)))
+    parts.append(_chunk(b"IDAT", zlib.compress(_scanlines(rgba, entries, bit_depth), 9)))
     parts.append(_chunk(b"IEND", b""))
     return b"".join(parts)
 
@@ -152,17 +161,16 @@ def apply_png_encoding(path: Path, encoding: PngEncoding) -> PngEncodingResult:
         return PngEncodingResult(encoding, False, None, None, len(baseline), len(baseline))
     try:
         with Image.open(path) as image:
-            image.load()
-            rgba = image.convert("RGBA")
+            rgba = _indexed_rgba(image)
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise ToolError(f"Could not read staged PNG '{path}': {exc}") from exc
     metadata = _read_metadata_chunks(baseline)
-    entries, transparent = _palette(rgba, encoding)
+    entries = _palette(rgba, encoding)
     count = len(entries)
     if count > MAX_PALETTE_ENTRIES:
         return PngEncodingResult(encoding, False, count, None, len(baseline), len(baseline), kept_reason="over-256")
     bit_depth = _bit_depth(count)
-    candidate = _indexed_png(rgba, entries, transparent, bit_depth, metadata)
+    candidate = _indexed_png(rgba, entries, bit_depth, metadata)
     if encoding == "auto" and len(candidate) >= len(baseline):
         return PngEncodingResult(
             encoding, False, count, bit_depth, len(baseline), len(baseline), len(candidate), kept_reason="not-smaller",

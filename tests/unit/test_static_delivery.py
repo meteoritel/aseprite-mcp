@@ -1,7 +1,6 @@
 """Publication stages changed targets only."""
 
 from os.path import normcase
-from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
@@ -15,36 +14,33 @@ from support import run
 pytestmark = pytest.mark.unit
 
 
-def test_dry_conflicting_and_unchanged_targets_skip_encoding(tmp_path, monkeypatch):
-    unchanged = Texture(tmp_path / "a.png", Image.new("RGBA", (1, 1), "red"))
-    changed = Texture(tmp_path / "b.png", Image.new("RGBA", (1, 1), "blue"))
-    unchanged.image.save(unchanged.target)
-    unchanged.image.save(changed.target)
-    encoded = []
-    save = Image.Image.save
-
-    def record_save(image, target, **options):
-        encoded.append(image)
-        save(image, target, **options)
-
-    monkeypatch.setattr(Image.Image, "save", record_save)
+def test_preflight_and_publication_preserve_unchanged_png_bytes(tmp_path):
+    unchanged = Texture(tmp_path / "a.png", Image.new("RGBA", (2, 1), (12, 34, 56, 0)))
+    changed = Texture(tmp_path / "b.png", Image.new("RGBA", (2, 1), "blue"))
+    unchanged.image.save(unchanged.target, compress_level=0)
+    unchanged.image.save(changed.target, compress_level=0)
+    before = unchanged.target.read_bytes()
 
     def publish(items, dry=False, overwrite="none"):
-        return run(deliver_static(str(tmp_path / "src.aseprite"), tmp_path, items,
-                                  dry_run=dry, overwrite=overwrite))
+        return run(deliver_static(
+            str(tmp_path / "src.aseprite"), tmp_path, items, dry_run=dry, overwrite=overwrite, png_encoding="indexed",
+        ))
 
     plan = publish([unchanged, changed], dry=True)
     assert [item.status for item in plan.changes] == ["unchanged", "conflict"]
     with pytest.raises(ToolError, match="Existing pixels differ"):
         publish([unchanged, changed])
     assert publish([unchanged]).files == []
-    assert not encoded
-    files = publish([unchanged, changed], overwrite="textures").files
-    assert list(map(Path, files)) == [changed.target]
-    assert encoded == [changed.image]
+    assert changed.target.read_bytes() == before
+    published = publish([unchanged, changed], overwrite="textures")
+    assert published.files == [str(changed.target)]
+    assert unchanged.target.read_bytes() == before
+    with Image.open(changed.target) as decoded:
+        assert decoded.mode == "P"
+        assert decoded.convert("RGBA").tobytes() == changed.image.tobytes()
 
 
-def test_indexed_reexport_ignores_hidden_rgb_but_tracks_partial_alpha(tmp_path):
+def test_indexed_reexport_preserves_the_published_file(tmp_path):
     image = Image.new("RGBA", (2, 1), (12, 34, 56, 0))
     image.putpixel((1, 0), (12, 34, 56, 1))
     texture = Texture(tmp_path / "cutout.png", image)
@@ -56,10 +52,28 @@ def test_indexed_reexport_ignores_hidden_rgb_but_tracks_partial_alpha(tmp_path):
         ))
 
     publish(False)
+    before = texture.target.read_bytes()
+    image.putpixel((0, 0), (90, 80, 70, 0))
     assert publish(True).changes[0].status == "unchanged"
-    assert image.getpixel((0, 0)) == (12, 34, 56, 0)
+    assert publish(False).files == []
     image.putpixel((1, 0), (13, 34, 56, 1))
     assert publish(True).changes[0].status == "modified"
+    assert texture.target.read_bytes() == before
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_unchanged_png_still_requires_indexed_capacity(tmp_path, dry_run):
+    image = Image.new("RGBA", (257, 1))
+    image.putdata([(x % 256, x // 256, 0, 255) for x in range(257)])
+    texture = Texture(tmp_path / "many.png", image)
+    image.save(texture.target)
+    before = texture.target.read_bytes()
+    with pytest.raises(ToolError, match="256-entry"):
+        run(deliver_static(
+            str(tmp_path / "source.png"), tmp_path, [texture], dry_run=dry_run,
+            overwrite="textures", png_encoding="indexed",
+        ))
+    assert texture.target.read_bytes() == before
 
 
 @pytest.mark.parametrize("kind", ["block", "model", "plant", "frame"])

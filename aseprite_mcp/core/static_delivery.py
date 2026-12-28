@@ -12,7 +12,7 @@ from PIL import Image
 from .concurrency import reserve_artifacts
 from .contracts import ContractModel
 from .file_publication import FileReplacement, publish_files, require_distinct_paths
-from .png_encoding import PngEncoding, apply_png_encoding, require_indexable
+from .png_encoding import PngEncoding, apply_png_encoding, matches_png, require_indexable
 
 TextureOverwrite = Literal["none", "textures"]
 Overwrite = Literal["none", "textures", "all"]
@@ -72,20 +72,6 @@ def check_static_sidecar(sidecar: Path) -> None:
         raise ToolError(f"Static PNG conflicts with existing animation metadata in '{sidecar}'. {advice}")
 
 
-def _same_contents(item: Texture | Definition, encoding: PngEncoding) -> bool:
-    if isinstance(item, Definition):
-        return json.loads(item.target.read_text(encoding="utf-8-sig")) == item.document
-    with Image.open(item.target) as existing:
-        if existing.format != "PNG" or existing.n_frames != 1 or existing.size != item.image.size:
-            return False
-        expected = item.image.convert("RGBA")
-        if existing.mode == "P" and encoding != "default":
-            # Indexed output maps every fully transparent source color to transparent black.
-            transparent = expected.getchannel("A").point([255] + [0] * 255)
-            expected.paste((0, 0, 0, 0), mask=transparent)
-        return existing.convert("RGBA").tobytes() == expected.tobytes()
-
-
 def _compare(
     item: Texture | Definition, overwrite: Overwrite, destinations: set[Path], encoding: PngEncoding,
 ) -> FileChange:
@@ -108,7 +94,10 @@ def _compare(
     if not exists:
         return FileChange(path=str(path), exists=False, status="created", reason="New file")
     try:
-        same = _same_contents(item, encoding)
+        if isinstance(item, Texture):
+            same = matches_png(path, item.image, encoding)
+        else:
+            same = json.loads(path.read_text(encoding="utf-8-sig")) == item.document
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
         return conflict(f"Cannot compare existing file: {exc}")
     if same:
