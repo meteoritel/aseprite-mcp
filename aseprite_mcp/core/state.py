@@ -61,7 +61,7 @@ def get_active_file() -> str | None:
 @contextmanager
 def bind_active_file():
     """Keep implicit filenames stable while a request waits for its locks."""
-    token = _request_active_file.set(_active_file)
+    token = _request_active_file.set(get_active_file())
     try:
         yield
     finally:

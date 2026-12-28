@@ -11,11 +11,11 @@ from typing import Annotated, Any, Literal, Self
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BeforeValidator, ValidationError, model_validator
 
-from ..concurrency import reserve_artifacts
+from ..concurrency import Reservation
 from ..contracts import ContractModel, NonEmptyStr, PositiveInt, Region
 from ..editing import NATIVE_EXTENSIONS
 from ..operations import run_operation
-from ..state import get_active_file, prepare_filename, set_active_file
+from ..state import get_active_file
 from .custom_block import (
     Bindings, Elements, ModelElementSpec, ModelPlan, ModelPreset, ModelSourceKind, ModelSpecSource,
     box_model_slots, plan_model,
@@ -127,8 +127,8 @@ class ModelRequest:
         # Without explicit geometry, only the default cube can stand alone.
         return self.resource_roots is None and textures.keys() == set(box_model_slots(None, None))
 
-    async def resolve(
-        self, embedded: EmbeddedModelSpec | None = None, *,
+    def resolve(
+        self, locks: Reservation, embedded: EmbeddedModelSpec | None = None, *,
         filename: str | None = None, textures: Bindings | None = None,
     ) -> ResolvedModel:
         version = self.minecraft_version
@@ -150,8 +150,8 @@ class ModelRequest:
             raise ToolError("resource_roots requires model_path")
 
         if model_path is not None:
-            plan = await load_model_json_plan(
-                model_path, minecraft_version=version, resource_roots=roots, textures=textures,
+            plan = load_model_json_plan(
+                locks, model_path, minecraft_version=version, resource_roots=roots, textures=textures,
                 front_facing=facing, spec_source=source,
             )
         else:
@@ -159,7 +159,15 @@ class ModelRequest:
                 version, preset, elements, textures, uv_mode,
                 front_facing=facing, spec_source=source,
             )
-        return ResolvedModel(plan, elements, roots, self, filename)
+        png_paths = {}
+        for name, binding in plan.bindings.items():
+            if binding.png_path is None:
+                continue
+            path = Path(locks.source(binding.png_path, anchor=False))
+            if path.suffix.lower() != ".png":
+                raise ToolError(f"textures.{name}.png_path must point to a .png file: '{path}'")
+            png_paths[name] = path
+        return ResolvedModel(plan, elements, roots, self, filename, png_paths)
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +177,7 @@ class ResolvedModel:
     resource_roots: list[str] | None
     request: ModelRequest
     filename: str | None
+    png_paths: dict[str, Path]
 
     def for_project(self, *, texture_size: int, uv_guide_layer: str | None) -> EmbeddedModelSpec:
         plan = self.plan
@@ -215,7 +224,7 @@ class ResolvedModel:
 
 
 async def resolve_model_input(
-    filename: str, request: ModelRequest, textures: Bindings | None,
+    locks: Reservation, filename: str, request: ModelRequest, textures: Bindings | None,
 ) -> ResolvedModel:
     """Bind the same source for spec inheritance, texture sampling and replay."""
     if not filename:
@@ -226,16 +235,11 @@ async def resolve_model_input(
         else:
             needs_project = not request.has_standalone_pngs(textures) and get_active_file() is not None
         if not needs_project:
-            return await request.resolve(textures=textures)
+            return request.resolve(locks, textures=textures)
 
-    source = prepare_filename(filename, anchor=False)
-    if not filename:
-        await reserve_artifacts([Path(source)], read_only=True)
+    source = locks.source(filename, anchor=Path(filename).suffix.lower() in NATIVE_EXTENSIONS)
     if Path(source).suffix.lower() not in NATIVE_EXTENSIONS:
-        return await request.resolve(filename=source, textures=textures)
+        return request.resolve(locks, filename=source, textures=textures)
 
     state = await read_native_model_project_state(source)
-    resolved = await request.resolve(state.model_spec, filename=source, textures=textures)
-    if filename:
-        set_active_file(source)
-    return resolved
+    return request.resolve(locks, state.model_spec, filename=source, textures=textures)

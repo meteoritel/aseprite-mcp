@@ -9,14 +9,14 @@ import tempfile
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from ..concurrency import reserve_artifacts
+from ..concurrency import Reservation
 from ..contracts import LayerGroupSpec, Region
 from ..editing import compile_canvas_layers, parse_palette_colors
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..static_textures import TextureDiagnostic
 from .custom_block import ModelPlan, SlotUvSummary, build_uv_mappings, collect_model_diagnostics
 from .custom_block_render import render_uv_guide_image
-from .model_spec import EmbeddedModelSpec, ModelRequest, read_native_model_project_state
+from .model_spec import EmbeddedModelSpec, ModelRequest, NativeProjectState, ResolvedModel, read_native_model_project_state
 from .model_textures import static_png
 
 
@@ -65,25 +65,19 @@ def _choose_uv_guide_layer_name(blocked_names: set[str], preferred: str | None =
     return f"_uv_guide_{suffix}"
 
 
-async def plan_model_project(
-    request: ModelRequest,
+def plan_model_project(
+    resolved: ResolvedModel,
     *,
     texture_size: int,
     import_existing_textures: bool,
     include_uv_guide: bool,
 ) -> ModelProjectPlan:
     """Resolve model geometry, slot rectangles, imported pack textures, and UV mappings."""
-    resolved = await request.resolve()
     plan = resolved.plan
 
     imported_slots: dict[str, str] = {}
     imported_images: dict[str, Image.Image] = {}
     if import_existing_textures and plan.source_kind == "model_json":
-        existing_paths = [
-            path for path in plan.pack_textures.values() if path is not None and path.is_file()
-        ]
-        if existing_paths:
-            await reserve_artifacts(existing_paths, read_only=True)
         for slot in plan.bindings:
             pack_path = plan.pack_textures.get(slot)
             if pack_path is not None and pack_path.is_file():
@@ -123,16 +117,9 @@ async def plan_model_project(
     )
 
 
-async def plan_model_project_update(
-    filename: str,
-    request: ModelRequest,
-    *,
-    texture_size: int | None,
-    import_existing_textures: bool,
-    include_uv_guide: bool | None,
-    remove_unused_slots: bool,
-) -> ModelProjectUpdatePlan:
-    """Plan a non-destructive geometry/UV/slot update while preserving all painted slot artwork."""
+async def resolve_model_project_update(
+    locks: Reservation, filename: str, request: ModelRequest,
+) -> tuple[NativeProjectState, ResolvedModel]:
     state = await read_native_model_project_state(filename)
     if state.frames != 1:
         raise ToolError("update_minecraft_model requires a single-frame project")
@@ -145,8 +132,19 @@ async def plan_model_project_update(
             "This project has no embedded Minecraft model spec. "
             "Pass preset, elements, or model_path to attach a model spec and update the project."
         )
+    return state, request.resolve(locks, existing_spec)
 
-    resolved = await request.resolve(existing_spec)
+
+def plan_model_project_update(
+    state: NativeProjectState, resolved: ResolvedModel,
+    *,
+    texture_size: int | None,
+    import_existing_textures: bool,
+    include_uv_guide: bool | None,
+    remove_unused_slots: bool,
+) -> ModelProjectUpdatePlan:
+    """Plan a non-destructive geometry/UV/slot update while preserving all painted slot artwork."""
+    existing_spec = state.model_spec
     plan = resolved.plan
     prior_guide = existing_spec.uv_guide_layer if existing_spec is not None else None
     effective_texture_size = texture_size or (existing_spec.texture_size if existing_spec is not None else 16)
@@ -163,14 +161,6 @@ async def plan_model_project_update(
     imported_slots: dict[str, str] = {}
     imported_images: dict[str, Image.Image] = {}
     if import_existing_textures and plan.source_kind == "model_json":
-        missing_paths = [
-            plan.pack_textures[slot]
-            for slot in plan.bindings
-            if slot not in existing_slices and plan.pack_textures.get(slot) is not None
-        ]
-        existing_pack_files = [path for path in missing_paths if path is not None and path.is_file()]
-        if existing_pack_files:
-            await reserve_artifacts(existing_pack_files, read_only=True)
         for slot in plan.bindings:
             if slot in existing_slices:
                 continue

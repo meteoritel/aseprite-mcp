@@ -70,8 +70,8 @@ class GuiSpriteTarget(ContractModel):
     slice_name: str = Field(min_length=1, description="Exact Aseprite slice name.")
     resource_path: Annotated[str, AfterValidator(_resource_path)] = Field(description="Lowercase relative GUI resource path without the .png extension.")
 
-    def output_paths(self, directory: Path) -> tuple[Path, Path]:
-        return directory / f"{self.resource_path}.png", directory / f"{self.resource_path}.png.mcmeta"
+    def png_path(self, directory: Path) -> Path:
+        return directory / f"{self.resource_path}.png"
 
 
 def _unique_targets(targets: list[GuiSpriteTarget]) -> list[GuiSpriteTarget]:

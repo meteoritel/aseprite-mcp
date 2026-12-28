@@ -9,7 +9,7 @@ from mcp.server import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, CallToolResult, TextContent, Tool as MCPTool
 
-from .core.concurrency import ExpandedPlan, ResourceLockManager, scheduled_resources
+from .core.concurrency import resource_locks
 from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ContractValidationError, image_tool_result
 from .core.instructions import load_instructions
 from .core.state import bind_active_file
@@ -31,7 +31,7 @@ async def _lifespan(server):
         cleanup_review_directory()
 
 
-def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractTool:
+def _load_tool(spec: ToolSpec) -> ContractTool:
     module = import_module(f".tools.{spec.module}", __name__)
     fn = getattr(module, spec.name)
     tool = ContractTool.from_function(
@@ -47,15 +47,13 @@ def _load_tool(spec: ToolSpec, lock_manager: ResourceLockManager) -> ContractToo
     @wraps(fn)
     async def scheduled(**arguments):
         with bind_active_file():
-            plan = spec.resources(arguments)
-            while True:
-                try:
-                    async with scheduled_resources(lock_manager, plan):
-                        output = await fn(**arguments)
-                        output.next = build_next_steps(spec.name, arguments=arguments, data=output.data)
-                        return image_tool_result(output) if output.pngs else output
-                except ExpandedPlan as expanded:
-                    plan = expanded.plan
+            if spec.resources is None:
+                output = await fn(**arguments)
+            else:
+                async with resource_locks.acquire(spec.resources(arguments)):
+                    output = await fn(**arguments)
+            output.next = build_next_steps(spec.name, arguments=arguments, data=output.data)
+            return image_tool_result(output) if output.pngs else output
 
     tool.fn = scheduled
     return tool
@@ -86,8 +84,7 @@ class AsepriteServer(MCPServer):
 def create_server() -> MCPServer:
     """Assemble the public tools and the discovery interface."""
     instructions = load_instructions(Path(__file__).resolve().parent / "instructions.md")
-    lock_manager = ResourceLockManager()
-    catalog = {spec.name: _load_tool(spec, lock_manager) for spec in TOOL_CATALOG.values()}
+    catalog = {spec.name: _load_tool(spec) for spec in TOOL_CATALOG.values()}
     discovery = create_discovery_tools(catalog)
     if any(tool.name in catalog for tool in discovery):
         raise ValueError("Discovery tool name already exists in the tool catalog")

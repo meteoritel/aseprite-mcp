@@ -53,7 +53,7 @@ class ToolSpec:
     examples: tuple[dict, ...]
     effect_note: str | None = None
     distinction: str | None = None
-    resources: locks.LockPlanner = locks.lock_write
+    resources: locks.LockPlanner | None = locks.lock_write
     role: Literal["default", "inspect", "terminal"] = "default"
     exclusive_arguments: tuple[ExclusiveArguments, ...] = ()
     unknown_argument_hints: tuple[tuple[str, str], ...] = ()
@@ -101,7 +101,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "canvas", "minecraft", "create_minecraft_model", "extension", Stage.INIT,
-        effect="edit_project", intent_group="minecraft_model", resources=locks.lock_model_create,
+        effect="edit_project", intent_group="minecraft_model", resources=None,
         exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
         distinction="Initialize a layered static Java model project with embedded model spec, slices and optional UV guide.",
         terms=(*_MODEL_TERMS, "创建模型", "初始化模型", "创建静态模型", "创建方块模型", "模型贴图工程", "UV引导",
@@ -230,7 +230,7 @@ _TOOLS = (
         "export", "export", "export_sprite", "core", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Write the entire timeline as GIF or numbered images.",
-        resources=locks.lock_export,
+        resources=None,
         role="terminal",
         terms=("导出精灵", "导出动画", "整个工程", "全部帧", "export sprite", "animated gif", "png sequence"),
         examples=({"output_filename": "animation.gif", "format": "gif"},),
@@ -239,7 +239,7 @@ _TOOLS = (
         "export", "export", "copy_sprite", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="export",
         distinction="Copy the entire .aseprite project verbatim (preserves all layers, frames, tags, and slices).",
-        resources=locks.lock_sprite_copy,
+        resources=None,
         terms=('复制工程', 'copy sprite'),
         examples=({'output_filename': 'copy.aseprite'},),
     ),
@@ -247,7 +247,7 @@ _TOOLS = (
         "export", "export", "export_slice_project", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="export",
         distinction="Extract a named slice and layer group into a standalone layered .aseprite project (preserves slice frame and transparent padding).",
-        resources=locks.lock_sprite_copy,
+        resources=None,
         terms=(
             "按切片导出工程", "切片导出工程", "拆出分层工程", "提取切片工程", "export slice project",
             "export layered slice", "slice to aseprite", "extract slice",
@@ -262,7 +262,7 @@ _TOOLS = (
         "export", "export", "export_frame", "core", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Write one selected frame to PNG.",
-        resources=locks.lock_export,
+        resources=None,
         role="terminal",
         terms=(
             "导出帧", "导出单帧", "单帧", "导出图片", "导出PNG", "PNG预览", "export frame", "single frame", "still image",
@@ -274,7 +274,7 @@ _TOOLS = (
         "export", "export", "export_tag", "core", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Write one animation tag as GIF or PNGs.",
-        resources=locks.lock_export,
+        resources=None,
         role="terminal",
         terms=("导出标签", "标签动画", "export tag", "tagged gif"),
         examples=({"tag_name": "walk", "output_filename": "walk.gif"},),
@@ -283,7 +283,7 @@ _TOOLS = (
         "export", "minecraft", "export_minecraft_texture", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Write one texture or a looping animated strip with Minecraft tick timing.",
-        resources=locks.lock_minecraft_texture,
+        resources=None,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         role="terminal",
         terms=("纹理导出", "导出纹理", "动画贴图", "资源包", "mcmeta", "minecraft texture", "animated texture"),
@@ -295,7 +295,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "export", "minecraft", "export_minecraft_model", "extension", Stage.EXPORT,
-        effect="write_artifact", intent_group="minecraft_model", resources=locks.lock_model_export, role="terminal",
+        effect="write_artifact", intent_group="minecraft_model", resources=None, role="terminal",
         exclusive_arguments=(_MODEL_SHAPE,),
         unknown_argument_hints=_MODEL_TEXTURE_SIZE_HINTS,
         distinction="Export non-full boxes or glass with UVs, PNGs, blockstates (honoring front_facing) and loader hints.",
@@ -305,7 +305,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "export", "minecraft", "export_minecraft_block", "extension", Stage.EXPORT,
-        effect="write_artifact", intent_group="minecraft_block", resources=locks.lock_read, role="terminal",
+        effect="write_artifact", intent_group="minecraft_block", resources=None, role="terminal",
         distinction="Generate a full cube model with six face bindings, default blockstate and PNGs under the mod root.",
         terms=(*_BLOCK_TERMS, "导出 Minecraft 方块", "导出方块", "方块资源", "方块模型", "方块六面绑定", "方块状态", "export minecraft block",
                "export block model", "cube blockstates", "block face textures"),
@@ -313,7 +313,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "export", "export", "export_static_textures", "extension", Stage.EXPORT,
-        effect="write_artifact", intent_group="static_textures", resources=locks.lock_read, role="terminal",
+        effect="write_artifact", intent_group="static_textures", resources=None, role="terminal",
         distinction="Write separate PNGs from frames, slices or block slots. Preserve JSON and sidecars.",
         exclusive_arguments=(STATIC_NAMES, STATIC_SELECTION, *STATIC_BLOCK_SELECTION),
         terms=("更新贴图", "仅更新贴图", "更新槽位", "更新单个槽位", "导出切片", "切片导出", "export slices", "纯贴图", "批量静态贴图", "仅更新 PNG", "导出生长帧", "按帧导出", "static textures", "textures only",
@@ -325,7 +325,7 @@ _TOOLS = (
         "export", "minecraft", "export_minecraft_plant", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="minecraft_plant",
         distinction="Write plant or crop growth stages as separate PNGs with models and blockstates.",
-        resources=locks.lock_read,
+        resources=None,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         role="terminal",
         terms=(
@@ -684,7 +684,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "review", "minecraft", "review_minecraft_model", "extension", Stage.REVIEW,
-        effect="read", intent_group="minecraft_model", resources=locks.lock_model_review,
+        effect="read", intent_group="minecraft_model", resources=None,
         exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
         unknown_argument_hints=_MODEL_TEXTURE_SIZE_HINTS,
         distinction="Review static Java boxes, embedded project specs, or model JSON with flexible cameras, UV diagnostics and Alpha.",
@@ -701,7 +701,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "canvas", "minecraft", "update_minecraft_model", "extension", Stage.EDIT,
-        effect="edit_project", intent_group="minecraft_model", resources=locks.lock_model_update,
+        effect="edit_project", intent_group="minecraft_model", resources=None,
         exclusive_arguments=(_REVIEW_MODEL_SHAPE,),
         distinction="Update an existing Minecraft model project's geometry, UVs, front_facing, and UV guide while preserving painted slot artwork.",
         terms=(*_MODEL_TERMS, "更新模型", "修改模型几何", "更新模型规格", "保留材质改结构", "刷新UV引导",
@@ -713,7 +713,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "review", "minecraft", "review_minecraft_block", "extension", Stage.REVIEW,
-        effect="read", intent_group="minecraft_block", resources=locks.lock_frame_review,
+        effect="read", intent_group="minecraft_block", resources=None,
         distinction="Inspect opaque full cube UVs, orthographic corners, 3x3 walls and seams from named groups or a square PNG.",
         effect_note="Only save_preview_to persists PNGs.",
         terms=(*_BLOCK_TERMS, *_PREVIEW_3D_TERMS, "预览方块", "方块审阅", "方块预览", "方块墙", "拼缝", "审阅方块", "minecraft block review", "review minecraft block",
@@ -725,7 +725,7 @@ _TOOLS = (
         effect="read", intent_group="minecraft_plant",
         effect_note="Only save_preview_to persists PNGs.",
         distinction="Preview single-block Minecraft Java plants/crops on cross or crop 3D models across growth stages (read-only).",
-        resources=locks.lock_plant_review,
+        resources=None,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
         terms=(
             "预览植物", "预览作物", "预览植株", "审阅作物", "审阅植物", "审阅植株", "植株审阅", "植物预览", "植株预览", "作物审阅", "作物预览", "生长阶段预览", "交叉模型", "井字模型",
@@ -960,7 +960,7 @@ _TOOLS = (
         "export", "export", "export_atlas", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export a flattened PNG atlas and UV JSON manifest for named slices (no layers).",
-        resources=locks.lock_export,
+        resources=None,
         role="terminal",
         terms=("命名切片", "图集导出", "UV 清单", "atlas", "manifest"),
         examples=({"output_filename": "atlas.png", "data_filename": "atlas.json", "slice_names": ["button"]},),
@@ -969,7 +969,7 @@ _TOOLS = (
         "export", "export", "export_spritesheet", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Pack timeline frames into a flattened PNG sheet (no layers).",
-        resources=locks.lock_export,
+        resources=None,
         role="terminal",
         terms=("精灵表", "图集导出", "spritesheet", "atlas"),
         examples=({"output_filename": "D:/art/sheet.png", "sheet_type": "horizontal", "scale": 1},),
@@ -978,7 +978,7 @@ _TOOLS = (
         "export", "export", "export_layers", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export individual layers as separate full-canvas PNGs (flattened per layer).",
-        resources=locks.lock_export,
+        resources=None,
         role="terminal",
         terms=("分图层导出", "导出图层", "split layers"),
         examples=({"output_directory": "D:/art/layers"},),
@@ -987,7 +987,7 @@ _TOOLS = (
         "export", "export", "export_group_sprites", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export flattened PNG per group child cropped to visible bounds (drops padding, no layers).",
-        resources=locks.lock_group_sprite_export,
+        resources=None,
         role="terminal",
         terms=("隔离导出", "分组散图", "group sprite export"),
         examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "output_filename": "button.png"}]},),
@@ -996,7 +996,7 @@ _TOOLS = (
         "export", "export", "export_animation_gifs", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Export animated GIF per group or slice (flattened, no layers).",
-        resources=locks.lock_animation_gif_export,
+        resources=None,
         exclusive_arguments=GIF_FRAME_SELECTION,
         role="terminal",
         terms=(
@@ -1025,7 +1025,7 @@ _TOOLS = (
         "export", "minecraft", "export_slices_to_minecraft", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
         distinction="Use slice names as Minecraft texture names and write empty .png.mcmeta files by default.",
-        resources=locks.lock_slice_textures,
+        resources=None,
         role="terminal",
         terms=("套装纹理", "套装切片导出", "Minecraft 切片", "minecraft slices", "minecraft item set", "export slices to minecraft"),
         examples=({
@@ -1038,7 +1038,7 @@ _TOOLS = (
         "export", "minecraft", "export_minecraft_gui_sprites", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="nine_slice",
         distinction="Export flattened PNG + gui.scaling .mcmeta per nine-slice at fixed slice bounds (no layers).",
-        resources=locks.lock_gui_sprite_export,
+        resources=None,
         role="terminal",
         terms=(
             "原版GUI", "九宫格", "九宫格导出", "导出九宫格", "GUI导出", "gui.scaling", "minecraft gui", "gui sprites",

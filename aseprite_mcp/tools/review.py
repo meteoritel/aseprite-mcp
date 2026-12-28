@@ -16,7 +16,7 @@ from pydantic.json_schema import SkipJsonSchema
 from ..core.contracts import (
     MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerRef, NonEmptyStr, Palette, Region, ToolOutput, unique_items,
 )
-from ..core.concurrency import reserve_artifacts
+from ..core.concurrency import Reservation, path_locks, resource_locks
 from ..core.sheets import LabelScale, SheetText, parse_backgrounds
 from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.frame_review import (
@@ -50,7 +50,9 @@ from ..core.minecraft.plant import (
     is_png_path,
     load_plant_source,
 )
-from ..core.minecraft.plant_render import RenderedPreviewPage, render_plant_review_sheets
+from ..core.minecraft.plant_render import (
+    RenderedPreviewPage, load_ground_textures, render_plant_review_sheets, resolve_ground_files, resolve_ground_kind,
+)
 from ..core.minecraft.version import DEFAULT_MINECRAFT_VERSION, resolve_minecraft_version
 from ..core.operations import run_operation
 from ..core.pixel_metrics import Coordinate, SeamReport
@@ -113,31 +115,31 @@ async def _publish_sheets(
 ) -> tuple[list[_SavedSheet], list[bytes]]:
     targets = [p for p in destinations if p is not None]
     require_distinct_paths([Path(source), *targets])
-    review_dir = Path(get_review_directory())
-    session_paths = []
-    previews = []
-    png_bytes = []
-    replacements = []
-    await reserve_artifacts(targets)
-    try:
-        for image, destination in zip(images, destinations, strict=True):
-            session_png = review_dir / f"minecraft-{uuid.uuid4().hex}.png"
-            session_paths.append(session_png)
-            image.save(session_png)
-            if destination is not None:
-                replacements.append(FileReplacement(session_png, destination))
-            png_bytes.append(session_png.read_bytes())
-            previews.append(_SavedSheet(
-                preview_png=str(session_png), saved_preview_png=str(destination) if destination else None,
-                width=image.width, height=image.height,
-            ))
-        if replacements:
-            publish_files(replacements)
-    except BaseException:
-        for path in session_paths:
-            path.unlink(missing_ok=True)
-        raise
-    return previews, png_bytes
+    async with resource_locks.acquire(path_locks(writes=targets)):
+        review_dir = Path(get_review_directory())
+        session_paths = []
+        previews = []
+        png_bytes = []
+        replacements = []
+        try:
+            for image, destination in zip(images, destinations, strict=True):
+                session_png = review_dir / f"minecraft-{uuid.uuid4().hex}.png"
+                session_paths.append(session_png)
+                image.save(session_png)
+                if destination is not None:
+                    replacements.append(FileReplacement(session_png, destination))
+                png_bytes.append(session_png.read_bytes())
+                previews.append(_SavedSheet(
+                    preview_png=str(session_png), saved_preview_png=str(destination) if destination else None,
+                    width=image.width, height=image.height,
+                ))
+            if replacements:
+                publish_files(replacements)
+        except BaseException:
+            for path in session_paths:
+                path.unlink(missing_ok=True)
+            raise
+        return previews, png_bytes
 
 
 class PlantPreviewArtifact(_SavedSheet):
@@ -169,10 +171,10 @@ class PlantReviewResult(ContractModel):
     preview_lifetime: Literal["session"] = "session"
 
 
-def _resolve_resource_root(resource_root: str) -> Path | None:
+def _resolve_resource_root(locks: Reservation, resource_root: str) -> Path | None:
     if not resource_root:
         return None
-    resolved = Path(prepare_filename(resource_root, must_exist=True, anchor=False))
+    resolved = Path(locks.source(resource_root, anchor=False))
     if not resolved.is_dir():
         raise ToolError(f"resource_root must be an existing directory: {resolved}")
     return resolved
@@ -250,20 +252,25 @@ async def review_minecraft_plant(
     if cluster_frame_index is not None and not cluster:
         raise ToolError("cluster_frame_index requires cluster=true")
 
-    resolved_resource_root = _resolve_resource_root(resource_root)
     save_target = resolve_save_preview_path(save_preview_to)
+    kinds = {model.name: resolve_ground_kind(ground, model) for model in models}
 
-    raw_source = resolve_filename(filename)
-    resolved_filename = prepare_filename(filename, anchor=not (raw_source and is_png_path(raw_source)))
+    async def prepare(locks: Reservation):
+        path = locks.source(filename, anchor=not is_png_path(filename))
+        root = _resolve_resource_root(locks, resource_root)
+        files = {
+            kind: resolve_ground_files(locks, kind, root) if root is not None else None
+            for kind in dict.fromkeys(kinds.values()) if kind is not None
+        }
+        return path, files
 
-    source = await load_plant_source(
-        resolved_filename,
-        allow_png=True,
-        frame_index=frame_index,
-        tag_name=tag_name,
-        age_ranges=age_ranges,
-        growth_property=growth_property,
-    )
+    async with resource_locks.prepare(prepare) as (resolved_filename, files):
+        textures = {kind: load_ground_textures(kind, paths) for kind, paths in files.items()}
+        ground_by_model = {name: textures[kind] if kind is not None else None for name, kind in kinds.items()}
+        source = await load_plant_source(
+            resolved_filename, frame_index=frame_index, tag_name=tag_name,
+            age_ranges=age_ranges, growth_property=growth_property,
+        )
 
     selected_views = (
         list[PlantView](views)
@@ -292,11 +299,10 @@ async def review_minecraft_plant(
         source,
         models,
         selected_views,
-        ground=ground,
+        ground_by_model=ground_by_model,
         cluster=cluster,
         cluster_stage=cluster_stage,
         text=text, labels=() if missing else stage_labels or (), explicit_ages=age_ranges is not None,
-        resource_root=resolved_resource_root,
         minecraft_version=resolved_version.version,
     )
     save_paths = _plant_save_targets(save_target, pages)
@@ -446,10 +452,14 @@ async def review_minecraft_model(
         preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
         uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
     )
-    resolved = await resolve_model_input(filename, request, textures)
     parsed = parse_backgrounds(backgrounds or ["checker"])
     target = resolve_save_preview_path(save_preview_to)
-    source = await load_model(resolved)
+
+    async def prepare(locks: Reservation):
+        return await resolve_model_input(locks, filename, request, textures)
+
+    async with resource_locks.prepare(prepare) as resolved:
+        source = await load_model(resolved)
     pages = render_model_pages(
         resolved.plan,
         source,
@@ -525,9 +535,12 @@ async def review_minecraft_block(
     text = SheetText.load(label_font, label_scale)
     version = resolve_minecraft_version(minecraft_version, feature="block")
     target = resolve_save_preview_path(save_preview_to)
-    raw = resolve_filename(filename)
-    source = prepare_filename(filename, anchor=not (raw and is_png_path(raw)))
-    block = await load_block(source, template, allow_png=True)
+
+    async def prepare(locks: Reservation):
+        return locks.source(filename, anchor=not is_png_path(filename))
+
+    async with resource_locks.prepare(prepare) as source:
+        block = await load_block(source, template, allow_png=True)
     walls = wall_modes or []
     selected = views or []
     if "mixed" in walls and not {"front", "side"} <= block.images.keys():

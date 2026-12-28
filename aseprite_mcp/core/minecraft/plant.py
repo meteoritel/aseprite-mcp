@@ -109,10 +109,6 @@ class LoadedPlantSource:
     stages: tuple[PlantStage, ...]
     diagnostics: tuple[PlantDiagnostic, ...]
 
-    @property
-    def is_growth(self) -> bool:
-        return self.growth_property is not None
-
 
 def _cross_quads() -> tuple[Quad, ...]:
     origin: Vec3 = (8.0, 8.0, 8.0)
@@ -336,7 +332,6 @@ def _require_square_size(width: int, height: int, filename: str) -> int:
 async def load_plant_source(
     filename: str,
     *,
-    allow_png: bool,
     frame_index: int | None = None,
     tag_name: str = "",
     age_ranges: Sequence[Sequence[int]] | None = None,
@@ -344,8 +339,6 @@ async def load_plant_source(
 ) -> LoadedPlantSource:
     """Validate source format, resolve selected frames and age ranges, and read composited RGBA textures."""
     if is_png_path(filename):
-        if not allow_png:
-            raise ToolError("export_minecraft_plant requires a native .aseprite or .ase project")
         if tag_name:
             raise ToolError("External PNG images do not have animation tags; omit tag_name")
         if frame_index is not None and frame_index != 1:
@@ -369,8 +362,7 @@ async def load_plant_source(
         )
         canvas_size = images[0].width
     else:
-        allowed = "a native .aseprite/.ase project or a single .png image" if allow_png else "a native .aseprite/.ase project"
-        raise ToolError(f"Unsupported plant source '{filename}': provide {allowed}.")
+        raise ToolError(f"Unsupported plant source '{filename}': provide a native .aseprite/.ase project or a single .png image.")
 
     resolved_property, resolved_ranges = resolve_age_ranges(selected_frames, age_ranges, growth_property)
 

@@ -1,5 +1,6 @@
 """Static Java block model JSON loader, UV mapping projection, rectangular atlases, and cache invalidation."""
 
+import asyncio
 from io import BytesIO
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ from PIL import Image
 from pydantic import TypeAdapter
 import pytest
 
+from aseprite_mcp.core.concurrency import path_locks, resource_locks
 from aseprite_mcp.core.contracts import Region
 from aseprite_mcp.core.minecraft.custom_block import ModelElementSpec, TextureSlotBinding
 from aseprite_mcp.core.minecraft.model_loader import infer_resource_root, load_model_json_plan
@@ -19,6 +21,17 @@ from aseprite_mcp.tools.review import review_minecraft_model
 from support import run
 
 pytestmark = pytest.mark.unit
+
+
+def _prepared(plan, *args, **kwargs):
+    async def discover(locks):
+        return plan(locks, *args, **kwargs)
+
+    async def read():
+        async with resource_locks.prepare(discover) as result:
+            return result
+
+    return run(read())
 
 
 def _write_json(path: Path, body: dict) -> Path:
@@ -128,7 +141,7 @@ def test_shared_sprite_binding_preserves_each_face_render_pass_and_json_index(tm
         ],
     })
     alias_binding = TextureSlotBinding(slice_name="screen")
-    plan = run(load_model_json_plan(str(model_json), minecraft_version="26.1", textures={"back": alias_binding}))
+    plan = _prepared(load_model_json_plan, str(model_json), minecraft_version="26.1", textures={"back": alias_binding})
     assert plan.slot_aliases == {"back": "front"}
     assert plan.bindings == {"front": alias_binding}
     assert plan.explicit_slots == {"front"}
@@ -146,9 +159,34 @@ def test_unbound_variable_rejects_conflicting_alias_bindings_before_pack_lookup(
         "elements": [{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"up": {"texture": "#top"}}}],
     })
     with pytest.raises(ToolError, match="Conflicting bindings for shared sprite slot 'wood'"):
-        run(load_model_json_plan(str(model_json), minecraft_version="1.21.1", textures={
+        _prepared(load_model_json_plan, str(model_json), minecraft_version="1.21.1", textures={
             "wood": TextureSlotBinding(slice_name="side"), "top": TextureSlotBinding(slice_name="end"),
-        }))
+        })
+
+
+def test_model_waits_for_parent_and_pack_png_before_probing_missing_files(tmp_path):
+    child = _write_json(tmp_path / "assets/demo/models/block/child.json", {"parent": "demo:block/base"})
+    parent = child.with_name("base.json")
+    texture = tmp_path / "assets/demo/textures/block/base.png"
+
+    async def scenario():
+        async with asyncio.timeout(5):
+            async with resource_locks.acquire(path_locks(writes=[texture])):
+                async with resource_locks.acquire(path_locks(writes=[parent])):
+                    task = asyncio.create_task(review_minecraft_model(model_path=str(child)))
+                    await asyncio.sleep(0)
+                    assert not task.done()
+                    _write_json(parent, {
+                        "parent": "minecraft:block/cube_all", "textures": {"all": "demo:block/base"},
+                    })
+                await asyncio.sleep(0)
+                assert not task.done()
+                _write_png(texture, (16, 16), (120, 10, 10, 255))
+            report = (await task).data
+        assert report.parent_chain == ["demo:block/base", "minecraft:block/cube_all"]
+        assert report.slots["all"].texture_file == str(texture.resolve())
+
+    run(scenario())
 
 
 def test_model_loader_builtin_vanilla_parent_and_cache_invalidation(tmp_path):
@@ -193,7 +231,7 @@ def test_model_loader_rejects_cycles_non_static_parents_and_bad_rotations(tmp_pa
     a = _write_json(pack / "assets/demo/models/block/a.json", {"parent": "demo:block/b"})
     _write_json(pack / "assets/demo/models/block/b.json", {"parent": "demo:block/a"})
     with pytest.raises(ToolError, match="Cyclic parent"):
-        run(load_model_json_plan(str(a), minecraft_version="1.21.1"))
+        _prepared(load_model_json_plan, str(a), minecraft_version="1.21.1")
 
     # Cyclic texture variable chain
     tex_cycle = _write_json(pack / "assets/demo/models/block/tex_cycle.json", {
@@ -201,7 +239,7 @@ def test_model_loader_rejects_cycles_non_static_parents_and_bad_rotations(tmp_pa
         "elements": [{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {"up": {"texture": "#a"}}}],
     })
     with pytest.raises(ToolError, match="Cyclic texture variable"):
-        run(load_model_json_plan(str(tex_cycle), minecraft_version="1.21.1"))
+        _prepared(load_model_json_plan, str(tex_cycle), minecraft_version="1.21.1")
 
     # Non-static parent
     item_model = _write_json(pack / "assets/demo/models/block/sword.json", {
@@ -209,7 +247,7 @@ def test_model_loader_rejects_cycles_non_static_parents_and_bad_rotations(tmp_pa
         "textures": {"layer0": "demo:item/sword"},
     })
     with pytest.raises(ToolError, match="non-static parent"):
-        run(load_model_json_plan(str(item_model), minecraft_version="1.21.1"))
+        _prepared(load_model_json_plan, str(item_model), minecraft_version="1.21.1")
 
     # Multi-axis rotation rejected on 1.21.1, allowed on 1.21.11
     rotated = _write_json(pack / "assets/demo/models/block/tilted.json", {
@@ -221,13 +259,13 @@ def test_model_loader_rejects_cycles_non_static_parents_and_bad_rotations(tmp_pa
         }],
     })
     with pytest.raises(ToolError, match="1.21.11"):
-        run(load_model_json_plan(str(rotated), minecraft_version="1.21.1"))
-    ok_plan = run(load_model_json_plan(str(rotated), minecraft_version="1.21.11"))
+        _prepared(load_model_json_plan, str(rotated), minecraft_version="1.21.1")
+    ok_plan = _prepared(load_model_json_plan, str(rotated), minecraft_version="1.21.11")
     assert ok_plan.elements[0].rotation is not None
 
     # Path traversal rejected
     with pytest.raises(ToolError, match="traversal"):
-        run(load_model_json_plan("../escape.json", minecraft_version="1.21.1"))
+        _prepared(load_model_json_plan, "../escape.json", minecraft_version="1.21.1")
 
 
 def test_plan_model_project_layout_imported_textures_and_guide_name_collision(tmp_path):
@@ -244,12 +282,14 @@ def test_plan_model_project_layout_imported_textures_and_guide_name_collision(tm
     })
     atlas = _write_png(pack / "assets/demo/textures/block/atlas.png", (32, 16), (20, 40, 80, 255))
 
-    planned = run(plan_model_project(
-        ModelRequest(model_path=str(model_json)),
-        texture_size=16,
-        import_existing_textures=True,
-        include_uv_guide=True,
-    ))
+    async def plan():
+        async def prepare(locks):
+            return ModelRequest(model_path=str(model_json)).resolve(locks)
+
+        async with resource_locks.prepare(prepare) as resolved:
+            return plan_model_project(resolved, texture_size=16, import_existing_textures=True, include_uv_guide=True)
+
+    planned = run(plan())
     assert (planned.width, planned.height) == (48, 16)
     assert planned.slots["uv_guide"] == Region(x=0, y=0, width=32, height=16)
     assert planned.slots["trim"] == Region(x=32, y=0, width=16, height=16)
@@ -281,7 +321,7 @@ def test_model_overrides_round_trip_through_replay_and_project(overrides, source
     )
     adapter = TypeAdapter(ModelRequest)
     request = adapter.validate_json(json.dumps(overrides), strict=True)
-    resolved = run(request.resolve(embedded))
+    resolved = _prepared(request.resolve, embedded)
     plan = resolved.plan
     assert plan.spec_source == source
     assert (plan.version.version, plan.front_facing, plan.uv_mode) == (version, facing, uv_mode)
@@ -292,16 +332,16 @@ def test_model_overrides_round_trip_through_replay_and_project(overrides, source
         assert plan.preset == embedded.preset
 
     replay = adapter.validate_json(json.dumps(resolved.replay_arguments()), strict=True)
-    assert run(replay.resolve(embedded)).plan == plan
+    assert _prepared(replay.resolve, embedded).plan == plan
     stored = resolved.for_project(texture_size=32, uv_guide_layer="guide")
     restored = parse_embedded_model_spec(stored.model_dump_json(by_alias=True, exclude_none=True))
-    reopened = run(ModelRequest().resolve(restored))
+    reopened = _prepared(ModelRequest().resolve, restored)
     assert reopened.for_project(texture_size=32, uv_guide_layer="guide") == stored
     assert reopened.plan.elements == plan.elements
 
 
 def test_model_defaults_and_known_slots_follow_visible_faces():
-    cube = run(ModelRequest().resolve()).plan
+    cube = _prepared(ModelRequest().resolve).plan
     assert (cube.preset, cube.version.version, cube.front_facing, cube.uv_mode) == (
         "cube", "1.21.1", "north", "auto_relative",
     )
@@ -309,9 +349,9 @@ def test_model_defaults_and_known_slots_follow_visible_faces():
         "to": [8, 8, 0], "texture": "panel",
         "faces": {"north": {"texture": "front"}, "up": {"texture": "edge"}},
     })])
-    assert request.known_slots == tuple(run(request.resolve()).plan.bindings) == ("front", "panel")
+    assert request.known_slots == tuple(_prepared(request.resolve).plan.bindings) == ("front", "panel")
     with pytest.raises(ToolError, match="resource_roots requires model_path"):
-        run(ModelRequest(preset="slab", resource_roots=["pack"]).resolve())
+        _prepared(ModelRequest(preset="slab", resource_roots=["pack"]).resolve)
 
 
 def test_model_json_roots_belong_to_the_selected_geometry(tmp_path):
@@ -331,16 +371,16 @@ def test_model_json_roots_belong_to_the_selected_geometry(tmp_path):
         (ModelRequest(model_path=str(model), uv_mode="stretch"), None),
         (ModelRequest(model_path=str(model), resource_roots=[str(replacement)]), replacement),
     ]:
-        resolved = run(request.resolve(embedded))
+        resolved = _prepared(request.resolve, embedded)
         plan = resolved.plan
         assert (plan.version.version, plan.front_facing, plan.uv_mode) == ("1.21.11", "west", "auto_relative")
         assert plan.pack_textures["all"] == (root / "assets/demo/textures/block/crate.png" if root else None)
         saved = resolved.for_project(texture_size=16, uv_guide_layer=None)
         assert saved.resource_roots == ([str(root)] if root else None)
         replay = ModelRequest(**resolved.replay_arguments())
-        assert run(replay.resolve(embedded)).plan == plan
+        assert _prepared(replay.resolve, embedded).plan == plan
 
-    preset = run(ModelRequest(preset="pane").resolve(embedded))
+    preset = _prepared(ModelRequest(preset="pane").resolve, embedded)
     assert preset.plan.preset == "pane" and preset.resource_roots is None
     assert preset.plan.front_facing == "west"
 

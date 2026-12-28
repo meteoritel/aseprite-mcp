@@ -4,10 +4,10 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..concurrency import reserve_artifacts
+from ..concurrency import Reservation, resource_locks
 from ..contracts import ContractModel
 from ..png_encoding import PngEncoding
-from ..static_delivery import Definition, Overwrite, Publication, Texture, deliver_static
+from ..static_delivery import Overwrite, Publication, StaticDelivery
 from ..static_textures import TextureDiagnostic
 from .block import TEMPLATES, BlockTemplate, load_block
 from .resources import ParsedBlockId
@@ -62,15 +62,22 @@ async def deliver_block(
         bindings[slot] = reference
         paths[slot] = path
 
-    await reserve_artifacts([*paths.values(), model_file, state_file], read_only=dry_run, sidecars=True)
-    block = await load_block(filename, template)
-    items: list[Texture | Definition] = [Texture(path, block.images[slot]) for slot, path in paths.items()]
     if particle_slot is not None or template == "cube":
         bindings["particle"] = f"#{particle}"
-    items.append(Definition(model_file, {"parent": parent, "textures": bindings}))
-    items.append(Definition(state_file, {"variants": {"": {"model": model}}}))
 
-    publication = await deliver_static(block.filename, root, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding)
+    async def prepare(locks: Reservation):
+        source = locks.source(filename)
+        delivery = StaticDelivery(locks, root, [*paths.values(), model_file, state_file], dry_run=dry_run)
+        return source, delivery
+
+    async with resource_locks.prepare(prepare) as (source, delivery):
+        block = await load_block(source, template)
+        images = [block.images[slot] for slot in paths]
+        model_json = {"parent": parent, "textures": bindings}
+        state_json = {"variants": {"": {"model": model}}}
+        publication = delivery.publish(
+            source, [*images, model_json, state_json], overwrite=overwrite, png_encoding=png_encoding,
+        )
     return BlockExportReceipt(
         **publication.model_dump(), filename=block.filename, template=template, face_size=block.size,
         block_id=resource.full_id, minecraft_version=version.version, resource_pack_format=version.resource_pack_format,

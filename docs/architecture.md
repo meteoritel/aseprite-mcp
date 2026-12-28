@@ -57,14 +57,20 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 [软光栅](../aseprite_mcp/core/minecraft/render.py) 先写入不透明与镂空面的深度，再按视图深度混合半透明面。[模型渲染](../aseprite_mcp/core/minecraft/custom_block_render.py) 支持正交、对角、基于 `front_facing` 的柔和正面 3/4、自定义 `(azimuth, elevation)` 视角及 2D UV 线框审阅页。[模型导出](../aseprite_mcp/core/minecraft/custom_block_export.py) 复用审阅所用的面、槽与 `front_facing` 朝向基准，按版本与加载器生成模型和方块状态。审阅已有模型 JSON 时，`next` 可建议从资源包创建可编辑工程，或用 `export_static_textures` 仅更新原生工程对应的贴图 PNG。
 
-[原生采样](../aseprite_mcp/lua_runtime/delivery.lua) 在一次打开工程的过程中识别方块布局、检查溢出、采样各组。植物和[通用静态纹理](../aseprite_mcp/core/static_textures.py) 共用选帧与合成操作。审阅将样本投影到方块、作物或交叉平面上。导出将纹理和 JSON 计划交给[发布模块](../aseprite_mcp/core/static_delivery.py)。
+[原生采样](../aseprite_mcp/lua_runtime/delivery.lua) 在一次打开工程的过程中识别方块布局、检查溢出、采样各组。植物和[通用静态纹理](../aseprite_mcp/core/static_textures.py) 共用选帧与合成操作。静态导出按帧、切片或模型槽位生成有序目标；需要标签或完整时间轴时，先读[工程元数据](../aseprite_mcp/core/inspection.py)确定帧序。[静态交付](../aseprite_mcp/core/static_delivery.py)在采样前预留目标，采样后按相同顺序接收图像和 JSON。
 
-`export_static_textures` 只计划 PNG。方块和植物可同时发布模型与方块状态。Minecraft 动画条用 `.png.mcmeta` 表达帧序与时长，GUI 切片用它记录九宫格边界。未计划写入的相邻元数据保留原样，并检查静态纹理与动画元数据的冲突。
+`export_static_textures` 只计划 PNG。方块和植物可同时发布模型与方块状态。Minecraft 动画条用 `.png.mcmeta` 表达帧序与时长，GUI 切片用它记录九宫格边界。预演对所有目标和相邻元数据取读锁；实际交付对计划写入的文件取写锁，对保留的相邻元数据取读锁，检查静态 PNG 与动画元数据的冲突。
 
 发布模块持锁比较解析后的 JSON，并将 PNG 等价判断交给 [PNG 编码模块](../aseprite_mcp/core/png_encoding.py)。默认比较完整的解码 RGBA；仅当已有 PNG 为调色板模式且请求为 `auto` 或 `indexed` 时，候选图的全透明像素按索引编码规则归为透明黑。等价文件保留原字节。预演和未变更项仍检查强制索引的调色板容量。预演或实际交付有冲突时不暂存，仅对待写文件编码和[批量发布](../aseprite_mcp/core/file_publication.py)。发布失败时尝试恢复已替换的文件。
 
 ## 会话与并发
 
-[调度器](../aseprite_mcp/core/concurrency.py) 在等待前绑定活跃工程，对规范化路径加读写锁。可由参数推导的目标在采样前预留。`reserve_artifacts` 为派生文件补锁，若存在争用或需要升级，`ExpandedPlan` 触发释放并按合并后的顺序重新获取。写后审阅和持久预览在同一调用锁范围内完成。不同工程可并行，受 `ASEPRITE_MAX_CONCURRENCY` 约束。
+[调度器](../aseprite_mcp/core/concurrency.py) 按规范化路径合并读写请求，同一路径写锁优先，按键排序等待、反向释放。兼容读可并行，但不能越过已排队的写者。同一进程、同一事件循环中的 MCP 入口和自行调度的工具共用 `resource_locks`。不同工程可并行，Aseprite 子进程数受 `ASEPRITE_MAX_CONCURRENCY` 约束。
+
+[工具目录](../aseprite_mcp/tool_catalog.py) 的 `resources` 指定入口加锁策略；`None` 表示由工具内部安排锁。导出、Minecraft 模型工程创建与更新、Minecraft 审阅使用内部调度，直接调用 Python 函数也会加锁。隐式工程在等待前[绑定](../aseprite_mcp/core/state.py)，显式来源需要切换活动工程时，`Reservation.source` 将切换推迟到准备成功。
+
+`resource_locks.prepare` 只允许重试只读准备。解析工程设置、模型 parent 链、资源包纹理或植物地面纹理时，先预留候选文件再检查其是否存在。新增锁不能立即取得或读锁需要升级时，释放本轮资源，按合并后的顺序重新获取并重读元数据。像素采样、底图导入、工程编辑和发布都在准备成功后执行，不随争用重放。
+
+[普通导出](../aseprite_mcp/tools/export.py) 在采样前锁定补全后缀的目标、配套清单和显式预览。只有批处理才能确定文件名的编号序列和分层 PNG 保留暂存结果，释放来源锁后按实际替换目标整批取写锁。[Minecraft 审阅](../aseprite_mcp/tools/review.py)同样分开输入采样与输出发布：渲染后确定所有持久页名，取得整批写锁再保存。
 
 [会话](../aseprite_mcp/core/session.py) 持有审阅快照和绑定到本机回环地址的 HTTP 预览服务。退出时关闭服务并清理临时预览，`save_preview_to` 指定的文件独立保存。

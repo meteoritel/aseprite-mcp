@@ -1,11 +1,11 @@
-"""Unit tests for Minecraft plant version maps, update script, 3D rendering, export planning, and locks."""
+"""Minecraft plant version maps, models, rendering and publication."""
 
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+from io import BytesIO
 import json
-from os.path import normcase
 from pathlib import Path
 import sys
 
@@ -13,19 +13,18 @@ from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
 import pytest
 
+from aseprite_mcp.core.concurrency import path_locks, resource_locks
 from aseprite_mcp.core.minecraft.plant import (
     LoadedPlantSource,
     PlantStage,
     analyze_stage_pixels,
     build_plant_model,
-    build_stage_diagnostics,
     resolve_age_ranges,
 )
-from aseprite_mcp.core.minecraft.plant_export import plan_plant_export
+from aseprite_mcp.core.minecraft import plant
 from aseprite_mcp.core.minecraft.resources import parse_block_id
-from aseprite_mcp.core.static_delivery import deliver_static
-from aseprite_mcp.core.concurrency import ResourceLockManager, scheduled_resources, ExpandedPlan
 from aseprite_mcp.core.minecraft.plant_render import (
+    load_ground_textures,
     render_plant_review_sheets,
     render_single_plant_view,
 )
@@ -35,7 +34,8 @@ from aseprite_mcp.core.minecraft.version import (
     resolve_minecraft_version,
 )
 from aseprite_mcp.core.sheets import AUTO_PREVIEW_MAX_EDGE, AUTO_PREVIEW_MAX_PIXELS
-from aseprite_mcp.tool_catalog import TOOL_CATALOG
+from aseprite_mcp.tools import review
+from aseprite_mcp.tools.export import export_minecraft_plant
 
 pytestmark = pytest.mark.unit
 
@@ -167,28 +167,20 @@ def test_renderer_distinguishes_uv_cutout_occlusion_ground_pagination_and_cluste
     Image.new("RGBA", (16, 16), (250, 0, 250, 255)).save(block_dir / "grass_block_top.png")
     Image.new("RGBA", (16, 16), (200, 0, 200, 255)).save(block_dir / "grass_block_side.png")
 
-    rgba, metrics = analyze_stage_pixels(texture)
-    stage = PlantStage(1, 0, None, texture, rgba, metrics)
-    source = LoadedPlantSource("plant.png", "png", 16, None, (stage,), build_stage_diagnostics((stage,)))
-
-    builtin_pages = render_plant_review_sheets(
-        source, (cross,), ("isometric",), ground="grass_block", cluster=False,
-        cluster_stage=None, resource_root=None, minecraft_version="1.21.1",
-    )
-    custom_pages = render_plant_review_sheets(
-        source, (cross,), ("isometric",), ground="grass_block", cluster=False,
-        cluster_stage=None, resource_root=resource_root, minecraft_version="1.21.1",
-    )
-    custom_colors = {rgba for _, rgba in (custom_pages[0].image.getcolors(maxcolors=65536) or [])}
+    path = tmp_path / "plant.png"
+    texture.save(path)
+    args = dict(filename=str(path), model_templates=["cross"], views=["isometric"], ground="grass_block")
+    builtin = asyncio.run(review.review_minecraft_plant(**args))
+    custom = asyncio.run(review.review_minecraft_plant(**args, resource_root=str(resource_root)))
+    with Image.open(BytesIO(custom.pngs[0])) as image:
+        custom_colors = {rgba for _, rgba in image.convert("RGBA").getcolors(maxcolors=65536)}
     assert (250, 0, 250, 255) in custom_colors
-    assert builtin_pages[0].image.tobytes() != custom_pages[0].image.tobytes()
+    assert builtin.pngs[0] != custom.pngs[0]
 
-    # Missing required texture in explicit resource_root fails fast instead of silently falling back.
     with pytest.raises(ToolError, match="farmland"):
-        render_plant_review_sheets(
-            source, (crop,), ("isometric",), ground="farmland", cluster=False,
-            cluster_stage=None, resource_root=resource_root, minecraft_version="1.21.1",
-        )
+        asyncio.run(review.review_minecraft_plant(
+            filename=str(path), model_templates=["crop"], ground="farmland", resource_root=str(resource_root),
+        ))
 
     # Long growth sequence (12 stages) paginates with uniform cell_size and fits preview budget,
     # while cluster=True produces a separate cluster sheet.
@@ -199,8 +191,9 @@ def test_renderer_distinguishes_uv_cutout_occlusion_ground_pagination_and_cluste
         many_stages.append(PlantStage(idx + 1, idx, (idx, idx), im, rb, mt))
     long_source = LoadedPlantSource("long.aseprite", "native", 16, "age", tuple(many_stages), ())
     pages = render_plant_review_sheets(
-        long_source, (cross, crop), ("isometric",), ground="auto", cluster=True,
-        cluster_stage=many_stages[-1], resource_root=None, minecraft_version="1.21.1",
+        long_source, (cross, crop), ("isometric",), cluster=True, cluster_stage=many_stages[-1],
+        ground_by_model={m.name: load_ground_textures(m.default_ground, None) for m in (cross, crop)},
+        minecraft_version="1.21.1",
     )
     overview_pages = [p for p in pages if p.kind == "overview"]
     cluster_pages = [p for p in pages if p.kind == "cluster"]
@@ -211,6 +204,45 @@ def test_renderer_distinguishes_uv_cutout_occlusion_ground_pagination_and_cluste
     for page in pages:
         assert max(page.image.size) <= AUTO_PREVIEW_MAX_EDGE
         assert page.image.width * page.image.height <= AUTO_PREVIEW_MAX_PIXELS
+
+
+def test_ground_texture_and_cluster_output_wait_without_repeating_render(tmp_path, monkeypatch):
+    source = tmp_path / "plant.png"
+    _asymmetric_plant_texture().save(source)
+    dirt = tmp_path / "dirt.png"
+    overview = tmp_path / "review.png"
+    cluster = tmp_path / "review-cluster.png"
+    render = review.render_plant_review_sheets
+    rendered = []
+
+    def record_render(*args, **kwargs):
+        pages = render(*args, **kwargs)
+        rendered.append([page.kind for page in pages])
+        return pages
+
+    monkeypatch.setattr(review, "render_plant_review_sheets", record_render)
+
+    async def scenario():
+        async with asyncio.timeout(5):
+            async with resource_locks.acquire(path_locks(reads=[cluster])):
+                async with resource_locks.acquire(path_locks(writes=[dirt])):
+                    task = asyncio.create_task(review.review_minecraft_plant(
+                        filename=str(source), resource_root=str(tmp_path), ground="dirt", cluster=True,
+                        model_templates=["cross"], views=["isometric"], save_preview_to=str(overview),
+                    ))
+                    await asyncio.sleep(0)
+                    assert not task.done() and not rendered
+                    Image.new("RGBA", (16, 16), "brown").save(dirt)
+                await asyncio.sleep(0)
+                assert rendered == [["overview", "cluster"]]
+                assert not task.done() and not overview.exists() and not cluster.exists()
+                async with resource_locks.acquire(path_locks(writes=[source])):
+                    assert not task.done()
+            result = await task
+        assert len(rendered) == 1
+        assert [overview.read_bytes(), cluster.read_bytes()] == result.pngs
+
+    asyncio.run(scenario())
 
 
 def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkeypatch):
@@ -238,13 +270,14 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
     with pytest.raises(ToolError, match="growth_property"):
         resolve_age_ranges([1, 2], None, "Age!")
 
-    model = build_plant_model("cross")
     img = _asymmetric_plant_texture()
-    rgba, metrics = analyze_stage_pixels(img)
-    stage = PlantStage(1, 0, None, img, rgba, metrics)
     source_path = tmp_path / "flower.aseprite"
-    source_path.write_bytes(b"placeholder")
-    source = LoadedPlantSource(str(source_path), "native", 16, None, (stage,), ())
+    source_path.touch()
+
+    async def sample(filename, **kwargs):
+        return [1], [img]
+
+    monkeypatch.setattr(plant, "composite_frames", sample)
 
     out_root = tmp_path / "resources"
     tex_dir = out_root / "assets" / "example" / "textures" / "block"
@@ -252,30 +285,32 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
     sidecar = tex_dir / "poppy.png.mcmeta"
     sidecar.write_text('{"animation": {"frametime": 2}}\n', encoding="utf-8")
 
-    plan = plan_plant_export(source, block_id=parse_block_id("example:poppy"), output_root=out_root, model=model)
-
-    def publish(current_plan):
-        return asyncio.run(deliver_static(
-            source.filename, out_root, current_plan.artifacts(), dry_run=False, overwrite="all",
-        ))
+    def publish():
+        return asyncio.run(export_minecraft_plant(
+            filename=str(source_path), output_directory=str(out_root), block_id="example:poppy",
+            model_template="cross", frame_index=1, overwrite="all",
+        )).data
 
     with pytest.raises(ToolError) as exc:
-        publish(plan)
+        publish()
     assert "conflicts with existing animation metadata" in str(exc.value)
     assert "emit_mcmeta" not in str(exc.value)
     assert "Repair the sidecar" in str(exc.value)
 
     # Non-animation sidecar is allowed and preserved; rollback restores previous files on publish error.
     sidecar.write_text('{"texture": {"blur": false}}\n', encoding="utf-8")
-    written = publish(plan).files
-    assert len(written) == 3
+    receipt = publish()
+    assert len(receipt.files) == 3
     assert sidecar.read_text(encoding="utf-8") == '{"texture": {"blur": false}}\n'
 
     # Overwrite with a failure on the 2nd os.replace -> restores original PNG and model JSON intact.
-    original_png = plan.stages[0].texture_file.read_bytes()
-    plan.stages[0].model_file.write_text('{"parent":"example:custom"}', encoding="utf-8")
-    original_model = plan.stages[0].model_file.read_bytes()
-    original_state = plan.blockstate_file.read_bytes()
+    png = Path(receipt.stages[0].texture_file)
+    model = Path(receipt.stages[0].model_file)
+    state = Path(receipt.blockstate_file)
+    original_png = png.read_bytes()
+    model.write_text('{"parent":"example:custom"}', encoding="utf-8")
+    original_model = model.read_bytes()
+    original_state = state.read_bytes()
 
     import aseprite_mcp.core.file_publication as pub
 
@@ -289,58 +324,10 @@ def test_block_id_age_ranges_sidecar_policy_and_atomic_rollback(tmp_path, monkey
         real_replace(src, dst)
 
     monkeypatch.setattr(pub.os, "replace", fail_on_second)
-    new_img = Image.new("RGBA", (16, 16), (10, 200, 10, 255))
-    new_rgba, new_metrics = analyze_stage_pixels(new_img)
-    new_source = LoadedPlantSource(str(source_path), "native", 16, None, (PlantStage(1, 0, None, new_img, new_rgba, new_metrics),), ())
+    img = Image.new("RGBA", (16, 16), (10, 200, 10, 255))
     with pytest.raises(ToolError, match="Could not publish export"):
-        publish(plan_plant_export(new_source, block_id=parse_block_id("example:poppy"), output_root=out_root, model=model))
+        publish()
 
-    assert plan.stages[0].texture_file.read_bytes() == original_png
-    assert plan.stages[0].model_file.read_bytes() == original_model
-    assert plan.blockstate_file.read_bytes() == original_state
-
-
-def test_plant_tool_concurrency_lock_plans(tmp_path):
-    project = str(tmp_path / "tomato.aseprite")
-    preview = str(tmp_path / "preview")
-    res_root = str(tmp_path / "pack")
-    out_dir = str(tmp_path / "mod_resources")
-
-    review_locks = TOOL_CATALOG["review_minecraft_plant"].resources({
-        "filename": project,
-        "save_preview_to": preview,
-        "resource_root": res_root,
-    })
-    assert review_locks == sorted([
-        (normcase(project), False),
-        (normcase(str(Path(preview).with_suffix(".png"))), True),
-        (normcase(res_root), False),
-    ])
-
-    export_locks = TOOL_CATALOG["export_minecraft_plant"].resources({
-        "filename": project,
-        "output_directory": out_dir,
-        "block_id": "example:crops/tomato",
-    })
-    assert export_locks == [(normcase(project), False)]
-
-    from aseprite_mcp.core.static_delivery import Texture
-
-    png = Path(out_dir) / "assets" / "example" / "textures" / "block" / "crops" / "tomato.png"
-
-    async def simultaneous_exports():
-        manager = ResourceLockManager()
-        other = TOOL_CATALOG["export_minecraft_texture"].resources({
-            "dry_run": False,
-            "filename": str(tmp_path / "second.aseprite"), "output_filename": str(png),
-        })
-        async with manager.acquire(other):
-            async with scheduled_resources(manager, export_locks):
-                with pytest.raises(ExpandedPlan) as busy:
-                    await deliver_static(project, Path(out_dir), [Texture(png, Image.new("RGBA", (1, 1)))],
-                                         dry_run=False, overwrite="textures")
-                assert (normcase(str(png)), True) in busy.value.plan
-                assert (normcase(str(png) + ".mcmeta"), False) in busy.value.plan
-                assert not png.exists()
-
-    asyncio.run(simultaneous_exports())
+    assert png.read_bytes() == original_png
+    assert model.read_bytes() == original_model
+    assert state.read_bytes() == original_state

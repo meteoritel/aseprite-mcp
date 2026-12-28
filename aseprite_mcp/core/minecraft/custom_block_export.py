@@ -7,9 +7,9 @@ from typing import Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..concurrency import reserve_artifacts
+from ..concurrency import Reservation, resource_locks
 from ..png_encoding import PngEncoding
-from ..static_delivery import Definition, Overwrite, Publication, Texture, deliver_static
+from ..static_delivery import Overwrite, Publication, StaticDelivery
 from .block_export import SlotTexture
 from .custom_block import Bindings, ModelElement, ModelPlan, RenderLayer, UVDetail, format_uv_mappings
 from .geometry import HORIZONTAL_FACINGS, HorizontalFacing, facing_y_rotation, projected_uv
@@ -129,41 +129,43 @@ async def deliver_model(
     model_file = resource.model(root, name)
     state_file = resource.blockstate(root)
 
-    async def reserve_targets(slots: Collection[str]) -> dict[str, SlotTexture]:
+    def reserve_targets(locks: Reservation, slots: Collection[str]):
         targets = {}
-        paths = [model_file, state_file]
+        paths = []
         for slot in slots:
             leaf = name if len(slots) == 1 else f"{name}_{slot}"
             path = resource.texture(root, leaf)
             paths.append(path)
             targets[slot] = SlotTexture(texture=f"{resource.namespace}:block/{leaf}", texture_file=str(path))
-        await reserve_artifacts(paths, read_only=dry_run, sidecars=True)
-        return targets
+        delivery = StaticDelivery(locks, root, [*paths, model_file, state_file], dry_run=dry_run)
+        return targets, delivery
 
-    # Explicit boxes name every output before reading settings from the native project.
-    targets = None
-    if request.known_slots is not None:
-        targets = await reserve_targets(request.known_slots)
-    resolved = await resolve_model_input(filename, request, textures)
-    plan = resolved.plan
-    if targets is None:
-        targets = await reserve_targets(plan.bindings)
+    async def prepare(locks: Reservation):
+        # Explicit boxes name every output before we need the native project settings.
+        if request.known_slots is not None:
+            targets, delivery = reserve_targets(locks, request.known_slots)
+            resolved = await resolve_model_input(locks, filename, request, textures)
+        else:
+            resolved = await resolve_model_input(locks, filename, request, textures)
+            targets, delivery = reserve_targets(locks, resolved.plan.bindings)
+        return resolved, targets, delivery
 
-    source = await load_model(resolved)
-    paths = {slot: Path(target.texture_file) for slot, target in targets.items()}
-    destination_paths = {p.resolve() for p in (*paths.values(), model_file, state_file)}
-    for slot_name, slot in source.report.slots.items():
-        if slot.texture_file and Path(slot.texture_file).resolve() in destination_paths:
-            raise ToolError(
-                f"Output path collides with input texture for slot '{slot_name}': {slot.texture_file}"
-            )
-    layer = source.report.render_layer
-    items: list[Texture | Definition] = [Texture(path, source.images[key]) for key, path in paths.items()]
-    items.append(Definition(model_file, model_document(plan, targets, mod_loader, layer)))
-    items.append(Definition(state_file, _blockstate(model, blockstate, plan.front_facing)))
-    publication = await deliver_static(
-        source.report.filename, root, items, dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding,
-    )
+    async with resource_locks.prepare(prepare) as (resolved, targets, delivery):
+        plan = resolved.plan
+        source = await load_model(resolved)
+        destination_paths = {p.resolve() for p in delivery.targets}
+        for slot_name, slot in source.report.slots.items():
+            if slot.texture_file and Path(slot.texture_file).resolve() in destination_paths:
+                raise ToolError(
+                    f"Output path collides with input texture for slot '{slot_name}': {slot.texture_file}"
+                )
+        layer = source.report.render_layer
+        images = [source.images[slot] for slot in targets]
+        model_json = model_document(plan, targets, mod_loader, layer)
+        state_json = _blockstate(model, blockstate, plan.front_facing)
+        publication = delivery.publish(
+            source.report.filename, [*images, model_json, state_json], overwrite=overwrite, png_encoding=png_encoding,
+        )
     report = source.report.model_copy(update={"uv_mappings": format_uv_mappings(source.report.uv_mappings, uv_detail)})
     return ModelExportReceipt(
         **report.model_dump(), **publication.model_dump(), block_id=resource.full_id,

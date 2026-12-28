@@ -6,6 +6,7 @@ from typing import Annotated
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from ..core.concurrency import Reservation, resource_locks
 from ..core.contracts import (
     ContractModel, LayerGroupSpec, LayerPath, LayerRef, NonEmptyStr, Point, PositiveInt, Region,
     StoredPaletteColors, ToolOutput,
@@ -19,7 +20,7 @@ from ..core.minecraft.custom_block import Elements, ModelPreset, SlotUvSummary, 
 from ..core.minecraft.geometry import HorizontalFacing, UVMode
 from ..core.minecraft.model_project import (
     build_model_canvas_request, build_model_update_request, plan_model_project, plan_model_project_update,
-    staged_model_canvas_dir,
+    resolve_model_project_update, staged_model_canvas_dir,
 )
 from ..core.minecraft.model_spec import ModelRequest
 from ..core.minecraft.version import DEFAULT_MINECRAFT_VERSION
@@ -166,24 +167,30 @@ async def create_minecraft_model(
         overwrite: Replace an existing native project from scratch (clears painted pixels; use update_minecraft_model to keep artwork).
     """
     target = new_project_path(filename)
-    if os.path.exists(target) and not overwrite:
-        raise ToolError(
-            f"Project already exists: {target}. Use update_minecraft_model to preserve artwork, or overwrite=true to replace it")
-
-    project_plan = await plan_model_project(
-        ModelRequest(
-            preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
-            uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
-        ),
-        texture_size=texture_size,
-        import_existing_textures=import_existing_textures,
-        include_uv_guide=include_uv_guide,
+    model = ModelRequest(
+        preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
+        uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
     )
-    with staged_model_canvas_dir() as staging:
-        request = build_model_canvas_request(project_plan, Path(staging), palette=palette)
-        execution, created = await execute_edit_with_data(
-            "create_canvas", request, _CanvasCreation, output_filename=target,
+
+    async def prepare(locks: Reservation):
+        locks.reserve(writes=[Path(target)])
+        if os.path.exists(target) and not overwrite:
+            raise ToolError(
+                f"Project already exists: {target}. Use update_minecraft_model to preserve artwork, or overwrite=true to replace it")
+        return model.resolve(locks)
+
+    async with resource_locks.prepare(prepare) as resolved:
+        project_plan = plan_model_project(
+            resolved,
+            texture_size=texture_size,
+            import_existing_textures=import_existing_textures,
+            include_uv_guide=include_uv_guide,
         )
+        with staged_model_canvas_dir() as staging:
+            request = build_model_canvas_request(project_plan, Path(staging), palette=palette)
+            execution, created = await execute_edit_with_data(
+                "create_canvas", request, _CanvasCreation, output_filename=target,
+            )
 
     plan = project_plan.model_plan
     receipt = ModelCanvas(
@@ -249,26 +256,31 @@ async def update_minecraft_model(
         remove_unused_slots: Delete slices and top-level slot groups no longer referenced by the updated geometry (default False).
         uv_detail: 'full' (default) returns per-face UV rectangles; 'summary' omits per-face entries.
     """
-    target = prepare_filename(filename)
-    if Path(target).suffix.lower() not in NATIVE_EXTENSIONS:
-        raise ToolError("update_minecraft_model requires a native .aseprite or .ase project")
-
-    update_plan = await plan_model_project_update(
-        target,
-        ModelRequest(
-            preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
-            uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
-        ),
-        texture_size=texture_size,
-        import_existing_textures=import_existing_textures,
-        include_uv_guide=include_uv_guide,
-        remove_unused_slots=remove_unused_slots,
+    model = ModelRequest(
+        preset=preset, elements=elements, model_path=model_path, resource_roots=resource_roots,
+        uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
     )
-    with staged_model_canvas_dir() as staging:
-        request = build_model_update_request(update_plan, Path(staging))
-        execution, updated = await execute_edit_with_data(
-            "update_model_project", request, _CanvasCreation, filename=target,
+
+    async def prepare(locks: Reservation):
+        target = locks.source(filename, write=True)
+        if Path(target).suffix.lower() not in NATIVE_EXTENSIONS:
+            raise ToolError("update_minecraft_model requires a native .aseprite or .ase project")
+        state, resolved = await resolve_model_project_update(locks, target, model)
+        return target, state, resolved
+
+    async with resource_locks.prepare(prepare) as (target, state, resolved):
+        update_plan = plan_model_project_update(
+            state, resolved,
+            texture_size=texture_size,
+            import_existing_textures=import_existing_textures,
+            include_uv_guide=include_uv_guide,
+            remove_unused_slots=remove_unused_slots,
         )
+        with staged_model_canvas_dir() as staging:
+            request = build_model_update_request(update_plan, Path(staging))
+            execution, updated = await execute_edit_with_data(
+                "update_model_project", request, _CanvasCreation, filename=target,
+            )
 
     plan = update_plan.model_plan
     receipt = ModelCanvasUpdate(

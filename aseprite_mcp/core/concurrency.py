@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
-from contextvars import ContextVar
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import ExitStack, asynccontextmanager
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .commands import reject_traversal
 from .image_read import is_raster_image
-from .state import get_active_file, preview_png_path, resolve_path
+from .state import bind_active_file, get_active_file, prepare_filename, preview_png_path, resolve_path, set_active_file
 
 if TYPE_CHECKING:
     from .frame_review import EditReview
@@ -40,12 +39,17 @@ class _AsyncRWLock:
             return not self._writer and self._readers == 0
         return not self._writer
 
+    def try_acquire(self, is_write: bool) -> bool:
+        if self._waiters or not self._can_grant(is_write):
+            return False
+        if is_write:
+            self._writer = True
+        else:
+            self._readers += 1
+        return True
+
     async def acquire(self, is_write: bool) -> None:
-        if not self._waiters and self._can_grant(is_write):
-            if is_write:
-                self._writer = True
-            else:
-                self._readers += 1
+        if self.try_acquire(is_write):
             return
 
         loop = asyncio.get_running_loop()
@@ -201,128 +205,6 @@ def lock_edit_review(args: Mapping[str, Any]) -> ResourceLocks:
     return _merge_locks(locks)
 
 
-def lock_export(args: Mapping[str, Any]) -> ResourceLocks:
-    locks = [(_canonical_key(args["filename"]), False)]
-    for field in ("output_filename", "output_directory", "data_filename"):
-        if target := args.get(field):
-            locks.append((_canonical_key(target, allow_active=False), True))
-    return _merge_locks(locks)
-
-
-def lock_gui_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
-    root = Path(resolve_path(args["output_directory"]))
-    outputs = [path for target in args["targets"] for path in target.output_paths(root)]
-    return _merge_locks(lock_read(args) + _artifact_keys(outputs, read_only=args["dry_run"]))
-
-
-def lock_plant_review(args: Mapping[str, Any]) -> ResourceLocks:
-    locks = [
-        (_canonical_key(args["filename"]), False),
-        _preview_lock(args["save_preview_to"]),
-    ]
-    resource_root = args.get("resource_root")
-    if resource_root:
-        locks.append((_canonical_key(resource_root, allow_active=False), False))
-    return _merge_locks(locks)
-
-
-def lock_model_create(args: Mapping[str, Any]) -> ResourceLocks:
-    locks = lock_create(args)
-    if model_path := args.get("model_path"):
-        locks.append((_canonical_key(model_path, allow_active=False), False))
-    for root in args.get("resource_roots") or ():
-        locks.append((_canonical_key(root, allow_active=False), False))
-    return _merge_locks(locks)
-
-
-def lock_model_update(args: Mapping[str, Any]) -> ResourceLocks:
-    locks: ResourceLocks = [(_canonical_key(args["filename"]), True)]
-    if model_path := args.get("model_path"):
-        locks.append((_canonical_key(model_path, allow_active=False), False))
-    for root in args.get("resource_roots") or ():
-        locks.append((_canonical_key(root, allow_active=False), False))
-    return _merge_locks(locks)
-
-
-def _model_texture_locks(textures: Mapping[str, Any] | None) -> tuple[ResourceLocks, bool, bool]:
-    if not textures:
-        return [], False, False
-    png_locks: ResourceLocks = []
-    has_native = False
-    all_png = True
-    for binding in textures.values():
-        png_path = getattr(binding, "png_path", None)
-        if png_path is not None:
-            png_locks.append((_canonical_key(png_path, allow_active=False), False))
-        else:
-            all_png = False
-        if getattr(binding, "slice_name", None) is not None or getattr(binding, "group", None) is not None:
-            has_native = True
-    return png_locks, has_native, all_png
-
-
-def lock_model_review(args: Mapping[str, Any]) -> ResourceLocks:
-    locks: ResourceLocks = [_preview_lock(args["save_preview_to"])]
-    model_path = args.get("model_path")
-    filename = args.get("filename", "")
-    png_locks, has_native_override, all_png = _model_texture_locks(args.get("textures"))
-    locks.extend(png_locks)
-    if filename or (not model_path and not all_png) or has_native_override:
-        locks.append((_canonical_key(filename), False))
-    if model_path:
-        locks.append((_canonical_key(model_path, allow_active=False), False))
-    for root in args.get("resource_roots") or ():
-        locks.append((_canonical_key(root, allow_active=False), False))
-    return _merge_locks(locks)
-
-
-def lock_model_export(args: Mapping[str, Any]) -> ResourceLocks:
-    filename = args.get("filename", "")
-    png_locks, has_native_override, all_png = _model_texture_locks(args.get("textures"))
-    locks: ResourceLocks = list(png_locks)
-    if filename or not all_png or has_native_override:
-        locks.append((_canonical_key(filename), False))
-    return _merge_locks(locks)
-
-
-def lock_minecraft_texture(args: Mapping[str, Any]) -> ResourceLocks:
-    target = _canonical_key(args["output_filename"], allow_active=False)
-    if not target.endswith(".png"):
-        target += ".png"
-    write = not args["dry_run"]
-    return _merge_locks([*lock_read(args), (target, write), (target + ".mcmeta", write)])
-
-
-def lock_slice_textures(args: Mapping[str, Any]) -> ResourceLocks:
-    root = Path(resolve_path(args["output_directory"]))
-    targets = [root / f"{name}.png" for name in args["slice_names"]]
-    if args["emit_mcmeta"] == "always":
-        targets += [path.with_suffix(".png.mcmeta") for path in targets]
-    return _merge_locks(lock_read(args) + _artifact_keys(targets, read_only=args["dry_run"], sidecars=True))
-
-
-def lock_group_sprite_export(args: Mapping[str, Any]) -> ResourceLocks:
-    return _merge_locks([
-        (_canonical_key(args["filename"]), False),
-        *((_canonical_key(target.output_filename, allow_active=False), True) for target in args["targets"]),
-    ])
-
-
-def lock_animation_gif_export(args: Mapping[str, Any]) -> ResourceLocks:
-    locks = lock_group_sprite_export(args)
-    for target in args["targets"]:
-        if target.preview is not None:
-            locks.append((_canonical_key(target.preview.output_filename, allow_active=False), True))
-    return _merge_locks(locks)
-
-
-def lock_sprite_copy(args: Mapping[str, Any]) -> ResourceLocks:
-    return _merge_locks([
-        (_canonical_key(args["filename"]), False),
-        (_canonical_key(args["output_filename"], allow_active=False, native_default=True), True),
-    ])
-
-
 def lock_palette_extraction(args: Mapping[str, Any]) -> ResourceLocks:
     source = _canonical_key(args["filename"])
     writes_project = not is_raster_image(source)
@@ -335,9 +217,6 @@ class ResourceLockManager:
     def __init__(self) -> None:
         self._locks: dict[str, _AsyncRWLock] = {}
         self._refs: dict[str, int] = {}
-
-    def busy(self, plan: ResourceLocks) -> bool:
-        return any(key in self._locks for key, _ in plan)
 
     def _borrow(self, key: str) -> _AsyncRWLock:
         lock = self._locks.get(key)
@@ -357,71 +236,79 @@ class ResourceLockManager:
 
     @asynccontextmanager
     async def acquire(self, plan: ResourceLocks):
-        acquired: list[tuple[str, _AsyncRWLock, bool]] = []
-        try:
-            for key, is_write in plan:
+        with ExitStack() as stack:
+            for key, write in _merge_locks(plan):
                 lock = self._borrow(key)
-                try:
-                    await lock.acquire(is_write)
-                except BaseException:
-                    self._return(key)
-                    raise
-                acquired.append((key, lock, is_write))
+                stack.callback(self._return, key)
+                await lock.acquire(write)
+                stack.callback(lock.release, write)
             yield
-        finally:
-            for key, lock, is_write in reversed(acquired):
-                lock.release(is_write)
-                self._return(key)
+
+    @asynccontextmanager
+    async def prepare[T](self, discover: Callable[[Reservation], Awaitable[T]]):
+        """Retry only read-only discovery. Never repeat work performed after yield."""
+        plan: ResourceLocks = []
+        with bind_active_file():
+            while True:
+                async with self.acquire(plan):
+                    with ExitStack() as additions:
+                        reservation = Reservation(self, plan, additions)
+                        try:
+                            prepared = await discover(reservation)
+                        except _Reacquire as retry:
+                            plan = retry.plan
+                            continue
+                        if reservation.anchor is not None:
+                            set_active_file(reservation.anchor)
+                        yield prepared
+                        return
 
 
-class ExpandedPlan(Exception):
-    """Retry a read-only preparation when more resources must be acquired in order."""
-
+class _Reacquire(Exception):
     def __init__(self, plan: ResourceLocks):
         self.plan = plan
 
 
-_schedule = ContextVar[tuple[ResourceLockManager, ResourceLocks, AsyncExitStack] | None]("schedule", default=None)
+class Reservation:
+    """Claim paths during discovery without waiting while holding out-of-order locks."""
+
+    def __init__(self, manager: ResourceLockManager, plan: ResourceLocks, stack: ExitStack):
+        self._manager = manager
+        self._held = dict(plan)
+        self._stack = stack
+        self.anchor: str | None = None
+
+    def source(self, filename: str, *, anchor: bool = True, write: bool = False) -> str:
+        path = prepare_filename(filename, must_exist=False, anchor=False)
+        if write:
+            self.reserve(writes=[Path(path)])
+        else:
+            self.reserve(reads=[Path(path)])
+        source = prepare_filename(path, anchor=False)
+        if filename and anchor:
+            self.anchor = source
+        return source
+
+    def reserve(self, *, reads: Iterable[Path] = (), writes: Iterable[Path] = ()) -> None:
+        requested = path_locks(reads=reads, writes=writes)
+        for key, write in _merge_locks(requested):
+            if key in self._held:
+                if write and not self._held[key]:
+                    raise _Reacquire(_merge_locks([*self._held.items(), *requested]))
+                continue
+
+            lock = self._manager._borrow(key)
+            self._stack.callback(self._manager._return, key)
+            if not lock.try_acquire(write):
+                raise _Reacquire(_merge_locks([*self._held.items(), *requested]))
+            self._stack.callback(lock.release, write)
+            self._held[key] = write
 
 
-@asynccontextmanager
-async def scheduled_resources(manager: ResourceLockManager, plan: ResourceLocks):
-    async with manager.acquire(plan), AsyncExitStack() as additions:
-        token = _schedule.set((manager, plan, additions))
-        try:
-            yield
-        finally:
-            _schedule.reset(token)
+def path_locks(*, reads: Iterable[Path] = (), writes: Iterable[Path] = ()) -> ResourceLocks:
+    entries = [(os.path.normcase(str(path.resolve())), False) for path in reads]
+    entries.extend((os.path.normcase(str(path.resolve())), True) for path in writes)
+    return entries
 
 
-def _artifact_keys(paths: list[Path], *, read_only: bool, sidecars: bool = False) -> ResourceLocks:
-    requested = [(os.path.normcase(str(path.resolve())), not read_only) for path in paths]
-    if sidecars:
-        requested.extend(
-            (os.path.normcase(str(Path(str(path) + ".mcmeta").resolve())), False)
-            for path in paths if path.suffix.lower() == ".png"
-        )
-    return requested
-
-
-async def reserve_artifacts(paths: list[Path], *, read_only: bool = False, sidecars: bool = False) -> None:
-    """Extend the current call's locks before sampling or publication, without waiting out of order."""
-    schedule = _schedule.get()
-    if schedule is None:
-        return
-
-    manager, current, additions = schedule
-    requested = _artifact_keys(paths, read_only=read_only, sidecars=sidecars)
-    complete = _merge_locks(current + requested)
-    if complete == current:
-        return
-
-    held = dict(current)
-    additional = [(key, write) for key, write in complete if key not in held]
-    upgrade = any(write and held.get(key) is False for key, write in complete)
-    if upgrade or manager.busy(additional):
-        raise ExpandedPlan(complete)
-
-    # No competing owner or waiter. Acquiring uncontended locks does not suspend the task.
-    await additions.enter_async_context(manager.acquire(additional))
-    _schedule.set((manager, complete, additions))
+resource_locks = ResourceLockManager()

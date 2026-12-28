@@ -10,13 +10,12 @@ from typing import Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from ..concurrency import reserve_artifacts
 from ..contracts import ContractModel, Region
 from ..editing import NATIVE_EXTENSIONS
 from ..operations import run_operation
 from ..pixel_metrics import AlphaCounts, PixelGrid, alpha_counts
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
-from ..state import NO_ACTIVE_FILE_ERROR, prepare_filename
+from ..state import NO_ACTIVE_FILE_ERROR
 from ..static_textures import TextureDiagnostic
 from .custom_block import (
     Bindings, ModelPlan, ModelPreset, ModelSpecSource, RenderLayer, SlotUvSummary,
@@ -192,11 +191,10 @@ def _missing_pack_error(plan: ModelPlan, slot: str) -> ToolError:
     )
 
 
-async def _load_pack_slot(plan: ModelPlan, slot: str) -> tuple[Image.Image, Path]:
+def _load_pack_slot(plan: ModelPlan, slot: str) -> tuple[Image.Image, Path]:
     pack_path = plan.pack_textures.get(slot)
     if pack_path is None or not pack_path.is_file():
         raise _missing_pack_error(plan, slot)
-    await reserve_artifacts([pack_path], read_only=True)
     return static_png(pack_path), pack_path
 
 
@@ -208,16 +206,7 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
     slot_images: dict[str, Image.Image] = {}
     slot_meta: dict[str, tuple[SlotSourceKind, str | None, Region, str | None]] = {}
 
-    explicit_png_paths: dict[str, Path] = {}
-    for name, binding in plan.bindings.items():
-        if binding.png_path is None:
-            continue
-        png_path = Path(prepare_filename(binding.png_path, anchor=False))
-        if png_path.suffix.lower() != ".png":
-            raise ToolError(f"textures.{name}.png_path must point to a .png file: '{png_path}'")
-        explicit_png_paths[name] = png_path
-    if explicit_png_paths:
-        await reserve_artifacts(list(explicit_png_paths.values()), read_only=True)
+    explicit_png_paths = resolved.png_paths
     for name, png_file in explicit_png_paths.items():
         image = static_png(png_file)
         slot_images[name] = image
@@ -237,11 +226,8 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
         assert plan.model_path is not None
         source = str(plan.model_path)
         source_kind = "png" if explicit_png_paths else "pack"
-        pack_paths = [plan.pack_textures[name] for name in remaining if plan.pack_textures.get(name) is not None]
-        if pack_paths:
-            await reserve_artifacts([path for path in pack_paths if path is not None], read_only=True)
         for name in remaining:
-            image, pack_path = await _load_pack_slot(plan, name)
+            image, pack_path = _load_pack_slot(plan, name)
             slot_images[name] = image
             slot_meta[name] = ("pack", None, Region(width=image.width, height=image.height), str(pack_path))
     else:
@@ -270,7 +256,7 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
             for name in remaining:
                 if name == target_slot:
                     continue
-                pack_img, pack_path = await _load_pack_slot(plan, name)
+                pack_img, pack_path = _load_pack_slot(plan, name)
                 slot_images[name] = pack_img
                 slot_meta[name] = ("pack", None, Region(width=pack_img.width, height=pack_img.height), str(pack_path))
         elif suffix in NATIVE_EXTENSIONS:
@@ -299,7 +285,7 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
                         str(pack_target) if pack_target is not None else None,
                     )
                 else:
-                    pack_img, pack_path = await _load_pack_slot(plan, name)
+                    pack_img, pack_path = _load_pack_slot(plan, name)
                     slot_images[name] = pack_img
                     slot_meta[name] = (
                         "pack", None, Region(width=pack_img.width, height=pack_img.height), str(pack_path),

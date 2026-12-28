@@ -11,6 +11,7 @@ from typing import Literal
 from PIL import Image, ImageDraw, UnidentifiedImageError
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ..concurrency import Reservation
 from .plant import (
     GroundBlock,
     LoadedPlantSource,
@@ -150,20 +151,6 @@ def _builtin_ground_textures(kind: GroundBlock) -> GroundTextures:
     return GroundTextures(top=dirt, side=dirt)
 
 
-def _find_resource_texture(resource_root: Path, candidates: Sequence[str]) -> Path | None:
-    search_dirs = (
-        resource_root / "assets" / "minecraft" / "textures" / "block",
-        resource_root / "textures" / "block",
-        resource_root,
-    )
-    for directory in search_dirs:
-        for name in candidates:
-            path = directory / name
-            if path.is_file():
-                return path
-    return None
-
-
 def _open_ground_png(path: Path) -> Image.Image:
     try:
         with Image.open(path) as loaded:
@@ -173,14 +160,25 @@ def _open_ground_png(path: Path) -> Image.Image:
         raise ToolError(f"Could not read ground texture '{path}': {exc}") from exc
 
 
-def load_ground_textures(kind: GroundBlock, resource_root: Path | None) -> GroundTextures:
-    """Resolve ground block textures from an explicit resource_root or built-in placeholders."""
-    if resource_root is None:
-        return _builtin_ground_textures(kind)
+def resolve_ground_files(locks: Reservation, kind: GroundBlock, resource_root: Path) -> tuple[Path, Path]:
+    search_dirs = (
+        resource_root / "assets" / "minecraft" / "textures" / "block",
+        resource_root / "textures" / "block",
+        resource_root,
+    )
+
+    def find(*names: str) -> Path | None:
+        for directory in search_dirs:
+            for name in names:
+                path = directory / name
+                locks.reserve(reads=[path])
+                if path.is_file():
+                    return path
+        return None
 
     if kind == "grass_block":
-        top_path = _find_resource_texture(resource_root, ("grass_block_top.png",))
-        side_path = _find_resource_texture(resource_root, ("grass_block_side.png",))
+        top_path = find("grass_block_top.png")
+        side_path = find("grass_block_side.png")
         if top_path is None or side_path is None:
             missing = [
                 name for name, found in (
@@ -193,27 +191,31 @@ def load_ground_textures(kind: GroundBlock, resource_root: Path | None) -> Groun
                 f"Could not find required grass_block texture(s) ({', '.join(missing)}) under "
                 f"resource_root '{resource_root}'."
             )
-        return GroundTextures(top=_open_ground_png(top_path), side=_open_ground_png(side_path))
+        return top_path, side_path
 
     if kind == "farmland":
-        top_path = _find_resource_texture(resource_root, ("farmland_moist.png", "farmland.png"))
+        top_path = find("farmland_moist.png", "farmland.png")
         if top_path is None:
             raise ToolError(
                 f"Could not find required farmland texture (farmland_moist.png or farmland.png) under "
                 f"resource_root '{resource_root}'."
             )
-        side_path = _find_resource_texture(resource_root, ("dirt.png",))
-        top_img = _open_ground_png(top_path)
-        side_img = _open_ground_png(side_path) if side_path is not None else top_img
-        return GroundTextures(top=top_img, side=side_img)
+        return top_path, find("dirt.png") or top_path
 
-    dirt_path = _find_resource_texture(resource_root, ("dirt.png",))
+    dirt_path = find("dirt.png")
     if dirt_path is None:
         raise ToolError(
             f"Could not find required dirt texture (dirt.png) under resource_root '{resource_root}'."
         )
-    dirt_img = _open_ground_png(dirt_path)
-    return GroundTextures(top=dirt_img, side=dirt_img)
+    return dirt_path, dirt_path
+
+
+def load_ground_textures(kind: GroundBlock, files: tuple[Path, Path] | None) -> GroundTextures:
+    if files is None:
+        return _builtin_ground_textures(kind)
+    top_path, side_path = files
+    top = _open_ground_png(top_path)
+    return GroundTextures(top=top, side=top if side_path == top_path else _open_ground_png(side_path))
 
 
 def resolve_ground_kind(ground: PlantGround, model: PlantModel) -> GroundBlock | None:
@@ -375,20 +377,15 @@ def render_plant_review_sheets(
     models: Sequence[PlantModel],
     views: Sequence[PlantView],
     *,
-    ground: PlantGround,
+    ground_by_model: dict[str, GroundTextures | None],
     cluster: bool,
     cluster_stage: PlantStage | None,
-    resource_root: Path | None,
     minecraft_version: str,
     text: SheetText | None = None,
     labels: Sequence[str] = (),
     explicit_ages: bool = False,
 ) -> list[RenderedPreviewPage]:
     typography = text or SheetText.load(None, 1)
-    ground_by_model: dict[str, GroundTextures | None] = {}
-    for model in models:
-        kind = resolve_ground_kind(ground, model)
-        ground_by_model[model.name] = load_ground_textures(kind, resource_root) if kind is not None else None
 
     def caption(stage: PlantStage) -> str:
         name = f"Stage {stage.stage_index}"

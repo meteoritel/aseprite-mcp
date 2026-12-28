@@ -13,8 +13,7 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..commands import reject_traversal
-from ..concurrency import reserve_artifacts
-from ..state import prepare_filename
+from ..concurrency import Reservation
 from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS, TEMPLATES, BlockTemplate
 from .custom_block import (
@@ -53,7 +52,7 @@ def infer_resource_root(model_path: Path) -> Path | None:
     return None
 
 
-def resolve_resource_roots(model_path: Path, resource_roots: Sequence[str] | None) -> list[Path]:
+def resolve_resource_roots(locks: Reservation, model_path: Path, resource_roots: Sequence[str] | None) -> list[Path]:
     """Validate explicit local resource roots and append any inferred enclosing pack root."""
     roots: list[Path] = []
     seen: set[str] = set()
@@ -66,7 +65,7 @@ def resolve_resource_roots(model_path: Path, resource_roots: Sequence[str] | Non
             roots.append(resolved)
 
     for raw in resource_roots or ():
-        resolved = Path(prepare_filename(raw, must_exist=True, anchor=False))
+        resolved = Path(locks.source(raw, anchor=False))
         if not resolved.is_dir():
             raise ToolError(f"resource_roots entry must be an existing directory: {resolved}")
         add_root(resolved)
@@ -95,10 +94,11 @@ def _safe_asset_file(root: Path, resource: ParsedBlockId, category: str, suffix:
 
 
 def _find_asset_in_roots(
-    roots: Sequence[Path], resource: ParsedBlockId, category: str, suffix: str,
+    locks: Reservation, roots: Sequence[Path], resource: ParsedBlockId, category: str, suffix: str,
 ) -> Path | None:
     for root in roots:
         candidate = _safe_asset_file(root, resource, category, suffix)
+        locks.reserve(reads=[candidate])
         if candidate.is_file():
             return candidate
     return None
@@ -293,8 +293,8 @@ def _parse_json_uv(raw: Any, label: str) -> UV:
     return values[0], values[1], values[2], values[3]
 
 
-async def load_model_json_plan(
-    model_path: str,
+def load_model_json_plan(
+    locks: Reservation, model_path: str,
     *,
     minecraft_version: str,
     resource_roots: Sequence[str] | None = None,
@@ -305,12 +305,12 @@ async def load_model_json_plan(
     """Read a static Java block model JSON with parent inheritance into a unified ModelPlan."""
     if reject_traversal(model_path):
         raise ToolError(f"Path traversal is not allowed in model_path: {model_path!r}")
-    resolved_model = Path(prepare_filename(model_path, must_exist=True, anchor=False))
+    resolved_model = Path(locks.source(model_path, anchor=False))
     if resolved_model.suffix.lower() != ".json":
         raise ToolError(f"model_path must point to a .json file: '{resolved_model}'")
 
     version = resolve_minecraft_version(minecraft_version, feature="model")
-    roots = resolve_resource_roots(resolved_model, resource_roots)
+    roots = resolve_resource_roots(locks, resolved_model, resource_roots)
 
     chain_docs: list[tuple[str, dict[str, Any]]] = []
     parent_chain: list[str] = []
@@ -327,7 +327,6 @@ async def load_model_json_plan(
         if key in visited_files:
             raise ToolError(f"Cyclic parent inheritance detected at '{current_path}'")
         visited_files.add(key)
-        await reserve_artifacts([current_path], read_only=True)
         doc = _read_model_json_cached(current_path)
         chain_docs.append((str(current_path), doc))
 
@@ -346,7 +345,7 @@ async def load_model_json_plan(
         visited_parents.add(parent_id)
         parent_chain.append(parent_id)
 
-        disk_parent = _find_asset_in_roots(roots, parent, "models", ".json")
+        disk_parent = _find_asset_in_roots(locks, roots, parent, "models", ".json")
         if disk_parent is not None:
             current_path = disk_parent
             continue
@@ -511,7 +510,7 @@ async def load_model_json_plan(
         model_path=resolved_model,
         parent_chain=tuple(parent_chain),
         pack_textures={
-            owner: _find_asset_in_roots(roots, sprite, "textures", ".png") for sprite, owner in owners.items()
+            owner: _find_asset_in_roots(locks, roots, sprite, "textures", ".png") for sprite, owner in owners.items()
         },
         texture_references={owner: sprite.full_id for sprite, owner in owners.items()},
         slot_aliases=aliases,

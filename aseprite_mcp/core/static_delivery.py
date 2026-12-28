@@ -9,7 +9,7 @@ from typing import Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
 
-from .concurrency import reserve_artifacts
+from .concurrency import Reservation
 from .contracts import ContractModel
 from .file_publication import FileReplacement, publish_files, require_distinct_paths
 from .png_encoding import PngEncoding, apply_png_encoding, matches_png, require_indexable
@@ -110,37 +110,53 @@ def _compare(
     return FileChange(path=str(path), exists=True, status="modified", reason=reason)
 
 
-async def deliver_static(
-    source: str, root: Path, items: list[Texture | Definition], *, dry_run: bool, overwrite: Overwrite,
-    png_encoding: PngEncoding = "default",
-) -> Publication:
-    targets = [item.target for item in items]
-    require_distinct_paths([Path(source), *targets])
-    destinations = set(targets)
-    resolved_root = root.resolve()
-    for path in targets:
-        if not path.resolve().is_relative_to(resolved_root) or any(p in destinations for p in path.parents):
-            raise ToolError(f"Invalid destination under output_directory: {path}")
+class StaticDelivery:
+    """Bind publication to the exact ordered paths reserved before pixel sampling."""
 
-    await reserve_artifacts(targets, read_only=dry_run, sidecars=True)
-    changes = [_compare(item, overwrite, destinations, png_encoding) for item in items]
-    receipt = Publication(dry_run=dry_run, overwrite=overwrite, png_encoding=png_encoding, changes=changes, files=[])
-    conflicts = [f"{c.path}: {c.reason}" for c in changes if c.status == "conflict"]
-    if conflicts and not dry_run:
-        raise ToolError("No files written. " + "\n".join(conflicts))
+    def __init__(self, locks: Reservation, root: Path, targets: list[Path], *, dry_run: bool):
+        require_distinct_paths(targets)
+        destinations = set(targets)
+        resolved_root = root.resolve()
+        for path in targets:
+            if not path.resolve().is_relative_to(resolved_root) or any(p in destinations for p in path.parents):
+                raise ToolError(f"Invalid destination under output_directory: {path}")
 
-    pending = []
-    for item, change in zip(items, changes, strict=True):
-        if dry_run or change.status == "unchanged":
-            if png_encoding == "indexed" and isinstance(item, Texture):
-                require_indexable(item.image)
+        sidecars = [Path(str(path) + ".mcmeta") for path in targets if path.suffix.lower() == ".png"]
+        if dry_run:
+            locks.reserve(reads=[*targets, *sidecars])
         else:
-            pending.append(item)
+            locks.reserve(reads=sidecars, writes=targets)
+        self.targets = tuple(targets)
+        self.dry_run = dry_run
 
-    if pending:
-        _publish_changes(pending, png_encoding)
-        receipt.files = [str(item.target) for item in pending]
-    return receipt
+    def publish(
+        self, source: str, contents: list[Image.Image | dict[str, object]], *, overwrite: Overwrite,
+        png_encoding: PngEncoding = "default",
+    ) -> Publication:
+        require_distinct_paths([Path(source), *self.targets])
+        destinations = set(self.targets)
+        items = [
+            Texture(path, content) if isinstance(content, Image.Image) else Definition(path, content)
+            for path, content in zip(self.targets, contents, strict=True)
+        ]
+        changes = [_compare(item, overwrite, destinations, png_encoding) for item in items]
+        receipt = Publication(dry_run=self.dry_run, overwrite=overwrite, png_encoding=png_encoding, changes=changes, files=[])
+        conflicts = [f"{c.path}: {c.reason}" for c in changes if c.status == "conflict"]
+        if conflicts and not self.dry_run:
+            raise ToolError("No files written. " + "\n".join(conflicts))
+
+        pending = []
+        for item, change in zip(items, changes, strict=True):
+            if self.dry_run or change.status == "unchanged":
+                if png_encoding == "indexed" and isinstance(item, Texture):
+                    require_indexable(item.image)
+            else:
+                pending.append(item)
+
+        if pending:
+            _publish_changes(pending, png_encoding)
+            receipt.files = [str(item.target) for item in pending]
+        return receipt
 
 
 def _publish_changes(items: list[Texture | Definition], encoding: PngEncoding) -> None:
