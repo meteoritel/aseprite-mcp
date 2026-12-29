@@ -260,7 +260,9 @@ def test_exact_quality_workflow_and_budget_error_recovery_over_stdio(tmp_path):
         assert failed["isError"]
         message = failed["content"][0]["text"]
         assert message.count("Error executing tool") == 1
-        assert "call_tool → inspect_pixel_quality" in message and "512x512 (262144 pixels)" in message
+        assert "Error executing tool inspect_pixel_quality:" in message
+        assert "call_tool →" not in message
+        assert "512x512 (262144 pixels)" in message
         assert "65536" in message and "local result only" in message
         budget = failed["structuredContent"]
         assert budget["kind"] == "quality_read_budget"
@@ -942,3 +944,38 @@ def test_optional_layers_and_quality_constraints(search, discovery_session):
         reply = call(*discovery_session, "call_tool", {"name": name, "arguments": args})
         assert reply["isError"] and key in reply["content"][0]["text"]
         assert reply["structuredContent"]["write_status"] == "not_started"
+
+
+def test_core_and_extension_error_parity_over_stdio(discovery_session, tmp_path):
+    for tool_name, arguments, expected_tool, expected_code in [
+        ("review_frame", {"unknown": 1}, "review_frame", "unknown_argument"),
+        ("generate_color_ramp", {"base_color": "#abc", "hue_shift_degrees": float("nan")}, "generate_color_ramp", "non_finite_number"),
+        ("call_tool", {"name": "inspect_pixel_quality", "arguments": {"unknown": 1}}, "inspect_pixel_quality", "unknown_argument"),
+        ("call_tool", {"name": "inspect_pixel_quality", "arguments": {"sample_limit": float("nan")}}, "inspect_pixel_quality", "non_finite_number"),
+        ("call_tool", {"name": "inspect_pixel_quality", "arguments": {}, "extra": 1}, "call_tool", "unknown_argument"),
+        ("call_tool", {"name": "list_palette_presets", "arguments": "{}"}, "call_tool", "dict_type"),
+    ]:
+        reply = call(*discovery_session, tool_name, arguments)
+        assert reply["isError"] is True, reply
+        text = reply["content"][0]["text"]
+        assert text.count("Error executing tool") == 1
+        assert f"Error executing tool {expected_tool}:" in text
+        assert "call_tool →" not in text
+        structured = reply["structuredContent"]
+        assert structured["write_status"] == "not_started"
+        assert structured["stage"] == "validation"
+        assert structured["tool"] == expected_tool
+        assert any(issue["code"] == expected_code for issue in structured["issues"])
+
+    missing = str(tmp_path / "missing_parity.png")
+    for tool_name, arguments, expected_tool in [
+        ("review_frame", {"filename": missing, "frame_index": 1}, "review_frame"),
+        ("call_tool", {"name": "inspect_pixel_quality", "arguments": {"filename": missing}}, "inspect_pixel_quality"),
+    ]:
+        reply = call(*discovery_session, tool_name, arguments)
+        assert reply["isError"] is True, reply
+        text = reply["content"][0]["text"]
+        assert text.count("Error executing tool") == 1
+        assert f"Error executing tool {expected_tool}:" in text
+        assert "call_tool →" not in text
+        assert "structuredContent" not in reply

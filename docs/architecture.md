@@ -19,7 +19,7 @@ flowchart LR
 
 | 模块 | 职责 | 源码 |
 | --- | --- | --- |
-| 服务装配 | 从目录装配核心工具和扩展发现入口，加载运行指令，管理资源调度、结构化错误序列化与会话退出。 | [服务入口](../aseprite_mcp/__init__.py) · [运行指令](../aseprite_mcp/instructions.md) · [工具目录](../aseprite_mcp/tool_catalog.py) · [检索排序](../aseprite_mcp/tool_search.py) · [契约视图](../aseprite_mcp/tool_discovery.py) |
+| 服务装配 | 从目录装配公开核心工具与发现入口，通过统一执行分派协调路由、入参校验、资源调度、结构化错误规范化与会话退出。 | [服务入口](../aseprite_mcp/__init__.py) · [执行分派](../aseprite_mcp/tool_dispatch.py) · [运行指令](../aseprite_mcp/instructions.md) · [工具目录](../aseprite_mcp/tool_catalog.py) · [检索排序](../aseprite_mcp/tool_search.py) · [契约视图](../aseprite_mcp/tool_discovery.py) |
 | 工具层 | 将画布、像素、动画、审阅和导出的业务意图转换为工程操作，组织领域结果与业务 `next` 引导。 | [tools/](../aseprite_mcp/tools) |
 | 核心模块 | 提供输入与结果契约、薄 `workflow` 目标包装、审阅预算与可行性规划、活跃工程、运行时请求、原生提交、进程执行和共享图像逻辑。 | [core/](../aseprite_mcp/core) · [运行时调用](../aseprite_mcp/core/operations.py) |
 | Lua 运行时 | 将具名操作分派到静态模块，通过 Aseprite API 定位图层和 cel、执行事务、实施采样预算硬保护及保存暂存工程。 | [入口](../aseprite_mcp/lua_runtime/run.lua) · [Lua 模块](../aseprite_mcp/lua_runtime) |
@@ -38,7 +38,7 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 ## 工具调用
 
-[工具目录](../aseprite_mcp/tool_catalog.py) 分别声明实现模块、检索分类、参数互斥规则与资源策略。核心工具和扩展工具共用 [ContractTool](../aseprite_mcp/core/contracts.py) 校验输入。业务 `next` 策略归属各回执所有者，由薄 [workflow](../aseprite_mcp/core/workflow.py) 模块集中查验目录目标、为扩展工具包装 `call_tool` 并通过 `safe_next` 隔离引导构造异常，避免已提交写入因引导异常被改判为失败。服务入口一次性序列化结构化内容、文本和可选 PNG；参数校验失败与预算类 `StructuredToolError` 在 `isError: true` 回执中同时返回可读文本与 `structuredContent`。初始化指令提供 Skill 入口。
+[工具目录](../aseprite_mcp/tool_catalog.py) 分别声明实现模块、检索分类、参数互斥规则、资源策略与 `invocation` 调用规则（核心工具为 `direct`，扩展工具为 `call_tool`）。[服务入口](../aseprite_mcp/__init__.py) 将直接名称调用与 `call_tool` 扩展调用收敛到统一的 [执行分派](../aseprite_mcp/tool_dispatch.py) 模块：`AsepriteServer` 处理直接名称路由，`call_tool` 校验外层 `(name, arguments)` 信封并解析扩展名称，两条入口汇入同一执行管线，完成单次 [ContractTool](../aseprite_mcp/core/contracts.py) 入参校验、单次活动工程绑定与资源锁调度、单次结果转换（结构化内容、JSON 文本与可选 PNG）以及统一异常规范化。业务 `next` 策略归属各回执所有者，由薄 [workflow](../aseprite_mcp/core/workflow.py) 模块集中查验目录目标、按 `invocation` 为扩展工具包装 `call_tool` 并通过 `safe_next` 隔离引导构造异常，避免已提交写入因引导异常被改判为失败。参数校验失败与预算类 `StructuredToolError` 在 `isError: true` 回执中同时返回可读文本与 `structuredContent`，核心与扩展工具统一归属到目标工具名。初始化指令提供 Skill 入口。
 
 ## 编辑与审阅
 

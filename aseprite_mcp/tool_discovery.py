@@ -1,13 +1,14 @@
-"""Discover the complete tool catalog and execute extension tools."""
+"""Discover the complete tool catalog and define the public call_tool contract."""
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field, JsonValue
 
 from .core.contracts import ContractModel, ContractTool, NextStep, ToolOutput
-from .tool_catalog import TOOL_CATALOG, Effect, ToolSpec
+from .tool_catalog import TOOL_CATALOG, Effect, ToolInvocation, ToolSpec
 from .tool_search import MatchKind, SearchEntry, rank_tools
 
 
@@ -26,7 +27,7 @@ type Detail = Literal["brief", "call", "full"]
 class ToolMatch(ContractModel):
     name: str
     category: str
-    invocation: Literal["direct", "call_tool"]
+    invocation: ToolInvocation
     description: str
     effect: Effect
     required_choices: list[tuple[str, ...]] = Field(default_factory=list, exclude_if=lambda groups: not groups)
@@ -57,9 +58,35 @@ class SearchResults(ContractModel):
     next_offset: int | None
 
 
-def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]:
+@dataclass(frozen=True, slots=True)
+class ToolDiscovery:
+    search_tool: ContractTool
+    call_tool_contract: ContractTool
+    _index: tuple[SearchEntry, ...]
+    _tools: Mapping[str, ContractTool]
+
+    @property
+    def public_tools(self) -> tuple[ContractTool, ContractTool]:
+        return (self.search_tool, self.call_tool_contract)
+
+    def unknown_extension_message(self, name: str) -> str:
+        _, candidates = rank_tools(list(self._index), name, "")
+        suggestions = "; ".join(
+            f"{spec.name} ({spec.invocation}): {self._tools[spec.name].description.splitlines()[0]}"
+            for spec in candidates[:3]
+        )
+        return (
+            f"Unknown extension tool '{name}'. Use search_tools(query=..., detail='call', limit=1) to inspect contracts. "
+            f"Candidates: {suggestions}"
+        )
+
+
+def create_discovery(
+    tools: Mapping[str, ContractTool],
+    specs: Mapping[str, ToolSpec] = TOOL_CATALOG,
+) -> ToolDiscovery:
     index = [
-        SearchEntry.index(TOOL_CATALOG[name], tool.description, tool.parameters)
+        SearchEntry.index(specs[name], tool.description, tool.parameters)
         for name, tool in tools.items()
     ]
     categories = list(dict.fromkeys(entry.spec.category for entry in index))
@@ -142,33 +169,25 @@ def create_discovery_tools(tools: dict[str, ContractTool]) -> list[ContractTool]
             ))
         return ToolOutput(summary=summary, data=search, next=steps)
 
-    async def call_tool(name: str, arguments: dict[str, Any], ctx: Context) -> ToolOutput[JsonValue]:
+    async def call_tool(name: str, arguments: dict[str, Any]) -> ToolOutput[JsonValue]:
         """[Discovery] Execute an extension found via search_tools(query=name, detail="call", limit=1).
 
         Args:
             name: Tool with invocation='call_tool'. Invoke direct tools by name.
             arguments: Parameters matching the tool's inputSchema and cross-field constraints.
         """
-        if name not in tools or TOOL_CATALOG[name].tier != "extension":
-            if name in tools:
-                raise ToolError(f"'{name}' is a core tool; call {name} directly with its arguments.")
-            _, candidates = rank_tools(index, name, "")
-            suggestions = "; ".join(
-                f"{spec.name} ({spec.invocation}): {tools[spec.name].description.splitlines()[0]}"
-                for spec in candidates[:3]
-            )
-            raise ToolError(
-                f"Unknown extension tool '{name}'. Use search_tools(query=..., detail='call', limit=1) to inspect contracts. "
-                f"Candidates: {suggestions}"
-            )
-        return await tools[name].run(arguments, ctx, convert_result=True)
+        raise RuntimeError("call_tool must be executed through ToolDispatcher")
 
-    categories_hint = "Extension categories: " + ", ".join(
-        f"{TOOL_CATALOG[name].category} ({name})" for name in CATEGORY_EXAMPLES
-    ) + "."
+    examples = [f"{specs[name].category} ({name})" for name in CATEGORY_EXAMPLES if name in specs]
     summary, rest = search_tools.__doc__.split("\n", 1)
-    search_description = f"{summary}\n\n        {categories_hint}\n{rest}"
-    return [
-        ContractTool.from_function(search_tools, description=search_description),
-        ContractTool.from_function(call_tool),
-    ]
+    if examples:
+        categories_hint = "Extension categories: " + ", ".join(examples) + "."
+        search_description = f"{summary}\n\n        {categories_hint}\n{rest}"
+    else:
+        search_description = f"{summary}\n{rest}"
+    return ToolDiscovery(
+        search_tool=ContractTool.from_function(search_tools, description=search_description),
+        call_tool_contract=ContractTool.from_function(call_tool),
+        _index=tuple(index),
+        _tools=tools,
+    )

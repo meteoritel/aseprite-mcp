@@ -38,6 +38,8 @@ class Stage(Enum):
 
 
 type Effect = Literal["read", "conditional_write", "edit_project", "write_artifact", "session", "escape_hatch"]
+type ToolTier = Literal["core", "extension"]
+type ToolInvocation = Literal["direct", "call_tool"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +47,7 @@ class ToolSpec:
     module: str
     category: str
     name: str
-    tier: Literal["core", "extension"]
+    tier: ToolTier
     stage: Stage
     effect: Effect
     intent_group: str
@@ -58,7 +60,7 @@ class ToolSpec:
     unknown_argument_hints: tuple[tuple[str, str], ...] = ()
 
     @property
-    def invocation(self) -> Literal["direct", "call_tool"]:
+    def invocation(self) -> ToolInvocation:
         return "direct" if self.tier == "core" else "call_tool"
 
 

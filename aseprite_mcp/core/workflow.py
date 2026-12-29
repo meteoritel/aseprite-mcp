@@ -23,7 +23,7 @@ def next_step(
     """Resolve a catalog target into a core or call_tool-wrapped NextStep."""
     spec = TOOL_CATALOG[target]
     payload = dict(args) if args is not None else {}
-    if spec.tier == "extension":
+    if spec.invocation == "call_tool":
         return NextStep(
             tool="call_tool",
             step=spec.stage.step,

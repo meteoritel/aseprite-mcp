@@ -332,14 +332,6 @@ class StructuredToolError(ToolError):
         self.payload = payload
 
 
-class _ToolFailure(ToolError):
-    def __init__(self, tool: str, detail: str, *, structured_content: dict[str, Any] | None = None):
-        super().__init__(f"Error executing tool {tool}: {detail}")
-        self.tool = tool
-        self.detail = detail
-        self.structured_content = structured_content
-
-
 class ContractValidationError(ToolError):
     """Structured pre-write argument validation error carrying write_status='not_started'."""
 
@@ -412,24 +404,40 @@ class ContractTool(Tool):
             payload,
         )
 
-    def _validate_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def reject_unknown_arguments(self, arguments: Mapping[str, Any]) -> None:
         properties = self.parameters["properties"]
         unknown = sorted(arguments.keys() - properties.keys())
-        if unknown:
-            accepted = ", ".join(properties)
-            hints = [self.unknown_argument_hints[name] for name in unknown if name in self.unknown_argument_hints]
-            hint_suffix = f". {' '.join(hints)}" if hints else ""
-            message = f"Unknown argument(s): {', '.join(unknown)}. Accepted fields: {accepted}{hint_suffix}"
-            issues = [
-                ContractValidationIssue(
-                    field=field_name,
-                    code="unknown_argument",
-                    message=self.unknown_argument_hints.get(field_name, "Unknown argument"),
-                    allowed=accepted or "none",
-                )
-                for field_name in unknown
-            ]
-            raise self._validation_error(message, issues)
+        if not unknown:
+            return
+        accepted = ", ".join(properties)
+        hints = [self.unknown_argument_hints[name] for name in unknown if name in self.unknown_argument_hints]
+        hint_suffix = f". {' '.join(hints)}" if hints else ""
+        message = f"Unknown argument(s): {', '.join(unknown)}. Accepted fields: {accepted}{hint_suffix}"
+        issues = [
+            ContractValidationIssue(
+                field=field_name,
+                code="unknown_argument",
+                message=self.unknown_argument_hints.get(field_name, "Unknown argument"),
+                allowed=accepted or "none",
+            )
+            for field_name in unknown
+        ]
+        raise self._validation_error(message, issues)
+
+    def validation_error_from_pydantic(self, exc: ValidationError) -> ContractValidationError:
+        issues = [
+            ContractValidationIssue(
+                field=_format_error_location(error["loc"]),
+                code=error["type"],
+                message=error["msg"],
+                allowed=_allowed_constraint(error),
+            )
+            for error in exc.errors()
+        ]
+        return self._validation_error(str(exc), issues)
+
+    def validate_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.reject_unknown_arguments(arguments)
 
         # SDK pre-parsing would reinterpret literal names such as "null" as JSON values.
         try:
@@ -443,16 +451,7 @@ class ContractTool(Tool):
         try:
             parsed = self.fn_metadata.arg_model.model_validate_json(wire, strict=True)
         except ValidationError as exc:
-            issues = [
-                ContractValidationIssue(
-                    field=_format_error_location(error["loc"]),
-                    code=error["type"],
-                    message=error["msg"],
-                    allowed=_allowed_constraint(error),
-                )
-                for error in exc.errors()
-            ]
-            raise self._validation_error(str(exc), issues) from exc
+            raise self.validation_error_from_pydantic(exc) from exc
 
         validated = parsed.model_dump_one_level()
         for rule in self.exclusive_arguments:
@@ -469,39 +468,27 @@ class ContractTool(Tool):
                 raise self._validation_error(str(exc), [issue]) from exc
         return validated
 
+    def convert_result(self, result: Any) -> CallToolResult:
+        prepared = image_tool_result(result) if isinstance(result, ToolOutput) and result.pngs else result
+        return self.fn_metadata.convert_result(prepared)
+
     def validate_example(self, arguments: dict[str, Any]) -> None:
         try:
-            self._validate_arguments(arguments)
+            self.validate_arguments(arguments)
         except (ValueError, ToolError) as exc:
             raise ValueError(f"Invalid example for {self.name}: {exc}") from exc
 
     async def run(self, arguments, context, convert_result=False):
-        try:
-            validated = self._validate_arguments(arguments)
-        except (MCPError, ContractValidationError):
-            raise
-        except (ValueError, ToolError) as exc:
-            raise _ToolFailure(self.name, str(exc)) from exc
-        except Exception as exc:
-            raise UnexpectedToolError(f"Error executing tool {self.name}") from exc
-
+        validated = self.validate_arguments(arguments)
         try:
             injected = {self.context_kwarg: context} if self.context_kwarg is not None else {}
             result = await self.fn_metadata.call_fn(self.fn, self.is_async, validated, injected)
-            return self.fn_metadata.convert_result(result) if convert_result else result
-        except (MCPError, ContractValidationError):
+            return self.convert_result(result) if convert_result else result
+        except (MCPError, ContractValidationError, StructuredToolError):
             raise
         except (UnexpectedToolError, UnexpectedResourceError) as exc:
             raise UnexpectedToolError(f"Error executing tool {self.name}: {exc}") from exc
-        except _ToolFailure as exc:
-            raise _ToolFailure(
-                f"{self.name} → {exc.tool}", exc.detail, structured_content=exc.structured_content,
-            ) from exc
-        except StructuredToolError as exc:
-            raise _ToolFailure(
-                self.name, str(exc), structured_content=exc.payload.model_dump(mode="json"),
-            ) from exc
         except (ToolError, ResourceError) as exc:
-            raise _ToolFailure(self.name, str(exc)) from exc
+            raise ToolError(f"Error executing tool {self.name}: {exc}") from exc
         except Exception as exc:
             raise UnexpectedToolError(f"Error executing tool {self.name}") from exc
