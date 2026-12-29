@@ -13,10 +13,29 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core import fonts as fontlib
 from ..core.colors import parse_hex_color
-from ..core.contracts import FrameIndex, HexColor, LayerRef, NonnegativeInt, PositiveInt, ToolOutput
+from ..core.contracts import FrameIndex, HexColor, LayerRef, NextStep, NonnegativeInt, PositiveInt, ToolOutput
 from ..core.editing import execute_edit_operation
 from ..core.results import FontDescription, TextMetrics, TextReceipt
 from ..core.state import prepare_filename
+from ..core.workflow import edit_project_steps, next_step, safe_next
+
+
+def _list_fonts_next() -> list[NextStep]:
+    return [next_step("measure_text", when="choose the text and font to measure", args={}, missing=("text", "font"))]
+
+
+def _measure_text_next(
+    *, text: str, font: str, size: int, letter_spacing: int, bold: int, antialias: bool,
+) -> list[NextStep]:
+    return [next_step(
+        "draw_text",
+        when="choose a project, layer, frame and position for the measured text",
+        args={
+            "text": text, "font": font, "size": size,
+            "letter_spacing": letter_spacing, "bold": bold, "antialias": antialias,
+        },
+        missing=("filename", "layer_name", "frame_index", "x", "y"),
+    )]
 
 TextAnchor = Literal[
     "topleft", "top", "topright",
@@ -62,7 +81,7 @@ async def list_text_fonts() -> ToolOutput[list[FontDescription]]:
         found = fontlib.available_fonts()
     except Exception as exc:                                # pragma: no cover
         raise ToolError(f"ERROR: {exc}")
-    return ToolOutput(summary='List text fonts completed', data=found)
+    return ToolOutput(summary='List text fonts completed', data=found, next=safe_next(_list_fonts_next))
 
 
 async def measure_text(
@@ -97,8 +116,16 @@ async def measure_text(
         _, m = fontlib.shape(text, f, size, letter_spacing, bold, antialias)
     except Exception as exc:
         raise ToolError(f"ERROR: {exc}")
-    return (
-        ToolOutput(summary='Measure text completed', data={'width':m['width'],'height':m['height'],'advance_width':m['advance_width'],'above_baseline':-m['top'],'below_baseline':m['bottom']+1,'left_bearing':m['left']})
+    return ToolOutput(
+        summary='Measure text completed',
+        data={
+            'width': m['width'], 'height': m['height'], 'advance_width': m['advance_width'],
+            'above_baseline': -m['top'], 'below_baseline': m['bottom'] + 1, 'left_bearing': m['left'],
+        },
+        next=safe_next(
+            _measure_text_next,
+            text=text, font=font, size=size, letter_spacing=letter_spacing, bold=bold, antialias=antialias,
+        ),
     )
 
 
@@ -166,8 +193,11 @@ async def draw_text(
     except Exception as exc:
         raise ToolError(f"ERROR: {exc}")
     if not ink:
-        return ToolOutput(summary="Nothing to draw (text has no visible glyphs)",
-                          data=TextReceipt(filename=filename, frame=frame_index))
+        return ToolOutput(
+            summary="Nothing to draw (text has no visible glyphs)",
+            data=TextReceipt(filename=filename, frame=frame_index),
+            next=safe_next(edit_project_steps, filename, frame_index),
+        )
 
     # Build the layers of the stamp, back to front.
     outline = set()
@@ -216,7 +246,11 @@ async def draw_text(
             filename,
         )
 
-    return ToolOutput(summary=f"Drew '{text}' with normal alpha composition", data=TextReceipt(
-        filename=filename, layer_paths=execution.layer_paths, frame=frame_index,
-        stamp_bounds={"x": blit_x, "y": blit_y, "width": w, "height": h},
-    ))
+    return ToolOutput(
+        summary=f"Drew '{text}' with normal alpha composition",
+        data=TextReceipt(
+            filename=filename, layer_paths=execution.layer_paths, frame=frame_index,
+            stamp_bounds={"x": blit_x, "y": blit_y, "width": w, "height": h},
+        ),
+        next=safe_next(edit_project_steps, filename, frame_index),
+    )

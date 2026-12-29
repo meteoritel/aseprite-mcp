@@ -12,6 +12,7 @@ from ..core.ui_panel import (
     CornerStyle, NineSliceFillMode, PanelPreset, render_bevel_panel_image, render_nine_slice_image,
     sample_nine_slice_template, stamp_rgba_patch,
 )
+from ..core.workflow import edit_project_steps, safe_next
 
 
 async def draw_pixels_at(
@@ -144,7 +145,11 @@ async def draw_geometry(
     execution, clipped = await apply_geometry(filename, frame_index, operations, slice_name)
     receipt = ClippedEditReceipt(filename=filename, frame=frame_index, layer_paths=execution.layer_paths,
                                  slice_name=slice_name, outside_slice=clipped)
-    return ToolOutput(summary="Geometry operations applied in order", data=receipt)
+    return ToolOutput(
+        summary="Geometry operations applied in order",
+        data=receipt,
+        next=safe_next(edit_project_steps, filename, frame_index),
+    )
 
 
 async def apply_gradient_rect(*, filename: str='', layer_name: LayerRef, frame_index: FrameIndex, x: int, y: int, width: PositiveInt, height: PositiveInt, color_start: HexColor, color_end: HexColor, horizontal: bool=True, create_if_missing: bool=True) -> ToolOutput[EditReceipt]:

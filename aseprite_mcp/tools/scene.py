@@ -4,12 +4,27 @@ from typing import Annotated, Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import ContractModel, FrameIndex, LayerPath, LayerSelection, NonEmptyStr, ToolOutput
+from ..core.contracts import (
+    MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerPath, LayerSelection, NextStep, NonEmptyStr, ToolOutput,
+)
 from ..core.editing import execute_edit_with_data, native_project_path, new_project_path
 from ..core.results import EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
+from ..core.workflow import next_step, safe_next
 
 MissingPolicy = Literal["preserve", "clear", "error"]
+
+
+def _timeline_transfer_next(receipt: "TimelineReceipt") -> list[NextStep]:
+    frames = list(dict.fromkeys(transfer.target_frame for transfer in receipt.transfers))
+    return [
+        next_step(
+            "review_contact_sheet",
+            when="compare the destination frames",
+            args={"filename": receipt.filename, "frame_indices": frames[start:start + MAX_SHEET_ITEMS]},
+        )
+        for start in range(0, len(frames), MAX_SHEET_ITEMS)
+    ]
 
 
 class FrameTransfer(ContractModel):
@@ -71,7 +86,11 @@ async def copy_layers_between_sprites(
         "copy_mapped_frames", request, list[FrameTransfer], filename=source_filename, output_filename=target_filename,
     )
     receipt = TimelineReceipt(filename=target_filename, layer_paths=execution.layer_paths, transfers=transfers)
-    return ToolOutput(summary=f"Mapped frames to {target_filename}", data=receipt)
+    return ToolOutput(
+        summary=f"Mapped frames to {target_filename}",
+        data=receipt,
+        next=safe_next(_timeline_transfer_next, receipt),
+    )
 
 
 async def merge_sprites_as_frames(
@@ -104,4 +123,8 @@ async def merge_sprites_as_frames(
     receipt = TimelineReceipt(
         filename=target, transfers=transfers, layer_paths=execution.layer_paths, tag_name=tag_name or None,
     )
-    return ToolOutput(summary=f"Merged {len(sources)} frames into {target} ({notice})", data=receipt)
+    return ToolOutput(
+        summary=f"Merged {len(sources)} frames into {target} ({notice})",
+        data=receipt,
+        next=safe_next(_timeline_transfer_next, receipt),
+    )

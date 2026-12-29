@@ -10,11 +10,13 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from ..core.contracts import (
-    BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, GridRows, LayerRef, NonEmptyStr, NonnegativeInt,
-    Palette, Region, SpriteLayerRule, ToolOutput,
+    BatchSpriteMapEdit, Byte, Character, ContractModel, FrameIndex, GridRows, LayerPath, LayerRef, NextStep,
+    NonEmptyStr, NonnegativeInt, Palette, Region, SpriteLayerRule, ToolOutput,
 )
 from ..core.editing import compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path, parse_palette_colors
-from ..core.frame_review import EditReview, FrameReview, ReviewFailure, ReviewWarning, prepare_edit_review
+from ..core.frame_review import (
+    EditReview, FrameReview, ReviewFailure, ReviewWarning, inline_review_steps, prepare_edit_review,
+)
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget, read_region_rgba, region_pixels
@@ -22,6 +24,40 @@ from ..core.results import EditReceipt, SpriteMap, SpriteMapReceipt, SpriteMapRe
 from ..core.session import Session
 from ..core.sprite_grid import compile_layered_sprite, compile_sprite_map, encode_sprite_map, check_transparent_key
 from ..core.state import anchor_created_project, prepare_filename, set_active_file
+from ..core.workflow import (
+    edit_project_steps, edit_target_step, inspect_project_steps, next_step, reference_steps, safe_next,
+)
+
+
+def _layered_sprite_next(filename: str, layer_paths: list[LayerPath]) -> list[NextStep]:
+    return [
+        next_step(
+            "review_frame",
+            when="visually inspect the created layered sprite",
+            args={"filename": filename, "frame_index": 1, "preview_scale": "auto", "grid_mode": "none"},
+        ),
+        edit_target_step(filename, 1, next(iter(layer_paths), None)),
+    ]
+
+
+def _sprite_map_next(filename: str, data: SpriteMap) -> list[NextStep]:
+    if data["source"] == "cel" and not data["lossy"]:
+        layer = json.dumps(data["layer"], ensure_ascii=False)
+        return [
+            next_step(
+                "draw_sprite_maps",
+                when=f"reuse rows, palette, transparent, x and y in maps for layer_name={layer}, "
+                     f"frame_index={data['frame']}",
+                args={"filename": filename},
+                missing=("maps",),
+            ),
+            next_step(
+                "review_frame",
+                when="visually preview the frame",
+                args={"filename": filename, "frame_index": data["frame"]},
+            ),
+        ]
+    return inspect_project_steps(filename, data["frame"])
 
 
 def _ordered_sync_palette(palettes: list[Palette]) -> list[tuple[int, int, int, int]]:
@@ -80,13 +116,20 @@ async def draw_sprite_maps(
         receipt = SpriteMapReceipt(
             filename=target, layer_paths=execution.layer_paths, frame=frame, **result.model_dump(),
         )
-        return ToolOutput(summary=summary, data=receipt)
+        return ToolOutput(summary=summary, data=receipt, next=safe_next(edit_project_steps, target, frame))
 
     receipt = ReviewedMapEdit(
         filename=target, frame=frame, layer_paths=execution.layer_paths,
         **result.model_dump(), review=reviewed.review, warnings=reviewed.warnings,
     )
-    return ToolOutput(summary=summary, data=receipt, pngs=reviewed.images)
+    assert review is not None
+    edited_layer = next(iter(execution.layer_paths), None)
+    return ToolOutput(
+        summary=summary,
+        data=receipt,
+        next=safe_next(inline_review_steps, reviewed.review, review, target, edited_layer),
+        pngs=reviewed.images,
+    )
 
 
 def _compile_sprite_maps(
@@ -180,7 +223,13 @@ async def create_layered_sprite(
         output_filename=filename,
     )
     notice = anchor_created_project(filename)
-    return edit_output(f"Layered sprite created: {filename} ({notice})", filename, execution, frame=1)
+    return edit_output(
+        f"Layered sprite created: {filename} ({notice})",
+        filename,
+        execution,
+        frame=1,
+        next_steps=safe_next(_layered_sprite_next, filename, execution.layer_paths),
+    )
 
 
 class _MapSample(ContractModel):
@@ -244,6 +293,7 @@ async def get_sprite_map(
         return ToolOutput(
             summary="Read external image grid",
             data=result,
+            next=safe_next(reference_steps, filename),
         )
 
     if not composite and not layer_name:
@@ -267,4 +317,5 @@ async def get_sprite_map(
     return ToolOutput(
         summary="Read sprite grid",
         data=result,
+        next=safe_next(_sprite_map_next, filename, result),
     )

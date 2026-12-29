@@ -11,6 +11,7 @@ from ..core.operations import run_operation
 from ..core.results import ChangedBounds, ColorStats, ExportReceipt, FrameDifference
 from ..core.sheets import AUTO_PREVIEW_MAX_PIXELS
 from ..core.state import get_review_directory, prepare_filename
+from ..core.workflow import inspect_project_steps, reference_steps, safe_next
 
 
 class OnionSkinReview(ExportReceipt):
@@ -94,7 +95,11 @@ async def compare_frames(filename: str = "", *, frame_a: FrameIndex, frame_b: Fr
     }
     if difference.changed_bounds is not None:
         result["changed_bounds"] = difference.changed_bounds
-    return ToolOutput(summary="Compare frames completed", data=result)
+    return ToolOutput(
+        summary="Compare frames completed",
+        data=result,
+        next=safe_next(inspect_project_steps, filename, frame_b),
+    )
 
 
 async def get_color_stats(filename: str = "", frame_index: FrameIndex = 1, top: PositiveInt = 16) -> ToolOutput[ColorStats]:
@@ -122,9 +127,14 @@ async def get_color_stats(filename: str = "", frame_index: FrameIndex = 1, top: 
         return ToolOutput(
             summary="Get color stats completed (read-only external image)",
             data=raster_color_stats(filename, frame_index=1, top=top),
+            next=safe_next(reference_steps, filename),
         )
 
     stats = await run_operation(
         "get_color_stats", {"frame_index": frame_index, "top": top}, ColorStats, filename=filename,
     )
-    return ToolOutput(summary="Get color stats completed", data=stats)
+    return ToolOutput(
+        summary="Get color stats completed",
+        data=stats,
+        next=safe_next(inspect_project_steps, filename, frame_index),
+    )

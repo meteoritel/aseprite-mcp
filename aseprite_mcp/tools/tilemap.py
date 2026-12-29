@@ -8,6 +8,7 @@ from ..core.editing import edit_output, execute_edit_operation
 from ..core.operations import run_operation
 from ..core.results import EditReceipt, TileAt, TilemapInfo
 from ..core.state import prepare_filename
+from ..core.workflow import inspect_project_steps, safe_next
 
 
 async def create_tilemap_layer(filename: str = "", *, layer_name: NonEmptyStr, tile_width: PositiveInt, tile_height: PositiveInt) -> ToolOutput[EditReceipt]:
@@ -108,7 +109,11 @@ async def get_tile_at(filename: str='', *, layer_name: LayerRef, frame_index: Fr
         "get_tile_at", {"layer_name": layer_name, "frame_index": frame_index, "col": col, "row": row},
         TileAt, filename=filename,
     )
-    return ToolOutput(summary="Get tile at completed", data=result)
+    return ToolOutput(
+        summary="Get tile at completed",
+        data=result,
+        next=safe_next(inspect_project_steps, filename, frame_index),
+    )
 
 
 async def get_tilemap_info(filename: str = "", *, layer_name: LayerRef) -> ToolOutput[TilemapInfo]:
@@ -126,4 +131,8 @@ async def get_tilemap_info(filename: str = "", *, layer_name: LayerRef) -> ToolO
     filename = prepare_filename(filename)
 
     result = await run_operation("get_tilemap_info", {"layer_name": layer_name}, TilemapInfo, filename=filename)
-    return ToolOutput(summary="Get tilemap info completed", data=result)
+    return ToolOutput(
+        summary="Get tilemap info completed",
+        data=result,
+        next=safe_next(inspect_project_steps, filename),
+    )

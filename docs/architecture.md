@@ -19,10 +19,10 @@ flowchart LR
 
 | 模块 | 职责 | 源码 |
 | --- | --- | --- |
-| 服务装配 | 从目录装配核心工具和扩展发现入口，加载运行指令，管理资源调度与会话退出。 | [服务入口](../aseprite_mcp/__init__.py) · [运行指令](../aseprite_mcp/instructions.md) · [工具目录](../aseprite_mcp/tool_catalog.py) · [检索排序](../aseprite_mcp/tool_search.py) · [契约视图](../aseprite_mcp/tool_discovery.py) |
-| 工具层 | 将画布、像素、动画、审阅和导出的业务意图转换为工程操作，再组织领域结果。 | [tools/](../aseprite_mcp/tools) |
-| 核心模块 | 提供输入与结果契约、工作流 `next` 路由、活跃工程、运行时请求、原生提交、进程执行和共享的图像逻辑。 | [core/](../aseprite_mcp/core) · [运行时调用](../aseprite_mcp/core/operations.py) |
-| Lua 运行时 | 将具名操作分派到静态模块，通过 Aseprite API 定位图层和 cel、执行事务、采样图像及保存暂存工程。 | [入口](../aseprite_mcp/lua_runtime/run.lua) · [Lua 模块](../aseprite_mcp/lua_runtime) |
+| 服务装配 | 从目录装配核心工具和扩展发现入口，加载运行指令，管理资源调度、结构化错误序列化与会话退出。 | [服务入口](../aseprite_mcp/__init__.py) · [运行指令](../aseprite_mcp/instructions.md) · [工具目录](../aseprite_mcp/tool_catalog.py) · [检索排序](../aseprite_mcp/tool_search.py) · [契约视图](../aseprite_mcp/tool_discovery.py) |
+| 工具层 | 将画布、像素、动画、审阅和导出的业务意图转换为工程操作，组织领域结果与业务 `next` 引导。 | [tools/](../aseprite_mcp/tools) |
+| 核心模块 | 提供输入与结果契约、薄 `workflow` 目标包装、审阅预算与可行性规划、活跃工程、运行时请求、原生提交、进程执行和共享图像逻辑。 | [core/](../aseprite_mcp/core) · [运行时调用](../aseprite_mcp/core/operations.py) |
+| Lua 运行时 | 将具名操作分派到静态模块，通过 Aseprite API 定位图层和 cel、执行事务、实施采样预算硬保护及保存暂存工程。 | [入口](../aseprite_mcp/lua_runtime/run.lua) · [Lua 模块](../aseprite_mcp/lua_runtime) |
 
 ## 批处理协议
 
@@ -38,14 +38,15 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 ## 工具调用
 
-[工具目录](../aseprite_mcp/tool_catalog.py) 分别声明实现模块、检索分类、参数互斥规则与资源策略。核心工具和扩展工具共用 [ContractTool](../aseprite_mcp/core/contracts.py) 校验输入。工具返回 `ToolOutput`，服务根据已验证的参数与回执生成 [next](../aseprite_mcp/core/workflow.py)，再一次性序列化结构化内容、文本和可选 PNG。初始化指令提供 Skill 入口。
+[工具目录](../aseprite_mcp/tool_catalog.py) 分别声明实现模块、检索分类、参数互斥规则与资源策略。核心工具和扩展工具共用 [ContractTool](../aseprite_mcp/core/contracts.py) 校验输入。业务 `next` 策略归属各回执所有者，由薄 [workflow](../aseprite_mcp/core/workflow.py) 模块集中查验目录目标、为扩展工具包装 `call_tool` 并通过 `safe_next` 隔离引导构造异常，避免已提交写入因引导异常被改判为失败。服务入口一次性序列化结构化内容、文本和可选 PNG；参数校验失败与预算类 `StructuredToolError` 在 `isError: true` 回执中同时返回可读文本与 `structuredContent`。初始化指令提供 Skill 入口。
 
 ## 编辑与审阅
 
 - [原生编辑](../aseprite_mcp/core/editing.py) 统一编排暂存工作副本、原生批处理、主结果校验、原子发布与内联审阅。网格绘制按输入顺序应用补丁，仅在最终状态变化时保存。网格、几何、描边和投影可按命名切片转换坐标并裁切写入。
 - [时间轴](../aseprite_mcp/lua_runtime/timeline.lua) 按图层路径合并工程或映射源帧。合并时核对每帧可见合成。复制时只修改映射范围内的目标 cel。
+- [审阅预算规划](../aseprite_mcp/core/review_budget.py) 统一帧审阅采样像素上限、预览排版可行性、质量检查像素预算、对称轴校验与有界裁切建议。Lua 采样在分配图像与写文件前保留硬保护，预算超限时返回结构化 `budget_exceeded` 载荷，Python 侧映射为携带结构化载荷的 `SamplingBudgetError`、`QualityBudgetError` 或 `PreviewBudgetError`。
 - [帧审阅](../aseprite_mcp/core/frame_review.py) 从原生批处理或外部栅格读取合成与所选 cel。[像素度量](../aseprite_mcp/core/pixel_metrics.py) 和会话快照使用原始样本。[预览布局](../aseprite_mcp/core/preview_render.py) 与 Minecraft 视图共享[背景和字体](../aseprite_mcp/core/sheets.py)，帧预览、联系表和 Minecraft 分页分别按各自的预算排版。
-- 网格编辑与 `auto_save=True` 的托管 Lua 在同一批处理事务中先落盘主结果并采样暂存工程；Python 校验并原子发布工程后锁定写入状态，再读取采样记录并渲染预览。提交后审阅或预览失败时保留写入结果，返回 `ReviewFailure` 并按回执提示单独重试审阅。`run_lua_script` 在 `auto_save=False` 时保留原始脚本执行，按执行前后磁盘摘要报告状态。
+- 网格编辑与 `auto_save=True` 的托管 Lua 在同一批处理事务中先落盘主结果并采样暂存工程；Python 校验并原子发布工程后锁定写入状态，再读取采样记录并渲染预览。提交后审阅、采样预算或预览预算失败时保留写入结果，返回 `ReviewFailure`（按需附带 `preview_budget` 或 `sampling_budget`）并由回执侧引导单独重试 `review_frame`。`run_lua_script` 在 `auto_save=False` 时保留原始脚本执行，按执行前后磁盘摘要报告状态。
 
 ## Minecraft 与静态交付
 

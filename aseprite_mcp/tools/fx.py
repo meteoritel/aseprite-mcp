@@ -8,6 +8,7 @@ from ..core.contracts import Byte, FrameIndex, HexColor, LayerRef, NonEmptyStr, 
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.results import ClippedEditReceipt, EditReceipt
 from ..core.state import prepare_filename
+from ..core.workflow import edit_project_steps, safe_next
 
 
 DitherDensity = Annotated[float, Field(ge=0, le=1)]
@@ -51,7 +52,7 @@ async def outline_cel(
     )
     receipt = ClippedEditReceipt(filename=filename, frame=frame_index, layer_paths=execution.layer_paths,
                                  slice_name=slice_name, outside_slice=clipped)
-    return ToolOutput(summary="Outline added", data=receipt)
+    return ToolOutput(summary="Outline added", data=receipt, next=safe_next(edit_project_steps, filename, frame_index))
 
 
 async def drop_shadow(
@@ -82,7 +83,11 @@ async def drop_shadow(
     )
     receipt = ClippedEditReceipt(filename=filename, frame=frame_index, layer_paths=execution.layer_paths,
                                  slice_name=slice_name, outside_slice=clipped)
-    return ToolOutput(summary="Drop shadow generated", data=receipt)
+    return ToolOutput(
+        summary="Drop shadow generated",
+        data=receipt,
+        next=safe_next(edit_project_steps, filename, frame_index),
+    )
 
 
 async def replace_color(filename: str='', *, layer_name: LayerRef, frame_index: FrameIndex, from_color: HexColor, to_color: HexColor, tolerance: Byte=0) -> ToolOutput[EditReceipt]:

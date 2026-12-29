@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 import tempfile
+from typing import Literal
 
 from PIL import Image
 from mcp.server.mcpserver.exceptions import ToolError
@@ -25,8 +26,16 @@ class ReviewSample(ContractModel):
     layers: list[LayerSample] = Field(default_factory=list)
 
 
-class _OversizedRegion(ContractModel):
-    oversized_region: Region
+class SamplingBudgetRejection(ContractModel):
+    kind: Literal["region_pixels", "layer_pixels", "raw_pixels", "cel_pixels"]
+    region: Region
+    layer_count: int = 0
+    required_pixels: int
+    max_pixels: int
+
+
+class SampleBudgetResult(ContractModel):
+    budget_exceeded: SamplingBudgetRejection
 
 
 class _CelSampleMetadata(ContractModel):
@@ -56,9 +65,16 @@ async def sample_cels(
             "directory": staging, "layer_name": layer_name, "start_frame": start_frame,
             "end_frame": end_frame, "region": region.model_dump() if region is not None else None,
             "max_pixels": max_pixels, "margin": margin,
-        }, _CelSampleMetadata | _OversizedRegion, filename=filename)
-        if isinstance(metadata, _OversizedRegion):
-            raise RegionBudgetError(metadata.oversized_region)
+        }, _CelSampleMetadata | SampleBudgetResult, filename=filename)
+        if isinstance(metadata, SampleBudgetResult):
+            rejection = metadata.budget_exceeded
+            if margin == 0 and end_frame == start_frame:
+                raise RegionBudgetError(rejection.region, rejection=rejection)
+            raise RegionBudgetError(
+                rejection.region,
+                "Cel samples exceed the pixel budget. Choose a smaller region or frame range.",
+                rejection=rejection,
+            )
         if region is not None and metadata.region != region:
             raise ToolError("Aseprite returned an unexpected cel region")
         if metadata.sampled_region != _with_margin(metadata.region, margin):
@@ -116,7 +132,8 @@ async def sample_frame(
     with tempfile.TemporaryDirectory(prefix="aseprite-frame-sample-") as staging:
         directory = Path(staging)
         arguments = review_sample_arguments(frame_index, region, refs, directory, max_pixels=max_pixels)
-        sample = await run_operation("sample_frame", arguments, ReviewSample | _OversizedRegion, filename=filename)
-        if isinstance(sample, _OversizedRegion):
-            raise RegionBudgetError(sample.oversized_region)
+        sample = await run_operation("sample_frame", arguments, ReviewSample | SampleBudgetResult, filename=filename)
+        if isinstance(sample, SampleBudgetResult):
+            rejection = sample.budget_exceeded
+            raise RegionBudgetError(rejection.region, rejection=rejection)
         return read_frame_sample(sample, directory, region, len(refs))

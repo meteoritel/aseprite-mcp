@@ -7,6 +7,7 @@ from ..core.editing import edit_output, execute_edit_operation, execute_edit_wit
 from ..core.operations import run_operation
 from ..core.results import EditReceipt, SliceInfo
 from ..core.state import prepare_filename
+from ..core.workflow import edit_project_steps, inspect_project_steps, safe_next
 
 
 class GroupSliceTarget(ContractModel):
@@ -33,7 +34,11 @@ async def create_group_slices(
         {"container_group": container_group, "targets": [target.model_dump() for target in targets]},
         list[SliceInfo], filename=filename,
     )
-    return ToolOutput(summary="Created slices from isolated group bounds", data=created)
+    return ToolOutput(
+        summary="Created slices from isolated group bounds",
+        data=created,
+        next=safe_next(edit_project_steps, filename, None),
+    )
 
 
 async def create_slice(filename: str = "", *, name: NonEmptyStr, x: int, y: int, width: PositiveInt, height: PositiveInt) -> ToolOutput[EditReceipt]:
@@ -111,7 +116,11 @@ async def list_slices(filename: str = "") -> ToolOutput[list[SliceInfo]]:
 
     slices = await run_operation("list_slices", {}, list[SliceInfo], filename=filename)
     slices.sort(key=lambda item: (item["name"], item["x"], item["y"]))
-    return ToolOutput(summary="List slices completed", data=slices)
+    return ToolOutput(
+        summary="List slices completed",
+        data=slices,
+        next=safe_next(inspect_project_steps, filename),
+    )
 
 
 async def delete_slice(filename: str = "", *, name: NonEmptyStr) -> ToolOutput[EditReceipt]:

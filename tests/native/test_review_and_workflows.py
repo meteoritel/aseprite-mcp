@@ -347,7 +347,7 @@ def test_native_quality_limits_on_composite_and_cel_with_implicit_canvas(tmp_pat
             assert failed["isError"]
             message = failed["content"][0]["text"]
             assert "512x512 (262144 pixels)" in message and "65536" in message
-            crop = json.loads(message.split("region=", 1)[1].split(" ", 1)[0])
+            crop = failed["structuredContent"]["suggested_region"]
             local = invoke("call_tool", name=request["name"], arguments={**source, "region": crop})
             assert local["data"]["alpha"]["semi_transparent"] == 1
             doc = invoke("call_tool", name=request["name"], arguments={**source, "checks": ["alpha", "components"]})
@@ -356,9 +356,19 @@ def test_native_quality_limits_on_composite_and_cel_with_implicit_canvas(tmp_pat
             oversized = {**source, "checks": ["alpha"], "region": {"width": 262145, "height": 1}}
             over = call(send, receive, "call_tool", {"name": request["name"], "arguments": oversized})
             assert over["isError"] and "262145x1 (262145 pixels)" in over["content"][0]["text"]
+            assert over["structuredContent"]["suggested_region"] == {"x": 0, "y": 0, "width": 262144, "height": 1}
             preview, = doc["next"]
             if layer:
                 assert preview["missing_args"] == ["region"] and "region" not in preview["args"]
+                layer_over = call(send, receive, "review_frame", {
+                    "filename": path, "frame_index": 1, "layer_name": layer, "preview_mode": "layer",
+                })
+                assert layer_over["isError"]
+                layer_budget = layer_over["structuredContent"]
+                assert layer_budget["kind"] == "layer_pixels"
+                assert layer_budget["required_pixels"] == 512 * 512 * 2
+                assert layer_budget["max_pixels"] == 65_536
+                assert layer_budget["suggested_region"]["width"] * layer_budget["suggested_region"]["height"] <= 32_768
                 preview["args"]["region"] = {"x": 250, "y": 250, "width": 12, "height": 12}
             assert invoke(preview["tool"], **preview["args"])["data"]["frame"] == 1
 

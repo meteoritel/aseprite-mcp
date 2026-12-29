@@ -16,11 +16,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .colors import hex_rgba
 from .commands import AsepriteProcessError
-from .contracts import ContractModel, LayerGroupSpec, LayerPath, ToolOutput
+from .contracts import ContractModel, LayerGroupSpec, LayerPath, NextStep, ToolOutput
 from .operations import LuaBatch, LuaBatchRunner, read_result
-from .pixel_sample import ReviewSample
+from .pixel_sample import ReviewSample, SampleBudgetResult
 from .results import EditReceipt
 from .state import get_configured_workspace_dir, prepare_filename
+from .workflow import edit_project_steps, safe_next
 
 if TYPE_CHECKING:
     from .frame_review import EditReviewOutcome, PreparedFrameReview
@@ -51,13 +52,16 @@ def edit_output(
     filename: str,
     execution: EditExecution | None = None,
     frame: int | None = None,
+    *,
+    next_steps: list[NextStep] | None = None,
 ) -> ToolOutput[EditReceipt]:
     receipt = EditReceipt(
         filename=filename,
         layer_paths=execution.layer_paths if execution else [],
         frame=frame,
     )
-    return ToolOutput(summary=summary, data=receipt)
+    resolved_next = safe_next(edit_project_steps, filename, frame) if next_steps is None else next_steps
+    return ToolOutput(summary=summary, data=receipt, next=resolved_next)
 
 
 def native_project_path(filename: str) -> str:
@@ -179,7 +183,7 @@ class NativeEditRunner:
         result_type: type[T],
         staged: Path,
         destination: Path,
-    ) -> tuple[str, T, ReviewSample | None, Exception | None]:
+    ) -> tuple[str, T, ReviewSample | SampleBudgetResult | None, Exception | None]:
         has_review = batch.review is not None
         process_error: AsepriteProcessError | None = None
         try:
@@ -197,11 +201,13 @@ class NativeEditRunner:
             if not has_review:
                 return stdout, edit, None, None
 
-            review_sample: ReviewSample | None = None
+            review_sample: ReviewSample | SampleBudgetResult | None = None
             review_error: Exception | None = process_error
             if review_error is None:
                 try:
-                    review_sample = read_result(results, ReviewSample, "sample_frame", final=True)
+                    review_sample = read_result(
+                        results, ReviewSample | SampleBudgetResult, "sample_frame", final=True,
+                    )
                 except (ToolError, OSError) as exc:
                     review_error = exc
         return stdout, edit, review_sample, review_error

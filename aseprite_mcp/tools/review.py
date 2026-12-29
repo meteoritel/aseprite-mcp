@@ -11,17 +11,17 @@ from PIL import Image
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field, StrictInt
-from pydantic.json_schema import SkipJsonSchema
 
 from ..core.contracts import (
-    MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerRef, NonEmptyStr, Palette, Region, ToolOutput, unique_items,
+    MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerRef, NextStep, NonEmptyStr, Palette, Region, ToolOutput,
+    unique_items,
 )
 from ..core.concurrency import Reservation, path_locks, resource_locks
 from ..core.sheets import LabelScale, SheetText, parse_backgrounds
 from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
 from ..core.frame_review import (
     DiagnosticViews, FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
-    prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
+    frame_review_steps, prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
 )
 from ..core.gif import is_gif, open_gif
 from ..core.image_read import is_raster_image
@@ -63,6 +63,7 @@ from ..core.preview_render import (
 from ..core.region_read import MAX_REGION_PIXELS
 from ..core.session import Session
 from ..core.state import get_review_directory, prepare_filename, resolve_filename
+from ..core.workflow import next_step, safe_next
 
 
 class ContactSheetEntry(ContractModel):
@@ -200,6 +201,260 @@ def _plant_save_targets(save_target: Path | None, pages: list[RenderedPreviewPag
         else:
             targets.append(save_target.with_name(f"{save_target.stem}-page{page.page}{save_target.suffix}"))
     return targets
+
+
+def _plant_review_next(
+    data: PlantReviewResult,
+    *,
+    frame_index: int | None,
+    tag_name: str,
+    age_ranges: list[AgeRange] | None,
+) -> list[NextStep]:
+    steps: list[NextStep] = []
+    semi_stage = next((stage for stage in data.stages if stage.semi_transparent_pixels > 0), None)
+    if semi_stage is not None:
+        steps.append(next_step(
+            "review_frame",
+            when="inspect semi-transparent pixels against dark and light backgrounds before cutout export",
+            args={
+                "filename": data.filename,
+                "frame_index": semi_stage.frame_index,
+                "backgrounds": ["dark", "light"],
+                "preview_scale": "auto",
+                "grid_mode": "none",
+            },
+        ))
+
+    if len(data.stages) > 1:
+        problem_diag = next(
+            (item for item in data.diagnostics if item.code in ("empty_frame", "semi_transparent_pixels", "bottom_gap")),
+            None,
+        )
+        if problem_diag is not None:
+            steps.append(next_step(
+                "review_minecraft_plant",
+                when="inspect the flagged stage alone across all four orthographic views",
+                args={
+                    "filename": data.filename,
+                    "minecraft_version": data.minecraft_version,
+                    "frame_index": problem_diag.frame_index,
+                    "model_templates": list(data.model_templates),
+                },
+            ))
+
+    if data.source_kind == "native":
+        export_args: dict[str, Any] = {
+            "filename": data.filename,
+            "minecraft_version": data.minecraft_version,
+        }
+        for field, value in (("frame_index", frame_index), ("tag_name", tag_name), ("age_ranges", age_ranges)):
+            if value is not None and value != "":
+                export_args[field] = value
+        if data.growth_property is not None and data.growth_property != "age":
+            export_args["growth_property"] = data.growth_property
+
+        selected = {key: export_args[key] for key in ("filename", "frame_index", "tag_name") if key in export_args}
+        steps.append(next_step(
+            "export_static_textures",
+            when="preview only static PNG changes in the texture directory, preserving existing models and states",
+            args={**selected, "dry_run": True},
+            missing=("output_directory", "filename_pattern"),
+        ))
+        export_args["dry_run"] = True
+        if len(data.model_templates) == 1:
+            export_args["model_template"] = data.model_templates[0]
+            steps.append(next_step(
+                "export_minecraft_plant",
+                when="preview all variants, textures and models for one block in the mod resource root",
+                args=export_args,
+                missing=("block_id", "output_directory"),
+            ))
+        else:
+            steps.append(next_step(
+                "export_minecraft_plant",
+                when="choose model_template ('cross' or 'crop') to preview all variants and assets for one block in the mod resource root",
+                args=export_args,
+                missing=("model_template", "block_id", "output_directory"),
+            ))
+    else:
+        steps.append(next_step(
+            "create_canvas",
+            when="start an editable native project at this canvas size before exporting plant assets",
+            args={"width": data.canvas_size, "height": data.canvas_size},
+            missing=("filename",),
+        ))
+    return steps
+
+
+def _model_review_next(
+    receipt: "ModelReviewResult",
+    *,
+    replay_args: dict[str, Any],
+    textures: Bindings | None,
+    views: list[ModelView] | None,
+    custom_views: list[CameraAngleSpec] | None,
+    uv_overlay: bool,
+    uv_detail: UVDetail | None,
+    include_default_corners: bool,
+    bare: bool,
+    panel_size: int | None,
+) -> list[NextStep]:
+    steps: list[NextStep] = []
+    warning = next(
+        (item for item in receipt.diagnostics if item.code == "render_layer_mismatch"),
+        None,
+    )
+    if warning is not None:
+        slot = receipt.slots[warning.slot]
+        if slot.source != "pack":
+            inspect_file = slot.texture_file if slot.source == "png" and slot.texture_file else receipt.filename
+            steps.append(next_step(
+                "review_frame",
+                when=f"inspect {warning.slot} before editing: {warning.message}",
+                args={"filename": inspect_file, "frame_index": 1, "region": slot.region.model_dump()},
+            ))
+
+    base = replay_args.copy()
+    if textures:
+        base["textures"] = {
+            name: binding.model_dump(exclude_defaults=True) for name, binding in textures.items()
+        }
+    again: dict[str, Any] = {**base, "views": views or [], "backgrounds": receipt.backgrounds}
+    if custom_views:
+        again["custom_views"] = [
+            view.model_dump(mode="json", exclude_none=True) for view in custom_views
+        ]
+    if uv_overlay:
+        again["uv_overlay"] = True
+    if uv_detail is not None:
+        again["uv_detail"] = uv_detail
+    if not include_default_corners:
+        again["include_default_corners"] = False
+    if bare:
+        again["bare"] = True
+    if panel_size is not None:
+        again["panel_size"] = panel_size
+    steps.append(next_step("review_minecraft_model", when="compare the model after edits", args=again))
+
+    if receipt.model_path is not None:
+        if receipt.source_kind == "native":
+            by_dir: dict[str, list[tuple[str | None, str]]] = {}
+            for slot in receipt.slots.values():
+                # Static slice delivery samples the visible composite, never an isolated group.
+                if slot.source != "native" or not slot.texture_file or slot.group is not None:
+                    continue
+                target = Path(slot.texture_file)
+                by_dir.setdefault(str(target.parent), []).append((slot.slice_name, target.name))
+            for output_dir, entries in by_dir.items():
+                if all(slice_name is not None for slice_name, _ in entries):
+                    steps.append(next_step(
+                        "export_static_textures",
+                        when="preview PNG updates for edited model slots without changing existing model JSON or blockstates",
+                        args={
+                            "filename": receipt.filename,
+                            "slice_names": [slice_name for slice_name, _ in entries],
+                            "filenames": [leaf for _, leaf in entries],
+                            "output_directory": output_dir,
+                            "dry_run": True,
+                            "overwrite": "textures",
+                        },
+                    ))
+                elif len(entries) == 1 and entries[0][0] is None:
+                    steps.append(next_step(
+                        "export_static_textures",
+                        when="preview the updated PNG texture without changing existing model JSON or blockstates",
+                        args={
+                            "filename": receipt.filename,
+                            "frame_index": 1,
+                            "filenames": [entries[0][1]],
+                            "output_directory": output_dir,
+                            "dry_run": True,
+                            "overwrite": "textures",
+                        },
+                    ))
+        elif receipt.source_kind == "pack":
+            steps.append(next_step(
+                "create_minecraft_model",
+                when="create an editable layered project from this model with named slices, imported PNGs and a hidden UV guide",
+                args=replay_args,
+                missing=("filename",),
+            ))
+        return steps
+
+    steps.append(next_step(
+        "export_minecraft_model",
+        when="preview model, textures and blockstate before writing",
+        args={**base, "dry_run": True},
+        missing=("block_id", "output_directory"),
+    ))
+    return steps
+
+
+def _block_review_next(receipt: "BlockReviewResult") -> list[NextStep]:
+    base = {"filename": receipt.filename, "template": receipt.template, "minecraft_version": receipt.minecraft_version}
+    steps: list[NextStep] = []
+    if receipt.template == "cube_all" and any(item.code == "non_opaque" for item in receipt.diagnostics):
+        model: dict[str, Any] = {"filename": receipt.filename, "minecraft_version": receipt.minecraft_version}
+        if receipt.source_kind == "native":
+            model["textures"] = {"all": {"group": "all"}}
+        steps.append(next_step(
+            "review_minecraft_model",
+            when="preview intentional holes or glass with automatic Alpha blending",
+            args=model,
+        ))
+    warning = next((item for item in receipt.diagnostics if item.level == "warning"), None)
+    if warning is not None:
+        region = receipt.slots[warning.slot].model_dump()
+        steps.append(next_step(
+            "review_frame",
+            when=f"inspect {warning.slot}: {warning.message}",
+            args={"filename": receipt.filename, "frame_index": 1, "region": region},
+        ))
+    steps.append(next_step(
+        "review_minecraft_block",
+        when="inspect repetition, corners and seam differences",
+        args={**base, "wall_modes": ["tile", "array"], "seam_preview": True},
+    ))
+    if receipt.source_kind == "native":
+        pattern = "{stem}.png" if receipt.template == "cube_all" else "{stem}_{slice_name}.png"
+        steps.extend([
+            next_step(
+                "export_static_textures",
+                when="preview PNG updates in the texture directory, keeping JSON",
+                args={"filename": receipt.filename, "block_template": receipt.template,
+                      "filename_pattern": pattern, "dry_run": True},
+                missing=("output_directory",),
+            ),
+            next_step(
+                "export_minecraft_block",
+                when="preview textures, face bindings and default state in the mod root",
+                args={**base, "dry_run": True},
+                missing=("block_id", "output_directory"),
+            ),
+        ])
+    else:
+        steps.append(next_step(
+            "create_minecraft_block",
+            when="create an editable project for this texture",
+            args={"template": "cube_all", "face_size": receipt.face_size},
+            missing=("filename",),
+        ))
+    return steps
+
+
+def _contact_sheet_next(data: ContactSheetReview) -> list[NextStep]:
+    native_entries = dict.fromkeys(
+        (entry.source, entry.frame) for entry in data.entries
+        if not is_raster_image(entry.source) and not is_gif(entry.source)
+    )
+    return [
+        next_step(
+            "review_frame",
+            when="choose a project frame from the comparison",
+            args={"filename": source, "frame_index": frame},
+        )
+        for source, frame in native_entries
+    ]
 
 
 async def review_minecraft_plant(
@@ -361,7 +616,12 @@ async def review_minecraft_plant(
     if data.label_warning:
         summary += " " + data.label_warning
 
-    return ToolOutput(summary=summary, data=data, pngs=png_bytes)
+    return ToolOutput(
+        summary=summary,
+        data=data,
+        next=safe_next(_plant_review_next, data, frame_index=frame_index, tag_name=tag_name, age_ranges=age_ranges),
+        pngs=png_bytes,
+    )
 
 
 class BlockPreviewArtifact(_SavedSheet):
@@ -403,7 +663,6 @@ class ModelPreviewArtifact(_SavedSheet):
 
 
 class ModelReviewResult(ModelReport):
-    model_args: SkipJsonSchema[dict[str, Any]] = Field(default_factory=dict, exclude=True)
     backgrounds: list[str]
     previews: list[ModelPreviewArtifact]
     preview_lifetime: Literal["session"] = "session"
@@ -499,13 +758,29 @@ async def review_minecraft_model(
         update={"uv_mappings": format_uv_mappings(source.report.uv_mappings, effective_uv_detail)},
     )
     receipt = ModelReviewResult(
-        model_args=resolved.replay_arguments(),
         **report.model_dump(), backgrounds=[bg.label for bg in parsed], previews=previews,
     )
     rendered_views = [view for page in pages if page.kind == "views" for view in page.views]
     selection = ", ".join([*rendered_views, *(["uv_overlay"] if uv_overlay else [])])
     summary = f"{receipt.settings()}, views={selection}, backgrounds={','.join(receipt.backgrounds)}"
-    return ToolOutput(summary=summary, data=receipt, pngs=pngs)
+    return ToolOutput(
+        summary=summary,
+        data=receipt,
+        next=safe_next(
+            _model_review_next,
+            receipt,
+            replay_args=resolved.replay_arguments(),
+            textures=textures,
+            views=views,
+            custom_views=custom_views,
+            uv_overlay=uv_overlay,
+            uv_detail=uv_detail,
+            include_default_corners=include_default_corners,
+            bare=bare,
+            panel_size=panel_size,
+        ),
+        pngs=pngs,
+    )
 
 
 async def review_minecraft_block(
@@ -595,7 +870,7 @@ async def review_minecraft_block(
     summary = f"{block.template} template preview, {len(pages)} page(s), {warnings} warning(s)"
     if receipt.label_warning:
         summary += " " + receipt.label_warning
-    return ToolOutput(summary=summary, data=receipt, pngs=pngs)
+    return ToolOutput(summary=summary, data=receipt, next=safe_next(_block_review_next, receipt), pngs=pngs)
 
 
 async def review_frame(
@@ -651,7 +926,12 @@ async def review_frame(
     )
     cache = ctx.request_context.lifespan_context.snapshots if ctx is not None else None
     rendered = await render_frame_review(prepare_frame_review(filename, options, cache))
-    return ToolOutput(summary="Frame review", data=rendered.frame, pngs=rendered.images)
+    return ToolOutput(
+        summary="Frame review",
+        data=rendered.frame,
+        next=safe_next(frame_review_steps, rendered.frame),
+        pngs=rendered.images,
+    )
 
 
 def _unique_labels(raw_labels: list[str]) -> list[str]:
@@ -857,7 +1137,12 @@ async def review_contact_sheet(
             requested_scale=layout.requested_scale,
             layout_adjustment_reason=layout.layout_adjustment_reason,
         )
-        return ToolOutput(summary=summary, data=data, pngs=[preview.read_bytes()])
+        return ToolOutput(
+            summary=summary,
+            data=data,
+            next=safe_next(_contact_sheet_next, data),
+            pngs=[preview.read_bytes()],
+        )
     except BaseException:
         preview.unlink(missing_ok=True)
         raise

@@ -5,19 +5,30 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..core.commands import AsepriteCommand
-from ..core.contracts import NonEmptyStr, ToolOutput
+from ..core.contracts import NextStep, NonEmptyStr, ToolOutput
 from ..core.editing import execute_managed_script, native_project_path
 from ..core.frame_review import (
     EditReview, EditReviewOutcome, EditReviewResult, ReviewWarning, WriteStatus,
-    prepare_edit_review, review_after_write,
+    inline_review_steps, prepare_edit_review, review_after_write,
 )
 from ..core.results import ScriptOutput
 from ..core.session import Session
 from ..core.state import get_active_file, prepare_filename
+from ..core.workflow import next_step, safe_next
 
 
 class ReviewedScriptOutput(ScriptOutput, EditReviewResult):
     filename: str
+
+
+def _script_next(target: str | None) -> list[NextStep]:
+    if not target:
+        return []
+    return [next_step(
+        "get_sprite_info",
+        when="identify frames and layers after running the script",
+        args={"filename": target},
+    )]
 
 
 def _project_digest(filename: str) -> bytes:
@@ -63,8 +74,9 @@ async def run_lua_script(
     if auto_save:
         execution = await execute_managed_script(script, target, review=prepared_review)
         if execution.inline_review is None:
-            return ToolOutput(summary=summary, data=ScriptOutput(stdout=execution.stdout))
-        return _reviewed_output(target, summary, execution.stdout, execution.inline_review)
+            return ToolOutput(summary=summary, data=ScriptOutput(stdout=execution.stdout), next=safe_next(_script_next, target))
+        assert review is not None
+        return _reviewed_output(target, summary, execution.stdout, execution.inline_review, review)
 
     if prepared_review is None:
         try:
@@ -73,7 +85,7 @@ async def run_lua_script(
             if target is None:
                 raise ToolError(f"{exc}; no active project — call create_canvas (step 1) first or pass filename") from exc
             raise
-        return ToolOutput(summary=summary, data=ScriptOutput(stdout=stdout))
+        return ToolOutput(summary=summary, data=ScriptOutput(stdout=stdout), next=safe_next(_script_next, target))
 
     before = await to_thread(_project_digest, target)
     stdout = await AsepriteCommand.execute_user_script(script, target)
@@ -89,10 +101,17 @@ async def run_lua_script(
         outcome.warnings.append(ReviewWarning(
             code="unchanged_on_disk", message="The target file has identical contents after execution. Check the script's save call if you expected an edit.",
         ))
-    return _reviewed_output(target, summary, stdout, outcome)
+    assert review is not None
+    return _reviewed_output(target, summary, stdout, outcome, review)
 
 
-def _reviewed_output(target: str, summary: str, stdout: str, outcome: EditReviewOutcome) -> ToolOutput[ReviewedScriptOutput]:
+def _reviewed_output(
+    target: str,
+    summary: str,
+    stdout: str,
+    outcome: EditReviewOutcome,
+    requested_review: EditReview,
+) -> ToolOutput[ReviewedScriptOutput]:
     reviewed_data = ReviewedScriptOutput(
         filename=target,
         stdout=stdout,
@@ -100,4 +119,9 @@ def _reviewed_output(target: str, summary: str, stdout: str, outcome: EditReview
         review=outcome.review,
         warnings=outcome.warnings,
     )
-    return ToolOutput(summary=summary, data=reviewed_data, pngs=outcome.images)
+    return ToolOutput(
+        summary=summary,
+        data=reviewed_data,
+        next=safe_next(inline_review_steps, outcome.review, requested_review, target),
+        pngs=outcome.images,
+    )

@@ -54,7 +54,6 @@ class ToolSpec:
     effect_note: str | None = None
     distinction: str | None = None
     resources: locks.LockPlanner | None = locks.lock_write
-    role: Literal["default", "inspect", "terminal"] = "default"
     exclusive_arguments: tuple[ExclusiveArguments, ...] = ()
     unknown_argument_hints: tuple[tuple[str, str], ...] = ()
 
@@ -231,7 +230,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Write the entire timeline as GIF or numbered images.",
         resources=None,
-        role="terminal",
         terms=("导出精灵", "导出动画", "整个工程", "全部帧", "export sprite", "animated gif", "png sequence"),
         examples=({"output_filename": "animation.gif", "format": "gif"},),
     ),
@@ -263,7 +261,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Write one selected frame to PNG.",
         resources=None,
-        role="terminal",
         terms=(
             "导出帧", "导出单帧", "单帧", "导出图片", "导出PNG", "PNG预览", "export frame", "single frame", "still image",
             "png preview",
@@ -275,7 +272,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Write one animation tag as GIF or PNGs.",
         resources=None,
-        role="terminal",
         terms=("导出标签", "标签动画", "export tag", "tagged gif"),
         examples=({"tag_name": "walk", "output_filename": "walk.gif"},),
     ),
@@ -285,7 +281,6 @@ _TOOLS = (
         distinction="Write one texture or a looping animated strip with Minecraft tick timing.",
         resources=None,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
-        role="terminal",
         terms=("纹理导出", "导出纹理", "动画贴图", "资源包", "mcmeta", "minecraft texture", "animated texture"),
         examples=(
             {"output_filename": "D:/art/coin.png"},
@@ -295,7 +290,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "export", "minecraft", "export_minecraft_model", "extension", Stage.EXPORT,
-        effect="write_artifact", intent_group="minecraft_model", resources=None, role="terminal",
+        effect="write_artifact", intent_group="minecraft_model", resources=None,
         exclusive_arguments=(_MODEL_SHAPE,),
         unknown_argument_hints=_MODEL_TEXTURE_SIZE_HINTS,
         distinction="Export non-full boxes or glass with UVs, PNGs, blockstates (honoring front_facing) and loader hints.",
@@ -305,7 +300,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "export", "minecraft", "export_minecraft_block", "extension", Stage.EXPORT,
-        effect="write_artifact", intent_group="minecraft_block", resources=None, role="terminal",
+        effect="write_artifact", intent_group="minecraft_block", resources=None,
         distinction="Generate a full cube model with six face bindings, default blockstate and PNGs under the mod root.",
         terms=(*_BLOCK_TERMS, "导出 Minecraft 方块", "导出方块", "方块资源", "方块模型", "方块六面绑定", "方块状态", "export minecraft block",
                "export block model", "cube blockstates", "block face textures"),
@@ -313,7 +308,7 @@ _TOOLS = (
     ),
     ToolSpec(
         "export", "export", "export_static_textures", "extension", Stage.EXPORT,
-        effect="write_artifact", intent_group="static_textures", resources=None, role="terminal",
+        effect="write_artifact", intent_group="static_textures", resources=None,
         distinction="Write separate PNGs from frames, slices or block slots. Preserve JSON and sidecars.",
         exclusive_arguments=(STATIC_NAMES, STATIC_SELECTION, *STATIC_BLOCK_SELECTION),
         terms=("更新贴图", "仅更新贴图", "更新槽位", "更新单个槽位", "导出切片", "切片导出", "export slices", "纯贴图", "批量静态贴图", "仅更新 PNG", "导出生长帧", "按帧导出", "static textures", "textures only",
@@ -327,7 +322,6 @@ _TOOLS = (
         distinction="Write plant or crop growth stages as separate PNGs with models and blockstates.",
         resources=None,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
-        role="terminal",
         terms=(
             "导出植株", "导出植物", "导出作物", "生长阶段导出", "植株导出", "作物导出", "作物模型", "方块状态",
             *_PLANT_TERMS, "export minecraft plant",
@@ -392,7 +386,6 @@ _TOOLS = (
         "animation", "analysis", "get_sprite_info", "core", Stage.INSPECT,
         effect="read", intent_group="animation",
         resources=locks.lock_read,
-        role="inspect",
         distinction="Inspect canvas size, layer paths, frames and tags.",
         terms=(
             "工程信息", "图层树", "查看图层", "图层列表", "帧数", "工程结构", "sprite info", "layer tree", "list layers",
@@ -490,7 +483,6 @@ _TOOLS = (
         effect="read", intent_group="palette",
         distinction="Read stored palette slots.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("读取色板", "读取调色板", "已存色板", "stored palette", "read palette"),
         examples=({},),
     ),
@@ -563,7 +555,6 @@ _TOOLS = (
         effect="read", intent_group="pixels",
         distinction="One raw cel pixel.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("读取像素", "读取原始像素", "单点取色", "raw cel pixel", "pixel color"),
         examples=({'x': 0, 'y': 0, 'layer_name': 'ink', 'frame_index': 1},),
     ),
@@ -572,7 +563,6 @@ _TOOLS = (
         effect="read", intent_group="pixels",
         distinction="A rectangle of raw cel pixels.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("读取像素区域", "原始像素区域", "矩形区域", "raw cel rectangle", "pixel region"),
         examples=({'region': {'width': 8, 'height': 8}, 'layer_name': 'ink', 'frame_index': 1},),
     ),
@@ -581,7 +571,6 @@ _TOOLS = (
         effect="read", intent_group="pixels",
         distinction="One pixel after compositing visible layers.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("读取合成像素", "可见合成取色", "composite pixel", "visible pixel"),
         examples=({'x': 0, 'y': 0},),
     ),
@@ -590,7 +579,6 @@ _TOOLS = (
         effect="read", intent_group="pixels",
         distinction="A rectangle of visible composite pixels.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("读取合成区域", "可见合成区域", "composite rectangle", "visible region"),
         examples=({'region': {'width': 8, 'height': 8}},),
     ),
@@ -622,7 +610,6 @@ _TOOLS = (
         effect="read", intent_group="pixels",
         distinction="Read a grid from a cel, a composite or an external raster.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("读取网格", "读取字符网格", "参考图", "字符画", "reference image", "read grid", "character map", "png"),
         examples=(
             {"filename": "D:/art/vanilla_potion.png"},
@@ -881,7 +868,6 @@ _TOOLS = (
         effect_note="Only save_preview_to persists PNGs.",
         distinction="Overlay neighboring frames to judge motion.",
         resources=locks.lock_frame_review,
-        role="terminal",
         terms=("洋葱皮", "残影", "动画连续性", "onion"),
         examples=({'frame_index': 2, 'scale': 4}, {'frame_index': 2, 'save_preview_to': 'onion.png'}),
     ),
@@ -890,7 +876,6 @@ _TOOLS = (
         effect="read", intent_group="review",
         distinction="Compare visible pixels of two timeline frames.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("帧差", "帧差异", "对比帧", "帧间差异", "两帧对比", "compare frames", "timeline diff", "frame difference"),
         examples=({'frame_a': 1, 'frame_b': 2},),
     ),
@@ -899,7 +884,6 @@ _TOOLS = (
         effect="read", intent_group="palette",
         distinction="Count colors actually used in the image.",
         resources=locks.lock_read,
-        role="inspect",
         terms=(
             "实际用色", "颜色统计", "用色统计", "参考图", "色频", "color statistics", "color histogram", "reference image",
             "png",
@@ -932,7 +916,6 @@ _TOOLS = (
         effect_note="Writes the palette on native projects. External rasters are read-only.",
         distinction="Quantize colors to a palette.",
         resources=locks.lock_palette_extraction,
-        role="inspect",
         terms=("提取色板", "提取调色板", "量化色板", "参考图", "extract palette", "quantize colors", "reference image", "png"),
         examples=({"filename": "D:/art/vanilla_potion.png", "max_colors": 16},),
     ),
@@ -961,7 +944,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Export a flattened PNG atlas and UV JSON manifest for named slices (no layers).",
         resources=None,
-        role="terminal",
         terms=("命名切片", "图集导出", "UV 清单", "atlas", "manifest"),
         examples=({"output_filename": "atlas.png", "data_filename": "atlas.json", "slice_names": ["button"]},),
     ),
@@ -970,7 +952,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Pack timeline frames into a flattened PNG sheet (no layers).",
         resources=None,
-        role="terminal",
         terms=("精灵表", "图集导出", "spritesheet", "atlas"),
         examples=({"output_filename": "D:/art/sheet.png", "sheet_type": "horizontal", "scale": 1},),
     ),
@@ -979,7 +960,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Export individual layers as separate full-canvas PNGs (flattened per layer).",
         resources=None,
-        role="terminal",
         terms=("分图层导出", "导出图层", "split layers"),
         examples=({"output_directory": "D:/art/layers"},),
     ),
@@ -988,7 +968,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Export flattened PNG per group child cropped to visible bounds (drops padding, no layers).",
         resources=None,
-        role="terminal",
         terms=("隔离导出", "分组散图", "group sprite export"),
         examples=({"container_group": ["icons"], "targets": [{"layer_name": "button", "output_filename": "button.png"}]},),
     ),
@@ -998,7 +977,6 @@ _TOOLS = (
         distinction="Export animated GIF per group or slice (flattened, no layers).",
         resources=None,
         exclusive_arguments=GIF_FRAME_SELECTION,
-        role="terminal",
         terms=(
             "按切片导出 GIF", "按图层组导出 GIF", "切片动画", "分组动画导出", "放大 GIF 预览",
             "export gif slice", "export group gif", "animated gif", "scaled gif preview",
@@ -1016,7 +994,6 @@ _TOOLS = (
         "export", "analysis", "inspect_gif", "extension", Stage.INSPECT,
         effect="read", intent_group="export",
         resources=locks.lock_read,
-        role="inspect",
         distinction="Read encoded frame timing and loop metadata.",
         terms=("GIF 元数据", "inspect gif frames", "gif frame duration"),
         examples=({"filename": "hero.gif"},),
@@ -1026,7 +1003,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="delivery",
         distinction="Use slice names as Minecraft texture names and write empty .png.mcmeta files by default.",
         resources=None,
-        role="terminal",
         terms=("套装纹理", "套装切片导出", "Minecraft 切片", "minecraft slices", "minecraft item set", "export slices to minecraft"),
         examples=({
         "filename": "D:/art/armor.aseprite",
@@ -1039,7 +1015,6 @@ _TOOLS = (
         effect="write_artifact", intent_group="nine_slice",
         distinction="Export flattened PNG + gui.scaling .mcmeta per nine-slice at fixed slice bounds (no layers).",
         resources=None,
-        role="terminal",
         terms=(
             "原版GUI", "九宫格", "九宫格导出", "导出九宫格", "GUI导出", "gui.scaling", "minecraft gui", "gui sprites",
             "nine slice", "9-slice", "export gui slice",
@@ -1108,7 +1083,6 @@ _TOOLS = (
         "preview", "preview", "stop_preview_server", "extension", Stage.UTILITY,
         effect="session", intent_group="preview",
         resources=locks.lock_preview_service,
-        role="terminal",
         distinction="Stop this session's preview on a port.",
         terms=("停止预览", "preview server"),
         examples=({'port': 8000},),
@@ -1151,7 +1125,6 @@ _TOOLS = (
         effect="read", intent_group="review",
         distinction="Measure alpha, isolated same-color pixels, outline colors, components, relative seams, perceptual luminance, or symmetry.",
         resources=locks.lock_read,
-        role="inspect",
         terms=(
             "像素体检", "质量检查", "检查质量", "半透明", "透明度", "杂点", "孤立像素", "连通区域", "悬空像素", "外轮廓", "边缘颜色", "接缝", "平铺", "无缝", "相对接缝", "对称", "视觉明度", "明度跨度",
             "pixel quality", "quality check", "transparency", "alpha", "edge colors", "connected components", "islands", "floating pixels",
@@ -1174,7 +1147,6 @@ _TOOLS = (
         effect="read", intent_group="animation_quality",
         distinction="Check required layers and frame coverage.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("场景校验", "检查缺失图层", "缺失图层", "validate scene", "missing layers", "qa"),
         examples=({"required_layers": ["ink"], "start_frame": 1},),
     ),
@@ -1183,7 +1155,6 @@ _TOOLS = (
         effect="read", intent_group="animation_quality",
         distinction="Report layer overlap across frame ranges.",
         resources=locks.lock_read,
-        role="inspect",
         terms=("动画审计", "重叠检查", "动画检查", "audit animation", "overlap"),
         examples=(
             {"layer_frame_ranges": [{"layer": ["art", "ink"], "ranges": [[1, 4]]}], "report_cels": True},
@@ -1324,7 +1295,6 @@ _TOOLS = (
         "slices", "slices", "list_slices", "extension", Stage.INSPECT,
         effect="read", intent_group="slices",
         resources=locks.lock_read,
-        role="inspect",
         distinction="Read slice bounds, centers and pivots.",
         terms=("查看切片", "切片列表", "slice"),
         examples=({},),
@@ -1366,7 +1336,6 @@ _TOOLS = (
         "tilemap", "tilemap", "get_tile_at", "extension", Stage.INSPECT,
         effect="read", intent_group="tilemap",
         resources=locks.lock_read,
-        role="inspect",
         examples=({"layer_name": "tiles", "frame_index": 1, "col": 0, "row": 0},),
         distinction="Read the tile at one map position.",
         terms=('瓦片', '瓦片索引', 'tile index'),
@@ -1375,7 +1344,6 @@ _TOOLS = (
         "tilemap", "tilemap", "get_tilemap_info", "extension", Stage.INSPECT,
         effect="read", intent_group="tilemap",
         resources=locks.lock_read,
-        role="inspect",
         examples=({"layer_name": "tiles"},),
         distinction="Read tile dimensions and map size.",
         terms=('瓦片', '瓦片图信息', 'tilemap info'),

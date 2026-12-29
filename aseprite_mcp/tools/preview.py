@@ -5,12 +5,17 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from ..core.contracts import ToolOutput
+from ..core.contracts import NextStep, ToolOutput
 from ..core.results import PreviewStatus
 from ..core.session import Session
 from ..core.state import get_workspace_dir, resolve_path
+from ..core.workflow import next_step, safe_next
 
 Port = Annotated[int, Field(ge=1, le=65535)]
+
+
+def _preview_server_next(port: int) -> list[NextStep]:
+    return [next_step("stop_preview_server", when="stop the preview server when done", args={"port": port})]
 
 
 async def start_preview_server(ctx: Context[Session], directory: str = "", port: Port = 8000) -> ToolOutput[PreviewStatus]:
@@ -27,6 +32,7 @@ async def start_preview_server(ctx: Context[Session], directory: str = "", port:
     return ToolOutput(
         summary="Preview server started",
         data=PreviewStatus(port=port, running=True, url=f"http://127.0.0.1:{port}/"),
+        next=safe_next(_preview_server_next, port),
     )
 
 

@@ -10,10 +10,9 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, CallToolResult, TextContent, Tool as MCPTool
 
 from .core.concurrency import resource_locks
-from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ContractValidationError, image_tool_result
+from .core.contracts import LISTED_OUTPUT_SCHEMA, ContractTool, ContractValidationError, _ToolFailure, image_tool_result
 from .core.instructions import load_instructions
 from .core.state import bind_active_file
-from .core.workflow import build_next_steps
 from .tool_catalog import TOOL_CATALOG, ToolSpec
 from .tool_discovery import create_discovery_tools
 
@@ -52,7 +51,6 @@ def _load_tool(spec: ToolSpec) -> ContractTool:
             else:
                 async with resource_locks.acquire(spec.resources(arguments)):
                     output = await fn(**arguments)
-            output.next = build_next_steps(spec.name, arguments=arguments, data=output.data)
             return image_tool_result(output) if output.pngs else output
 
     tool.fn = scheduled
@@ -73,6 +71,14 @@ class AsepriteServer(MCPServer):
             return CallToolResult(
                 content=[TextContent(type="text", text=str(exc))],
                 structured_content=exc.payload.model_dump(mode="json", exclude_none=True),
+                is_error=True,
+            )
+        except _ToolFailure as exc:
+            if exc.structured_content is None:
+                raise
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(exc))],
+                structured_content=exc.structured_content,
                 is_error=True,
             )
 

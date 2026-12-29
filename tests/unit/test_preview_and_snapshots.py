@@ -45,11 +45,11 @@ def test_preview_bounds_are_inclusive_and_report_only_active_constraints():
     ]:
         with pytest.raises(PreviewBudgetError) as error:
             plan(size, scale)
-        assert error.value.metrics["edge_exceeded"] is edge
-        assert error.value.metrics["pixels_exceeded"] is pixels
+        assert error.value.budget.edge_exceeded is edge
+        assert error.value.budget.pixels_exceeded is pixels
         assert ("max_edge=2000" in str(error.value)) is edge
         assert ("max_pixels=1048576" in str(error.value)) is pixels
-        assert error.value.metrics["retry_preview_scale"] is None
+        assert error.value.budget.retry_preview_scale is None
         assert "Even 1x" in str(error.value)
 
 

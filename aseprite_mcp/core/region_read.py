@@ -1,6 +1,7 @@
 """Decode packed RGBA from Aseprite's region sampling."""
 
 from pathlib import Path
+from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -12,9 +13,16 @@ MAX_REGION_PIXELS = MAX_REGION_BYTES // 4
 
 
 class RegionBudgetError(ToolError):
-    def __init__(self, region: Region):
-        super().__init__("Pixel region exceeds the read budget. Choose a smaller region.")
+    def __init__(
+        self,
+        region: Region,
+        message: str = "Pixel region exceeds the read budget. Choose a smaller region.",
+        *,
+        rejection: Any | None = None,
+    ):
+        super().__init__(message)
         self.region = region
+        self.rejection = rejection
 
 
 def check_region_budget(region: Region, max_pixels: int) -> None:

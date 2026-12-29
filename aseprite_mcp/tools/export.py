@@ -18,7 +18,7 @@ from ..core.colors import hex_rgba
 from ..core.commands import AsepriteCommand
 from ..core.concurrency import Reservation, path_locks, resource_locks
 from ..core.contracts import (
-    Byte, ContractModel, ExportScale, FrameIndex, HexColor, SliceNames,
+    Byte, ContractModel, ExportScale, FrameIndex, HexColor, NextStep, SliceNames,
     LayerPath, LayerRef, NonEmptyStr, NonnegativeInt, Point, PositiveInt, Region, ToolOutput,
 )
 from ..core.editing import (
@@ -53,6 +53,47 @@ from ..core.results import (
 )
 from ..core.sheet_metadata import read_sheet_metadata
 from ..core.state import prepare_filename
+from ..core.workflow import edit_target_step, export_frame_step, next_step, safe_next
+
+
+def _copy_sprite_next(copied: str) -> list[NextStep]:
+    return [
+        next_step("review_frame", when="inspect the copied project", args={"filename": copied, "frame_index": 1}),
+        edit_target_step(copied, 1, None),
+    ]
+
+
+def _slice_project_next(filename: str) -> list[NextStep]:
+    return [
+        next_step(
+            "review_frame",
+            when="inspect the extracted layered project",
+            args={"filename": filename, "frame_index": 1, "preview_scale": "auto", "grid_mode": "none"},
+        ),
+        export_frame_step(filename, 1),
+    ]
+
+
+def _inspect_gif_next(filename: str) -> list[NextStep]:
+    return [next_step("review_contact_sheet", when="preview decoded GIF frames", args={"filenames": [filename]})]
+
+
+def _import_layer_next(receipt: ImportReceipt) -> list[NextStep]:
+    if receipt.overlap is None or not receipt.target.has_cel:
+        return []
+    return [next_step(
+        "review_frame",
+        when="preview the imported layer pixels in the canvas overlap",
+        args={
+            "filename": receipt.filename,
+            "frame_index": receipt.target.frame_index,
+            "region": receipt.overlap.region.model_dump(),
+            "layer_name": receipt.target.layer_path,
+            "preview_mode": "layer",
+            "preview_scale": "auto",
+            "grid_mode": "none",
+        },
+    )]
 
 
 def _output_path(filename: str, extension: str = "") -> Path:
@@ -179,10 +220,10 @@ async def copy_sprite(*, filename: str = "", output_filename: NonEmptyStr, overw
             raise ToolError(f"Output file already exists: {target}")
         if os.path.exists(target) and os.path.samefile(source, target):
             receipt = ExportReceipt(files=[str(target)])
-            return ToolOutput(summary=f"Sprite already at {target}", data=receipt)
+            return ToolOutput(summary=f"Sprite already at {target}", data=receipt, next=safe_next(_copy_sprite_next, str(target)))
         await execute_edit_operation("copy_sprite", {}, source, output_filename=target)
     receipt = ExportReceipt(files=[str(target)])
-    return ToolOutput(summary=f"Sprite copied to {target}", data=receipt)
+    return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=safe_next(_copy_sprite_next, str(target)))
 
 
 class _SliceProjectData(ContractModel):
@@ -260,6 +301,7 @@ async def export_slice_project(
     return ToolOutput(
         summary=f"Extracted slice '{slice_name}' ({extracted.width}x{extracted.height}) to {target}",
         data=receipt,
+        next=safe_next(_slice_project_next, target),
     )
 
 
@@ -545,7 +587,7 @@ async def inspect_gif(*, filename: NonEmptyStr) -> ToolOutput[GifArtifact]:
     if not is_gif(filename):
         raise ToolError("Specify an existing .gif file")
     artifact = read_gif(Path(prepare_filename(filename, anchor=False)))
-    return ToolOutput(summary="GIF metadata", data=artifact)
+    return ToolOutput(summary="GIF metadata", data=artifact, next=safe_next(_inspect_gif_next, artifact.filename))
 
 
 async def export_minecraft_texture(
@@ -1045,4 +1087,5 @@ async def import_image_as_layer(*, filename: str = "", image_path: NonEmptyStr, 
     return ToolOutput(
         summary=f"Import outcome for {image_path}: {result.outcome}",
         data=receipt,
+        next=safe_next(_import_layer_next, receipt),
     )

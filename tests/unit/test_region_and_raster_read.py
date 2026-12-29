@@ -6,6 +6,7 @@ import pytest
 from aseprite_mcp.core import state
 from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.core.contracts import Region
+from aseprite_mcp.core.review_budget import QualityBudgetError
 from aseprite_mcp.tools import analysis, native_fx, quality, review, sprite_map
 from support import digest, failure, payload, run
 
@@ -50,8 +51,10 @@ def test_suggested_quality_crop_preserves_half_pixel_symmetry_axis(tmp_path, ori
     Image.new("RGBA", (512, 512)).save(path)
     axis = quality.SymmetryAxis(orientation=orientation, coordinate=399.5)
     options = {"filename": str(path), "checks": ["symmetry"], "symmetry_axis": axis}
-    message = failure(quality.inspect_pixel_quality(**options))
-    crop = Region.model_validate_json(message.split("region=", 1)[1].split(" ", 1)[0])
+    with pytest.raises(QualityBudgetError) as exc_info:
+        run(quality.inspect_pixel_quality(**options))
+    crop = exc_info.value.suggested_region
+    assert crop is not None
     assert crop.width * crop.height == 65_536
     assert run(quality.inspect_pixel_quality(**options, region=crop)).data.symmetry.axis == axis
     outside = Region(x=500, y=500, width=512, height=512)

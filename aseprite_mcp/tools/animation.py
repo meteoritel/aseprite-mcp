@@ -2,14 +2,46 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from ..core.contracts import Byte, ContractModel, FrameIndex, LayerRef, LayerSelection, NonEmptyStr, PositiveInt, ToolOutput
+from ..core.contracts import (
+    Byte, ContractModel, FrameIndex, LayerRef, LayerSelection, NextStep, NonEmptyStr, PositiveInt, ToolOutput,
+)
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.inspection import read_sprite_info
 from ..core.results import EditReceipt, SpriteInfo
 from ..core.state import prepare_filename
+from ..core.workflow import edit_project_steps, edit_target_step, next_step, safe_next, search_step
 
 Easing = Literal["linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"]
 ScaleFactor = Annotated[float, Field(gt=0)]
+
+
+def _sprite_info_next(filename: str, info: SpriteInfo) -> list[NextStep]:
+    steps: list[NextStep] = []
+    if info["color_mode"] == "rgb":
+        image_layer = next((layer["path"] for layer in info["layers"] if layer["type"] == "image"), None)
+        if image_layer is not None:
+            steps.append(edit_target_step(filename, 1, image_layer))
+        else:
+            steps.append(next_step(
+                "add_layer",
+                when="name a new drawable image layer",
+                args={"filename": filename},
+                missing=("layer_name",),
+            ))
+    steps.append(next_step("review_frame", when="visually preview the frame", args={"filename": filename, "frame_index": 1}))
+    return steps
+
+
+def _set_tag_next(filename: str, from_frame: int, to_frame: int) -> list[NextStep]:
+    frames = list(dict.fromkeys([from_frame, to_frame]))
+    return [
+        next_step(
+            "review_contact_sheet",
+            when="review tagged animation keyframes",
+            args={"filename": filename, "frame_indices": frames},
+        ),
+        search_step("export_animation_gifs", when="find how to export layer groups or slices as GIFs"),
+    ]
 
 
 async def add_frames(filename: str = "", *, count: PositiveInt, duration_ms: PositiveInt | None = None) -> ToolOutput[EditReceipt]:
@@ -101,7 +133,7 @@ async def get_sprite_info(filename: str = "") -> ToolOutput[SpriteInfo]:
     """
     filename = prepare_filename(filename)
     info = await read_sprite_info(filename)
-    return ToolOutput(summary='Get sprite info completed', data=info)
+    return ToolOutput(summary='Get sprite info completed', data=info, next=safe_next(_sprite_info_next, filename, info))
 
 
 async def duplicate_frame_range(filename: str = "", *, start_frame: FrameIndex, end_frame: FrameIndex, times: PositiveInt = 1) -> ToolOutput[EditReceipt]:
@@ -278,8 +310,12 @@ async def set_tag(
     execution = await execute_edit_operation(
         "set_tag", {"from_frame": from_frame, "to_frame": to_frame, "name": name, "direction": ani_dirs[direction],}, filename,
     )
-    return edit_output(f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}",
-                       filename, execution)
+    return edit_output(
+        f"Tag '{name}' set to frames {from_frame}-{to_frame} (direction={direction}) in {filename}",
+        filename,
+        execution,
+        next_steps=safe_next(_set_tag_next, filename, from_frame, to_frame),
+    )
 
 async def propagate_cels(
     filename: str = "", *, layer_names: LayerSelection, source_frame: FrameIndex,
@@ -444,7 +480,11 @@ async def delete_frame(filename: str = "", *, frame_index: FrameIndex) -> ToolOu
         "delete_frame", {"frame_index": frame_index,}, filename,
     )
     return edit_output(
-        f"Frame {frame_index} deleted from {filename}", filename, execution, frame_index,
+        f"Frame {frame_index} deleted from {filename}",
+        filename,
+        execution,
+        frame_index,
+        next_steps=safe_next(edit_project_steps, filename, None),
     )
 
 

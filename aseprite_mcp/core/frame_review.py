@@ -2,36 +2,42 @@
 
 from contextlib import nullcontext
 from dataclasses import dataclass
+import json
 import os
 from os.path import normcase
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 import uuid
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field
 
+from ..tool_catalog import sprite_map_example
 from .colors import parse_hex_color
 from .contracts import (
     REVIEW_LAYER_SELECTION,
-    ContractModel, FrameIndex, LayerPath, LayerRef, Palette, Region, SpriteMapEdit,
+    ContractModel, FrameIndex, LayerPath, LayerRef, NextStep, Palette, Region, SpriteMapEdit,
 )
 from .image_read import is_raster_image, read_raster_rgba
 from .pixel_sample import (
-    MAX_LAYER_REVIEW_PIXELS, LayerSample, ReviewSample, read_frame_sample, review_sample_arguments, sample_frame,
+    LayerSample, ReviewSample, SampleBudgetResult, read_frame_sample, review_sample_arguments, sample_frame,
 )
 from .sheets import ParsedBackground, parse_backgrounds
 from .preview_render import (
-    DiagnosticView, FramePreviewLayout, PreviewBudgetError, PreviewScale, PreviewView, ThumbnailSize,
-    plan_frame_preview,
+    DiagnosticView, PreviewBudgetError, PreviewBudgetStatus, PreviewScale, PreviewView, ThumbnailSize,
 )
-from .region_read import region_pixels
+from .region_read import RegionBudgetError, region_pixels
 from .results import PixelChanges, SpriteMap
+from .review_budget import (
+    PreviewMode, SamplingBudgetError, SamplingBudgetStatus,
+    layer_review_pixel_limit, plan_frame_review, plan_quality_followup, sampling_budget_error,
+)
 from .review_snapshots import ReviewBaseline, ReviewSnapshots
 from .sprite_grid import SpriteMapCapacityError, compare_region_pixels, decode_sprite_map, encode_sprite_map, check_transparent_key
 from .state import get_review_directory, prepare_filename, preview_png_path
+from .workflow import export_frame_step, next_step, reference_steps
 
 
 MAX_REVIEW_LAYERS = 8
@@ -91,7 +97,6 @@ class FrameReview(FrameReviewSnapshot):
 
 type ReviewLayers = Annotated[list[LayerRef], Field(min_length=1, max_length=MAX_REVIEW_LAYERS)]
 type ReviewBackgrounds = Annotated[list[str], Field(min_length=1, max_length=6)]
-type PreviewMode = Literal["composite", "layer", "both"]
 type GridMode = Literal["full", "composite", "none"]
 
 
@@ -123,17 +128,6 @@ class EditReview(ContractModel):
     grid_mode: GridMode = Field(default="none", description="'none' (default), 'composite', or 'full' (includes cel.edit).")
     save_preview_to: str = Field(default="", description="Optional persistent PNG path.")
 
-    def preview_layouts(
-        self, region: Region, backgrounds: list[ParsedBackground], target_count: int,
-    ) -> dict[PreviewView, FramePreviewLayout]:
-        extra_views: tuple[PreviewView, ...] = tuple(self.diagnostic_views or ())
-        if self.tile_preview:
-            extra_views += ("tile",)
-        return plan_frame_preview(
-            (region.width, region.height), scale=self.preview_scale, backgrounds=backgrounds, show_grid=self.show_grid,
-            origin=(region.x, region.y), thumbnails=self.thumbnail_sizes, image_count=target_count, extra_views=extra_views,
-        )
-
 
 class FrameReviewOptions(EditReview):
     before: FrameReviewSnapshot | None = None
@@ -145,22 +139,10 @@ class ReviewWarning(ContractModel):
     layer_name: LayerPath | None = None
 
 
-class PreviewBudgetStatus(ContractModel):
-    requested_scale: int | Literal["auto"]
-    retry_preview_scale: int | None
-    image_count: int
-    largest_width: int
-    largest_height: int
-    total_pixels: int
-    max_edge: int
-    max_pixels: int
-    edge_exceeded: bool
-    pixels_exceeded: bool
-
-
 class ReviewFailure(ContractModel):
     error: str
     preview_budget: PreviewBudgetStatus | None = None
+    sampling_budget: SamplingBudgetStatus | None = None
 
 
 type WriteStatus = Literal["committed", "changed_on_disk", "unchanged", "unavailable"]
@@ -173,8 +155,9 @@ class EditReviewResult(ContractModel):
 
 
 def review_failure(exc: Exception) -> ReviewFailure:
-    budget = PreviewBudgetStatus(**exc.metrics) if isinstance(exc, PreviewBudgetError) else None
-    return ReviewFailure(error=str(exc), preview_budget=budget)
+    preview_budget = exc.budget if isinstance(exc, PreviewBudgetError) else None
+    sampling_budget = exc.budget if isinstance(exc, SamplingBudgetError) else None
+    return ReviewFailure(error=str(exc), preview_budget=preview_budget, sampling_budget=sampling_budget)
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,9 +172,10 @@ class PreparedFrameReview:
 
     @property
     def max_layer_pixels(self) -> int | None:
-        if self.options.layer_names is not None or self.options.preview_mode != "composite":
-            return MAX_LAYER_REVIEW_PIXELS
-        return None
+        return layer_review_pixel_limit(
+            batch_layers=self.options.layer_names is not None,
+            preview_mode=self.options.preview_mode,
+        )
 
     def sample_arguments(self, directory: Path) -> dict[str, object]:
         return review_sample_arguments(
@@ -207,13 +191,15 @@ class PreparedFrameReview:
         sample_dir: Path,
         *,
         committed: bool,
-        sample: ReviewSample | None,
+        sample: ReviewSample | SampleBudgetResult | None,
         error: Exception | None,
     ) -> "EditReviewOutcome":
         write_status: WriteStatus = "committed" if committed else "unchanged"
         try:
             if error is not None:
                 raise error
+            if isinstance(sample, SampleBudgetResult):
+                raise sampling_budget_error(sample.budget_exceeded)
             assert sample is not None
             raw = read_frame_sample(sample, sample_dir, self.options.region, len(self.refs))
             rendered = render_frame_sample(self, *raw, diagnose=True)
@@ -329,10 +315,15 @@ async def render_frame_review(request: PreparedFrameReview, *, diagnose: bool = 
         sample = ReviewSample(region=selected_region, layers=[])
         cel_rgba: list[bytes | None] = []
     else:
-        sample, rgba, cel_rgba = await sample_frame(
-            filename, frame_index, region, refs,
-            max_pixels=request.max_layer_pixels,
-        )
+        try:
+            sample, rgba, cel_rgba = await sample_frame(
+                filename, frame_index, region, refs,
+                max_pixels=request.max_layer_pixels,
+            )
+        except RegionBudgetError as exc:
+            if exc.rejection is not None:
+                raise sampling_budget_error(exc.rejection) from exc
+            raise
     return render_frame_sample(request, sample, rgba, cel_rgba, diagnose=diagnose)
 
 
@@ -356,7 +347,18 @@ def render_frame_sample(
         if preview_mode != "composite":
             preview_targets.extend((layer.layer_name, raw) for layer, raw in zip(sample.layers, cel_rgba, strict=True))
 
-        layouts = options.preview_layouts(selected, request.backgrounds, len(preview_targets))
+        layouts = plan_frame_review(
+            selected,
+            layer_count=len(sample.layers),
+            batch_layers=layer_names is not None,
+            preview_mode=preview_mode,
+            scale=options.preview_scale,
+            backgrounds=request.backgrounds,
+            show_grid=options.show_grid,
+            thumbnails=options.thumbnail_sizes,
+            diagnostic_views=options.diagnostic_views,
+            tile_preview=options.tile_preview,
+        ).require_layouts()
 
         baseline_comp_palette = baseline.composite_palette if isinstance(baseline, ReviewBaseline) else None
         baseline_cel_palettes = baseline.cel_palettes if isinstance(baseline, ReviewBaseline) else {}
@@ -561,3 +563,122 @@ def _editable_cel(cells, layer_path, frame_index, region, palette) -> ReviewedCe
         erase_transparent=True, create_if_missing=False,
     )
     return ReviewedCel(layer_name=layer_path, status="exact", edit=edit)
+
+
+def review_target_args(review: FrameReview) -> dict[str, Any]:
+    target: dict[str, Any] = {
+        "frame_index": review.frame,
+        "region": review.region.model_dump(),
+        "grid_mode": "none",
+        "preview_scale": "auto",
+    }
+    if review.cel is not None:
+        target["layer_name"] = review.cel.layer_name
+    elif review.cels:
+        target["layer_names"] = [cel.layer_name for cel in review.cels]
+    if review.snapshot_id is not None:
+        target["before_id"] = review.snapshot_id
+    return target
+
+
+def _reviewed_layer(review: FrameReview) -> LayerPath | None:
+    if review.cel is not None:
+        return review.cel.layer_name
+    return next((cel.layer_name for cel in review.cels), None)
+
+
+def reviewed_edit_step(review: FrameReview, fallback_layer: LayerPath | None = None) -> NextStep:
+    layer_path = _reviewed_layer(review) or fallback_layer
+    if layer_path is None:
+        return next_step(
+            "get_sprite_info",
+            when="choose a drawable layer in the project",
+            args={"filename": review.filename},
+        )
+
+    args: dict[str, Any] = {"filename": review.filename, "review": review_target_args(review)}
+    if review.cel is not None and review.cel.edit is not None:
+        when = "modify a copy of cel.edit and pass maps=[cel.edit] with its palette"
+    elif any(cel.edit is not None for cel in review.cels):
+        when = "supply maps with modified copies of the selected cels' non-null edit grids and palettes"
+    else:
+        example = sprite_map_example(layer_path, review.frame)
+        when = "Template only. Supply your own rows and character palette.\n" + json.dumps(
+            {**args, **example}, ensure_ascii=False,
+        )
+    return next_step("draw_sprite_maps", when=when, args=args, missing=("maps",))
+
+
+def inline_review_steps(
+    review: FrameReview | ReviewFailure,
+    requested: EditReview,
+    filename: str,
+    edited_layer: LayerPath | None = None,
+) -> list[NextStep]:
+    if isinstance(review, ReviewFailure):
+        if review.preview_budget is not None and review.preview_budget.retry_preview_scale is not None:
+            target = requested.model_dump(exclude_none=True, exclude={"save_preview_to"})
+            target["preview_scale"] = review.preview_budget.retry_preview_scale
+            return [next_step(
+                "review_frame",
+                when="retry only the failed preview at the recommended scale",
+                args={"filename": filename, **target},
+            )]
+        target = requested.model_dump(exclude_none=True, exclude={"save_preview_to", "before_id"})
+        if review.preview_budget is not None:
+            target.pop("region", None)
+            return [next_step(
+                "review_frame",
+                when="choose a smaller region and review separately without the previous baseline",
+                args={"filename": filename, **target, "preview_scale": "auto"},
+                missing=("region",),
+            )]
+        if review.sampling_budget is not None:
+            target.pop("region", None)
+            return [next_step(
+                "review_frame",
+                when="choose a smaller region or fewer layers and review separately without the previous baseline",
+                args={"filename": filename, **target},
+                missing=("region",),
+            )]
+        return [next_step(
+            "review_frame",
+            when="correct the failed inline review target and retry separately",
+            args={"filename": filename, **target},
+        )]
+
+    return [
+        reviewed_edit_step(review, edited_layer),
+        export_frame_step(filename, review.frame),
+    ]
+
+
+def frame_review_steps(review: FrameReview) -> list[NextStep]:
+    filename, frame, region = review.filename, review.frame, review.region
+    first_preview = review.previews[0]
+    selections = review.cels if review.cel is None else [review.cel]
+    has_source = first_preview.layer_name is None or any(
+        cel.layer_name == first_preview.layer_name and cel.status != "missing_cel" for cel in selections
+    )
+    inspections: list[NextStep] = []
+    followup = plan_quality_followup(region) if has_source else None
+    if followup is not None:
+        quality_args: dict[str, Any] = {"filename": filename, "frame_index": frame, "region": region.model_dump()}
+        if first_preview.layer_name is not None:
+            quality_args["layer_name"] = first_preview.layer_name
+        if followup.checks is not None:
+            quality_args["checks"] = list(followup.checks)
+        inspections.append(next_step("inspect_pixel_quality", when=followup.when, args=quality_args))
+
+    if is_raster_image(filename):
+        size = {"width": region.width, "height": region.height}
+        return [*reference_steps(filename, size), *inspections]
+
+    steps = [reviewed_edit_step(review)]
+    if review.snapshot_id:
+        steps.append(next_step(
+            "review_frame",
+            when="verify pixel changes against this baseline after editing",
+            args={"filename": filename, **review_target_args(review)},
+        ))
+    return [*steps, export_frame_step(filename, frame), *inspections]

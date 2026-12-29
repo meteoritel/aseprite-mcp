@@ -8,7 +8,7 @@ from pydantic import Field
 
 from ..core.concurrency import Reservation, resource_locks
 from ..core.contracts import (
-    ContractModel, LayerGroupSpec, LayerPath, LayerRef, NonEmptyStr, Point, PositiveInt, Region,
+    ContractModel, LayerGroupSpec, LayerPath, LayerRef, NextStep, NonEmptyStr, Point, PositiveInt, Region,
     StoredPaletteColors, ToolOutput,
 )
 from ..core.editing import (
@@ -28,6 +28,62 @@ from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
 from ..core.static_textures import TextureDiagnostic
+from ..core.workflow import edit_target_step, next_step, safe_next
+
+
+def _minecraft_model_next(
+    filename: str, slots: dict[str, Region], palette: list[str] | None = None,
+) -> list[NextStep]:
+    slot = next(iter(slots))
+    return [
+        edit_target_step(filename, 1, [slot, "base"], stored_colors=palette, slice_name=slot),
+        next_step(
+            "review_minecraft_model",
+            when="check the blockout, then inspect mapped textures against the UV overlay",
+            args={"filename": filename, "uv_overlay": True},
+        ),
+    ]
+
+
+def _minecraft_block_next(
+    filename: str, template: BlockTemplate, slots: dict[str, Region], palette: list[str] | None,
+) -> list[NextStep]:
+    slot = next(iter(slots))
+    return [
+        edit_target_step(filename, 1, [slot, "base"], stored_colors=palette, slice_name=slot),
+        next_step(
+            "review_minecraft_block",
+            when="compare the texture net and both cube corners",
+            args={"filename": filename, "template": template},
+        ),
+    ]
+
+
+def _create_canvas_next(
+    filename: str, first_image_layer: LayerPath | None, palette: list[str] | None,
+) -> list[NextStep]:
+    return [
+        edit_target_step(filename, 1, first_image_layer, stored_colors=palette),
+        next_step(
+            "add_frames",
+            when="choose how many frames to add for animation",
+            args={"filename": filename},
+            missing=("count",),
+        ),
+    ]
+
+
+def _add_layer_next(filename: str, layer_paths: list[LayerPath]) -> list[NextStep]:
+    return [edit_target_step(filename, 1, layer_paths[0])]
+
+
+def _add_group_next(filename: str, layer_paths: list[LayerPath]) -> list[NextStep]:
+    return [next_step(
+        "add_layer",
+        when="name a new image layer in this group",
+        args={"filename": filename, "group": layer_paths[0]},
+        missing=("layer_name",),
+    )]
 
 
 class _CanvasCreation(ContractModel):
@@ -216,7 +272,11 @@ async def create_minecraft_model(
     )
     notice = anchor_created_project(target)
     source_label = plan.model_path.name if plan.model_path is not None else (plan.preset or "custom")
-    return ToolOutput(summary=f"Created Minecraft model project ({source_label}) at {target} ({notice})", data=receipt)
+    return ToolOutput(
+        summary=f"Created Minecraft model project ({source_label}) at {target} ({notice})",
+        data=receipt,
+        next=safe_next(_minecraft_model_next, target, receipt.slots, palette),
+    )
 
 
 async def update_minecraft_model(
@@ -313,7 +373,11 @@ async def update_minecraft_model(
         f"(preserved={len(receipt.preserved_slots)}, added={len(receipt.added_slots)}, "
         f"front={receipt.front_facing})"
     )
-    return ToolOutput(summary=summary, data=receipt)
+    return ToolOutput(
+        summary=summary,
+        data=receipt,
+        next=safe_next(_minecraft_model_next, target, receipt.slots),
+    )
 
 
 async def create_minecraft_block(
@@ -348,7 +412,11 @@ async def create_minecraft_block(
         first_image_layer=created.first_image_layer,
     )
     notice = anchor_created_project(target)
-    return ToolOutput(summary=f"Created {template} at {target} ({notice})", data=receipt)
+    return ToolOutput(
+        summary=f"Created {template} at {target} ({notice})",
+        data=receipt,
+        next=safe_next(_minecraft_block_next, target, template, receipt.slots, palette),
+    )
 
 
 async def create_canvas(
@@ -398,6 +466,7 @@ async def create_canvas(
     return ToolOutput(
         summary=f"Canvas created: {filename} ({notice}).",
         data=receipt,
+        next=safe_next(_create_canvas_next, filename, creation.first_image_layer, palette),
     )
 
 
@@ -416,7 +485,13 @@ async def add_layer(filename: str = "", *, layer_name: NonEmptyStr, group: Layer
     execution = await execute_edit_operation("add_layer", {"layer_name": layer_name, "group": group}, filename)
 
     location = f" inside group '{group}'" if group else ""
-    return edit_output(f"Layer '{layer_name}' added{location} to {filename}", filename, execution, None)
+    return edit_output(
+        f"Layer '{layer_name}' added{location} to {filename}",
+        filename,
+        execution,
+        None,
+        next_steps=safe_next(_add_layer_next, filename, execution.layer_paths),
+    )
 
 
 async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group: LayerRef | None = None) -> ToolOutput[
@@ -438,4 +513,10 @@ async def add_group(filename: str = "", *, group_name: NonEmptyStr, parent_group
                                              filename)
 
     location = f" inside '{parent_group}'" if parent_group else ""
-    return edit_output(f"Group '{group_name}' created{location} in {filename}", filename, execution, None)
+    return edit_output(
+        f"Group '{group_name}' created{location} in {filename}",
+        filename,
+        execution,
+        None,
+        next_steps=safe_next(_add_group_next, filename, execution.layer_paths),
+    )

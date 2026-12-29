@@ -7,13 +7,24 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..core.colors import hex_rgba, hex_rgb, relative_luminance
-from ..core.contracts import ColorMapping, FrameIndex, HexColor, LayerRef, Region, StoredPaletteColors, ToolOutput
+from ..core.contracts import ColorMapping, FrameIndex, HexColor, LayerRef, NextStep, Region, StoredPaletteColors, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data, parse_palette_colors
 from ..core.operations import run_operation
 from ..core.pixel_sample import sample_cels
 from ..core.region_read import MAX_REGION_PIXELS
 from ..core.results import EditReceipt, PixelEditReceipt
 from ..core.state import prepare_filename
+from ..core.workflow import edit_project_steps, inspect_project_steps, next_step, safe_next
+
+
+def _palette_canvas_next(colors: list[str] | None = None) -> list[NextStep]:
+    args = {"palette": colors} if colors is not None else {}
+    return [next_step(
+        "create_canvas",
+        when="choose a project path and dimensions for this palette",
+        args=args,
+        missing=("filename", "width", "height"),
+    )]
 
 # Well-known retro/pixel-art palettes.
 PALETTE_PRESETS = {
@@ -66,7 +77,11 @@ async def get_palette(filename: str = "") -> ToolOutput[list[str]]:
     filename = prepare_filename(filename)
 
     colors = await run_operation("get_palette", {}, list[str], filename=filename)
-    return ToolOutput(summary="Stored sprite palette. Use get_color_stats for colors in the visible frame.", data=colors)
+    return ToolOutput(
+        summary="Stored sprite palette. Use get_color_stats for colors in the visible frame.",
+        data=colors,
+        next=safe_next(inspect_project_steps, filename),
+    )
 
 
 async def set_palette(filename: str = "", *, colors: StoredPaletteColors) -> ToolOutput[EditReceipt]:
@@ -131,7 +146,11 @@ async def list_palette_presets() -> ToolOutput[dict[str, list[str]]]:
     Returns:
         JSON object mapping preset name to its list of hex colors.
     """
-    return ToolOutput(summary='List palette presets completed', data=PALETTE_PRESETS)
+    return ToolOutput(
+        summary='List palette presets completed',
+        data=PALETTE_PRESETS,
+        next=safe_next(_palette_canvas_next),
+    )
 
 
 async def apply_palette_preset(filename: str = "", *, preset: PalettePreset) -> ToolOutput[EditReceipt]:
@@ -238,7 +257,11 @@ async def generate_color_ramp(
             nr, ng, nb = colorsys.hls_to_rgb(nh, nl, ns)
             ramp.append("#{:02X}{:02X}{:02X}".format(
                 round(nr * 255), round(ng * 255), round(nb * 255)))
-        return ToolOutput(summary="Generate color ramp completed", data=ramp)
+        return ToolOutput(
+            summary="Generate color ramp completed",
+            data=ramp,
+            next=safe_next(_palette_canvas_next, ramp),
+        )
 
     cool_sign = _cool_hue_direction(h * 360.0)
     if tone_mode == "warm_shadow":
@@ -272,7 +295,11 @@ async def generate_color_ramp(
 
         ramp.append("#{:02X}{:02X}{:02X}".format(
             round(nr * 255), round(ng * 255), round(nb * 255)))
-    return ToolOutput(summary="Generate color ramp completed", data=ramp)
+    return ToolOutput(
+        summary="Generate color ramp completed",
+        data=ramp,
+        next=safe_next(_palette_canvas_next, ramp),
+    )
 
 
 def _luminance_mapping(frames: list[bytes], target: set[tuple[int, int, int]]) -> list[tuple[int, ...]]:
@@ -350,6 +377,7 @@ async def recolor_by_luminance(
     return ToolOutput(
         summary=f"Recolored {count} pixels by luminance",
         data=PixelEditReceipt(filename=filename, layer_paths=[sampled.layer_name], frame=start_frame, changed_pixels=count),
+        next=safe_next(edit_project_steps, filename, start_frame),
     )
 
 

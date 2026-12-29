@@ -7,6 +7,7 @@ from ..core.operations import run_operation
 from ..core.region_read import check_region_budget, read_region_rgba
 from ..core.results import PixelColor
 from ..core.state import prepare_filename
+from ..core.workflow import inspect_project_steps, safe_next
 
 
 type RGBA = tuple[int, int, int, int]
@@ -62,7 +63,11 @@ async def get_pixel_color(
         "get_pixel_color", {"x": x, "y": y, "layer_name": layer_name, "frame_index": frame_index},
         RGBA, filename=filename,
     )
-    return ToolOutput(summary="Get pixel color completed", data=_pixel(x, y, rgba))
+    return ToolOutput(
+        summary="Get pixel color completed",
+        data=_pixel(x, y, rgba),
+        next=safe_next(inspect_project_steps, filename, frame_index),
+    )
 
 
 async def get_pixels_rect(
@@ -86,7 +91,11 @@ async def get_pixels_rect(
     """
     filename = prepare_filename(filename)
     pixels = await _read_rectangle("get_pixels_rect", filename, region, frame_index, layer_name)
-    return ToolOutput(summary="Get pixels rect completed", data=pixels)
+    return ToolOutput(
+        summary="Get pixels rect completed",
+        data=pixels,
+        next=safe_next(inspect_project_steps, filename, frame_index),
+    )
 
 
 async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index: FrameIndex = 1) -> ToolOutput[PixelColor]:
@@ -106,7 +115,11 @@ async def get_composite_pixel(filename: str = "", *, x: int, y: int, frame_index
     rgba = await run_operation(
         "get_composite_pixel", {"x": x, "y": y, "frame_index": frame_index}, RGBA, filename=filename,
     )
-    return ToolOutput(summary="Get composite pixel completed", data=_pixel(x, y, rgba))
+    return ToolOutput(
+        summary="Get composite pixel completed",
+        data=_pixel(x, y, rgba),
+        next=safe_next(inspect_project_steps, filename, frame_index),
+    )
 
 
 async def get_composite_rect(filename: str = "", *, region: Region, frame_index: FrameIndex = 1) -> ToolOutput[list[PixelColor]]:
@@ -125,4 +138,8 @@ async def get_composite_rect(filename: str = "", *, region: Region, frame_index:
     """
     filename = prepare_filename(filename)
     pixels = await _read_rectangle("get_composite_rect", filename, region, frame_index)
-    return ToolOutput(summary="Get composite rect completed", data=pixels)
+    return ToolOutput(
+        summary="Get composite rect completed",
+        data=pixels,
+        next=safe_next(inspect_project_steps, filename, frame_index),
+    )

@@ -16,7 +16,7 @@ uv run --locked aseprite-mcp
 
 ## 维护工具契约
 
-1. 在工具层定义函数。用类型注解描述输入与输出，用 docstring 描述用途。工具目录为描述和建议提供工作流步骤。docstring 的 `Args` 和 Pydantic 字段描述进入输入 schema。 [契约实现](../aseprite_mcp/core/contracts.py)
+1. 在工具层定义函数。用类型注解描述输入与输出，用 docstring 描述用途，并在回执所有者处通过薄 [workflow](../aseprite_mcp/core/workflow.py) 包装器（`next_step`、`safe_next` 与共享基础模板）声明业务 `next` 引导；终端类工具直接保持空 `next`。工具目录为描述和建议提供工作流步骤，docstring 的 `Args` 和 Pydantic 字段描述进入输入 schema。 [契约实现](../aseprite_mcp/core/contracts.py)
 2. 在目录中分别指定实现模块和检索分类，登记通道、步骤、资源策略、副作用、意图分组与双语检索词。为每个工具提供输入示例，将最小示例放在首位。装配时校验示例，`search_tools(detail="call")` 返回首条，`detail="full"` 返回全部。 [工具目录](../aseprite_mcp/tool_catalog.py)
 3. 通过真实 stdio 检查核心工具列表、扩展发现和实际执行结果。 [契约测试](../tests/contract/test_discovery_and_schemas.py) · [会话协议](../tests/contract/test_session_protocol.py)
 
@@ -26,7 +26,7 @@ uv run --locked aseprite-mcp
 
 发布的 Schema 内联展开模型，省去 `$defs` 和 `$ref`。输入顶层保持扁平，`LayerGroupSpec` 展示两层字段，运行时递归校验完整层级。`tools/list` 统一使用 `LISTED_OUTPUT_SCHEMA` 输出信封，详细输出契约通过 [`search_tools(detail="full")`](../aseprite_mcp/tool_discovery.py) 获取。
 
-[`AsepriteServer`](../aseprite_mcp/__init__.py) 对 `tools/call` 中未注册的原生工具名返回顶层 JSON-RPC `-32602` 错误。误直调扩展名时，消息会提示改用 `call_tool`。已知工具的预写参数校验失败（含未知字段、非有限数、Pydantic 校验与互斥规则）经 `ContractValidationError` 返回 `isError: true`，同时保留可读文本与 `structuredContent`（`write_status: "not_started"`、`stage: "validation"`、`tool` 与 `issues`）；业务错误及传给 `call_tool` 的未知扩展名或核心工具名返回 `isError: true` 的工具结果。
+[`AsepriteServer`](../aseprite_mcp/__init__.py) 对 `tools/call` 中未注册的原生工具名返回顶层 JSON-RPC `-32602` 错误。误直调扩展名时，消息会提示改用 `call_tool`。已知工具的预写参数校验失败（含未知字段、非有限数、Pydantic 校验与互斥规则）经 `ContractValidationError` 返回 `isError: true`，同时保留可读文本与 `structuredContent`（`write_status: "not_started"`、`stage: "validation"`、`tool` 与 `issues`）；预算类 `StructuredToolError`（质量读取、图层采样与预览预算）同样返回 `isError: true`、可读文本与结构化预算 `structuredContent`；其他业务错误及传给 `call_tool` 的未知扩展名或核心工具名返回 `isError: true` 的工具结果。
 
 ## 添加内置 Lua 操作
 
@@ -44,7 +44,7 @@ git clone https://github.com/Tsukina-7mochi/aseprite-type-definition.git .local/
 
 测试按真实边界分为四组。一个故障只放在能证明它的最低成本真实边界验证，不为测试增加生产开关或平行实现。
 
-- `tests/unit`：不启动 Aseprite 或 MCP 子进程。覆盖纯规则与真实文件边界：播放顺序、Minecraft 元数据与 sidecar 判定、原生编辑提交事务与内联审阅故障优先级（经内部批处理 adapter seam 使用本地替身）、文件发布与回滚、启动说明读取、外部栅格读取与暂存 PNG 编码。文件事务使用真实临时文件，只在操作系统操作点注入确定性失败，不替换发布逻辑。
+- `tests/unit`：不启动 Aseprite 或 MCP 子进程。覆盖纯规则与真实文件边界：播放顺序、Minecraft 元数据与 sidecar 判定、审阅可行性与预览/质量预算规划、薄 `workflow` 包装与回执侧 `next` 引导及写入后降级隔离、原生编辑提交事务与内联审阅故障优先级（经内部批处理 adapter seam 使用本地替身）、文件发布与回滚、启动说明读取、外部栅格读取与暂存 PNG 编码。文件事务使用真实临时文件，只在操作系统操作点注入确定性失败，不替换发布逻辑。
 - `tests/contract`：真实 MCP stdio 上的协议握手、工具发现、Schema、参数入口校验与会话隔离，不依赖 Aseprite。只读发现共用无状态 server；带活动文件、快照或退出清理的会话保持独立启动。
 - `tests/native`：只验证真实 Aseprite 才能产生的结果，例如实际像素、图层与帧、隐藏 cel、tilemap、导出文件与独立解码结果，以及验证后才发布的真实接线；找不到可用 Aseprite 时直接报配置失败。纯规则和逐项参数矩阵不在这一层重复。
 - `tests/lifecycle`：真实操作系统子进程树回收、取消、超时、输出超限与客户端断开后的清理。

@@ -262,7 +262,10 @@ def test_exact_quality_workflow_and_budget_error_recovery_over_stdio(tmp_path):
         assert message.count("Error executing tool") == 1
         assert "call_tool → inspect_pixel_quality" in message and "512x512 (262144 pixels)" in message
         assert "65536" in message and "local result only" in message
-        crop = json.loads(message.split("region=", 1)[1].split(" ", 1)[0])
+        budget = failed["structuredContent"]
+        assert budget["kind"] == "quality_read_budget"
+        assert budget["required_pixels"] == 262_144 and budget["max_pixels"] == 65_536
+        crop = budget["suggested_region"]
         args["arguments"]["region"] = crop
         assert call(send, receive, "call_tool", args)["structuredContent"]["data"]["region"] == crop
 

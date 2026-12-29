@@ -1,13 +1,13 @@
 """Structural and pixel diagnostics, with explicit repairs."""
 
-from math import ceil, isqrt
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field, field_validator
 
-from ..core.contracts import ContractModel, FrameIndex, LayerRef, Region, ToolOutput, unique_items
+from ..core.contracts import ContractModel, FrameIndex, LayerRef, NextStep, Region, ToolOutput, unique_items
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
+from ..core.frame_review import EditReview
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
 from ..core.pixel_metrics import (
@@ -16,9 +16,14 @@ from ..core.pixel_metrics import (
     isolated_replacements, luminance_values, outline_values, quality_pixel_limit, seam_values, symmetry_values,
 )
 from ..core.pixel_sample import MAX_LAYER_REVIEW_PIXELS, sample_cels, sample_frame
-from ..core.region_read import RegionBudgetError, check_region_budget
+from ..core.region_read import RegionBudgetError
 from ..core.results import AnimationAudit, EditReceipt, PixelEditReceipt, SanitizeReport, SceneValidation
+from ..core.review_budget import (
+    PreviewMode, check_symmetry_axis, plan_frame_review, plan_quality_read, quality_budget_error,
+)
+from ..core.sheets import parse_backgrounds
 from ..core.state import prepare_filename
+from ..core.workflow import edit_project_steps, inspect_project_steps, next_step, safe_next
 
 
 QualityChecks = Annotated[
@@ -27,31 +32,55 @@ QualityChecks = Annotated[
 ]
 
 
-def _check_axis(region: Region, axis: SymmetryAxis) -> None:
-    vertical = axis.orientation == "vertical"
-    origin = region.x if vertical else region.y
-    length = region.width if vertical else region.height
-    if not origin <= axis.coordinate <= origin + length - 1:
-        raise ToolError("symmetry_axis.coordinate is outside the sampled region")
+def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
+    region = report.region
+    target: dict[str, Any] = {"filename": report.filename, "frame_index": report.frame}
+    if report.layer_name is not None:
+        target["layer_name"] = report.layer_name
 
+    def review(when: str, **options: Any) -> NextStep:
+        request = EditReview(frame_index=report.frame, preview_scale="auto", grid_mode="none", **options)
+        args = {**target, **request.model_dump(exclude_unset=True)}
+        preview_mode: PreviewMode = "layer" if report.layer_name is not None else "composite"
+        if report.layer_name is not None:
+            args["preview_mode"] = preview_mode
+        plan = plan_frame_review(
+            region,
+            layer_count=1 if report.layer_name is not None else 0,
+            preview_mode=preview_mode,
+            scale=request.preview_scale,
+            backgrounds=parse_backgrounds(request.backgrounds),
+            show_grid=request.show_grid,
+            thumbnails=request.thumbnail_sizes,
+            diagnostic_views=request.diagnostic_views,
+            tile_preview=request.tile_preview,
+        )
+        if not plan.feasible:
+            return next_step("review_frame", when=f"choose a smaller region to {when}", args=args, missing=("region",))
+        return next_step("review_frame", when=when, args={**args, "region": region.model_dump()})
 
-def _quality_budget_error(region: Region, limit: int, axis: SymmetryAxis | None) -> ToolError:
-    width = min(region.width, isqrt(limit))
-    height = min(region.height, limit // width)
-    width = min(region.width, limit // height)
-    x, y = region.x, region.y
-    if axis is not None:
-        _check_axis(region, axis)
-        if axis.orientation == "vertical":
-            x = max(x, ceil(axis.coordinate) - width + 1)
-        else:
-            y = max(y, ceil(axis.coordinate) - height + 1)
-    window = Region(x=x, y=y, width=width, height=height)
-    return ToolError(
-        f"Pixel region {region.width}x{region.height} ({region.width * region.height} pixels) exceeds the read budget "
-        f"of {limit} pixels for these checks. Retry with region={window.model_dump_json()} for a local result only. "
-        "Reducing sample_limit does not reduce the read area."
-    )
+    steps: list[NextStep] = []
+    if report.alpha is not None and report.alpha.semi_transparent:
+        steps.append(review("check intended alpha on contrasting backgrounds", backgrounds=["dark", "light"]))
+    if report.isolated is not None and report.isolated.count:
+        steps.append(review("inspect same-color isolated opaque pixels to separate intentional highlights/tips from stray noise",
+                            show_grid=True))
+        if report.components is None:
+            steps.append(next_step(
+                "inspect_pixel_quality",
+                when="check non-transparent connected components to distinguish floating specks from attached accents",
+                args={**target, "region": region.model_dump(), "checks": ["components"]},
+            ))
+        if report.source == "composite":
+            steps.append(next_step("get_sprite_info", when="identify the original cel before patching",
+                                   args={"filename": report.filename}))
+    if report.components is not None and report.components.count > 1:
+        steps.append(review("inspect disconnected non-transparent islands and single-pixel specks", show_grid=True))
+    if report.seams is not None and (report.seams.left_right.max_delta or report.seams.top_bottom.max_delta):
+        steps.append(review("check the appearance of these tile edges in repetition", tile_preview=True))
+    if report.symmetry is not None and report.symmetry.deviations:
+        steps.append(review("check the silhouette near the reported extent deviations", diagnostic_views=["silhouette"]))
+    return steps or [review("review the sampled artwork in context")]
 
 
 async def inspect_pixel_quality(
@@ -90,13 +119,15 @@ async def inspect_pixel_quality(
     if raster and (layer_name is not None or frame_index != 1):
         raise ToolError("Raster references support only frame_index=1 and no layer_name")
     filename = prepare_filename(filename, anchor=not raster)
+    if region is not None:
+        plan = plan_quality_read(region, selected_checks, symmetry_axis=symmetry_axis)
+        if not plan.feasible:
+            raise quality_budget_error(plan)
     try:
         if raster:
             selected, rgba = read_raster_rgba(filename, region, max_pixels=limit)
             report = PixelQualityReport(filename=filename, frame=frame_index, region=selected, source="raster")
         elif layer_name is None:
-            if region is not None:
-                check_region_budget(region, limit)
             sample, rgba, _ = await sample_frame(filename, frame_index, region, [], max_pixels=limit)
             report = PixelQualityReport(filename=filename, frame=frame_index, region=sample.region, source="composite")
         else:
@@ -107,11 +138,12 @@ async def inspect_pixel_quality(
             report = PixelQualityReport(filename=filename, frame=frame_index, region=cels.region,
                                         source="cel", layer_name=cels.layer_name)
     except RegionBudgetError as exc:
-        raise _quality_budget_error(exc.region, limit, symmetry_axis) from exc
+        plan = plan_quality_read(exc.region, selected_checks, symmetry_axis=symmetry_axis)
+        raise quality_budget_error(plan) from exc
 
     grid = PixelGrid(report.region, rgba)
     if symmetry_axis is not None:
-        _check_axis(report.region, symmetry_axis)
+        check_symmetry_axis(report.region, symmetry_axis)
         report.symmetry = symmetry_values(grid, symmetry_axis, sample_limit)
     if "alpha" in selected_checks:
         report.alpha = alpha_counts(grid, sample_limit)
@@ -125,7 +157,7 @@ async def inspect_pixel_quality(
         report.components = connected_components(grid, component_connectivity, sample_limit)
     if "luminance" in selected_checks:
         report.luminance = luminance_values(grid, sample_limit)
-    return ToolOutput(summary="Pixel quality inspection", data=report)
+    return ToolOutput(summary="Pixel quality inspection", data=report, next=safe_next(_pixel_quality_next, report))
 
 
 async def clean_isolated_pixels(
@@ -160,6 +192,7 @@ async def clean_isolated_pixels(
     return ToolOutput(
         summary=f"Cleaned {count} isolated pixels",
         data=PixelEditReceipt(filename=filename, layer_paths=[sampled.layer_name], frame=frame_index, changed_pixels=count),
+        next=safe_next(edit_project_steps, filename, frame_index),
     )
 
 
@@ -222,7 +255,11 @@ async def validate_scene(filename: str = "", *, required_layers: Annotated[list[
         "validate_scene", {"required_layers": required_layers, "start_frame": start_frame, "end_frame": end_frame},
         SceneValidation, filename=filename,
     )
-    return ToolOutput(summary="Scene layer and cel requirements checked", data=result)
+    return ToolOutput(
+        summary="Scene layer and cel requirements checked",
+        data=result,
+        next=safe_next(inspect_project_steps, filename, start_frame),
+    )
 
 
 async def audit_animation(filename: str = "", start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None,
@@ -250,7 +287,11 @@ async def audit_animation(filename: str = "", start_frame: FrameIndex = 1, end_f
     opts = _audit_options(start_frame, end_frame, layer_names, layer_frame_ranges, overlap_pairs, report_bounds, max_overlaps)
     opts.update(report_cels=report_cels, max_out_of_range=max_out_of_range)
     result = await run_operation("audit_animation", opts, AnimationAudit, filename=filename)
-    return ToolOutput(summary="Animation structure audited", data=result.model_dump(exclude_unset=True))
+    return ToolOutput(
+        summary="Animation structure audited",
+        data=result.model_dump(exclude_unset=True),
+        next=safe_next(inspect_project_steps, filename, start_frame),
+    )
 
 
 async def animation_sanitize(filename: str = "", start_frame: FrameIndex = 1, end_frame: FrameIndex | None = None,
@@ -290,4 +331,8 @@ async def animation_sanitize(filename: str = "", start_frame: FrameIndex = 1, en
         out_of_range_action=out_of_range_action, out_of_range_opacity=out_of_range_opacity,
     )
     _, result = await execute_edit_with_data("animation_sanitize", opts, SanitizeReport, filename=filename)
-    return ToolOutput(summary="Animation repair report" if report_only else "Animation consistency processed", data=result.model_dump(exclude_unset=True))
+    return ToolOutput(
+        summary="Animation repair report" if report_only else "Animation consistency processed",
+        data=result.model_dump(exclude_unset=True),
+        next=safe_next(edit_project_steps, filename, start_frame),
+    )

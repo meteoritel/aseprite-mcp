@@ -324,11 +324,20 @@ class ContractValidationPayload(ContractModel):
     issues: list[ContractValidationIssue]
 
 
+class StructuredToolError(ToolError):
+    """ToolError carrying a machine-readable structuredContent payload for MCP isError responses."""
+
+    def __init__(self, message: str, payload: ContractModel):
+        super().__init__(message)
+        self.payload = payload
+
+
 class _ToolFailure(ToolError):
-    def __init__(self, tool: str, detail: str):
+    def __init__(self, tool: str, detail: str, *, structured_content: dict[str, Any] | None = None):
         super().__init__(f"Error executing tool {tool}: {detail}")
         self.tool = tool
         self.detail = detail
+        self.structured_content = structured_content
 
 
 class ContractValidationError(ToolError):
@@ -485,7 +494,13 @@ class ContractTool(Tool):
         except (UnexpectedToolError, UnexpectedResourceError) as exc:
             raise UnexpectedToolError(f"Error executing tool {self.name}: {exc}") from exc
         except _ToolFailure as exc:
-            raise _ToolFailure(f"{self.name} → {exc.tool}", exc.detail) from exc
+            raise _ToolFailure(
+                f"{self.name} → {exc.tool}", exc.detail, structured_content=exc.structured_content,
+            ) from exc
+        except StructuredToolError as exc:
+            raise _ToolFailure(
+                self.name, str(exc), structured_content=exc.payload.model_dump(mode="json"),
+            ) from exc
         except (ToolError, ResourceError) as exc:
             raise _ToolFailure(self.name, str(exc)) from exc
         except Exception as exc:

@@ -5,11 +5,16 @@ from typing import Annotated, Literal, get_args
 from pydantic import Field
 
 from ..core.colors import hex_rgb
-from ..core.contracts import ContractModel, FrameIndex, HexColor, LayerRef, Region, ToolOutput
+from ..core.contracts import ContractModel, FrameIndex, HexColor, LayerRef, NextStep, Region, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
 from ..core.image_read import is_raster_image, raster_extract_palette
 from ..core.results import EditReceipt, ExtractedPalette
 from ..core.state import prepare_filename
+from ..core.workflow import inspect_project_steps, next_step, reference_steps, safe_next
+
+
+def _convolution_matrices_next() -> list[NextStep]:
+    return [next_step("get_sprite_info", when="select a native project to filter", args={}, missing=("filename",))]
 
 # Built-in convolution-matrix resource names (Aseprite data/convmatr.def).
 ConvolutionMatrix = Literal[
@@ -161,7 +166,11 @@ async def list_convolution_matrices() -> ToolOutput[list[str]]:
     Returns:
         JSON array of matrix resource names.
     """
-    return ToolOutput(summary='List convolution matrices completed', data=sorted(get_args(ConvolutionMatrix)))
+    return ToolOutput(
+        summary='List convolution matrices completed',
+        data=sorted(get_args(ConvolutionMatrix)),
+        next=safe_next(_convolution_matrices_next),
+    )
 
 
 class _QuantizedPalette(ContractModel):
@@ -202,6 +211,7 @@ async def extract_palette(
         return ToolOutput(
             summary="Read-only palette extracted from external image (file untouched)",
             data=raster_extract_palette(filename, max_colors=max_colors, with_alpha=with_alpha),
+            next=safe_next(reference_steps, filename),
         )
     _, palette = await execute_edit_with_data(
         "extract_palette", {"max_colors": max_colors, "with_alpha": with_alpha}, _QuantizedPalette, filename=filename,
@@ -209,4 +219,5 @@ async def extract_palette(
     return ToolOutput(
         summary="Extract palette completed",
         data={**palette.model_dump(), "max_colors": max_colors},
+        next=safe_next(inspect_project_steps, filename),
     )

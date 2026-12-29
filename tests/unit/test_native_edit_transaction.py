@@ -305,6 +305,7 @@ def test_process_error_without_review_never_publishes_even_with_record1(tmp_path
     ("missing_composite", True, "readable composite PNG"),
     ("wrong_dimensions", True, "unexpected composite dimensions"),
     ("wrong_layer_count", True, "incomplete frame review metadata"),
+    ("sampling_budget", True, "Layer review exceeds the pixel budget"),
     ("preview_budget", True, "preview_scale=3"),
     ("save_preview_error", True, "preview disk full"),
 ])
@@ -357,6 +358,17 @@ def test_postcommit_review_failures_preserve_write_status_and_stdout(
             _write_sample(sample_dir, Image.new("RGBA", (2, 2), (255, 0, 0, 255)))
             _append_record(batch.result_path, True, _sample_meta(2, 2, []))
             return "user line\n"
+        if fault_kind == "sampling_budget":
+            _append_record(batch.result_path, True, {
+                "budget_exceeded": {
+                    "kind": "layer_pixels",
+                    "region": {"x": 0, "y": 0, "width": 512, "height": 512},
+                    "layer_count": 1,
+                    "required_pixels": 512 * 512 * 2,
+                    "max_pixels": 65_536,
+                },
+            })
+            return "user line\n"
         if fault_kind == "preview_budget":
             _write_sample(sample_dir, Image.new("RGBA", (256, 54), (255, 0, 0, 255)))
             _append_record(batch.result_path, True, _sample_meta(256, 54))
@@ -368,6 +380,8 @@ def test_postcommit_review_failures_preserve_write_status_and_stdout(
     review_kwargs: dict[str, object] = {}
     if fault_kind == "wrong_layer_count":
         review_kwargs["layer_name"] = ["ink"]
+    elif fault_kind == "sampling_budget":
+        review_kwargs.update(layer_name=["ink"], preview_mode="layer")
     elif fault_kind == "preview_budget":
         review_kwargs.update(preview_scale=4, backgrounds=["light", "#ebd8af"], diagnostic_views=["grayscale"])
     elif fault_kind == "save_preview_error":
@@ -388,6 +402,15 @@ def test_postcommit_review_failures_preserve_write_status_and_stdout(
     if fault_kind == "preview_budget":
         assert outcome.review.preview_budget is not None
         assert outcome.review.preview_budget.retry_preview_scale == 3
+    if fault_kind == "sampling_budget":
+        assert outcome.review.sampling_budget is not None
+        assert outcome.review.sampling_budget.kind == "layer_pixels"
+        assert outcome.review.sampling_budget.suggested_region is not None
+        suggested = outcome.review.sampling_budget.suggested_region
+        assert suggested.width * suggested.height <= 32_768
+        steps = frame_review.inline_review_steps(outcome.review, EditReview(frame_index=1, **review_kwargs), str(project))
+        assert len(steps) == 1 and steps[0].tool == "review_frame" and steps[0].missing_args == ["region"]
+        assert "region" not in steps[0].args and "before_id" not in steps[0].args
     assert batch_dirs and all(not directory.exists() for directory in batch_dirs)
     assert not list(project.parent.glob(".aseprite-edit-*"))
 
