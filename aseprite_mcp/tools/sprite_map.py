@@ -14,7 +14,7 @@ from ..core.contracts import (
     Palette, Region, SpriteLayerRule, ToolOutput,
 )
 from ..core.editing import compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path, parse_palette_colors
-from ..core.frame_review import EditReview, FrameReview, ReviewFailure, ReviewWarning, edit_and_sample, prepare_edit_review
+from ..core.frame_review import EditReview, FrameReview, ReviewFailure, ReviewWarning, prepare_edit_review
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
 from ..core.region_read import MAX_REGION_PIXELS, check_region_budget, read_region_rgba, region_pixels
@@ -68,31 +68,25 @@ async def draw_sprite_maps(
     cache = ctx.request_context.lifespan_context.snapshots if ctx is not None else None
     prepared_review = prepare_edit_review(target, review, cache) if review is not None else None
     frame, operation = _compile_sprite_maps(maps, palette, sync_palette, default_frame_index=frame_index)
+    execution, result = await execute_edit_with_data(
+        "draw_sprite_maps", operation, SpriteMapResult, filename=target, review=prepared_review,
+    )
+    if filename:
+        set_active_file(target)
+
     summary = "Sprite maps processed in order"
-    result: SpriteMapResult
-
-    async def edit(options=None):
-        nonlocal result
-        execution, result = await execute_edit_with_data(
-            "draw_sprite_maps", operation, SpriteMapResult, filename=target, review=options,
-        )
-        if filename:
-            set_active_file(target)
-        return execution
-
-    if prepared_review is None:
-        execution = await edit()
+    reviewed = execution.inline_review
+    if reviewed is None:
         receipt = SpriteMapReceipt(
             filename=target, layer_paths=execution.layer_paths, frame=frame, **result.model_dump(),
         )
         return ToolOutput(summary=summary, data=receipt)
 
-    execution, reviewed, images = await edit_and_sample(prepared_review, edit)
     receipt = ReviewedMapEdit(
         filename=target, frame=frame, layer_paths=execution.layer_paths,
         **result.model_dump(), review=reviewed.review, warnings=reviewed.warnings,
     )
-    return ToolOutput(summary=summary, data=receipt, pngs=images)
+    return ToolOutput(summary=summary, data=receipt, pngs=reviewed.images)
 
 
 def _compile_sprite_maps(

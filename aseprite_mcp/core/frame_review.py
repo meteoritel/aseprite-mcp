@@ -1,6 +1,5 @@
 """Sample, compare and render a frame with a shared session snapshot."""
 
-from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 import os
@@ -20,9 +19,9 @@ from .contracts import (
     ContractModel, FrameIndex, LayerPath, LayerRef, Palette, Region, SpriteMapEdit,
 )
 from .image_read import is_raster_image, read_raster_rgba
-from .editing import EditExecution
-from .operations import read_operation_result
-from .pixel_sample import MAX_LAYER_REVIEW_PIXELS, LayerSample, ReviewSample, read_frame_sample, review_sample_arguments, sample_frame
+from .pixel_sample import (
+    MAX_LAYER_REVIEW_PIXELS, LayerSample, ReviewSample, read_frame_sample, review_sample_arguments, sample_frame,
+)
 from .sheets import ParsedBackground, parse_backgrounds
 from .preview_render import (
     DiagnosticView, FramePreviewLayout, PreviewBudgetError, PreviewScale, PreviewView, ThumbnailSize,
@@ -173,7 +172,7 @@ class EditReviewResult(ContractModel):
     warnings: list[ReviewWarning]
 
 
-def _review_failure(exc: Exception) -> ReviewFailure:
+def review_failure(exc: Exception) -> ReviewFailure:
     budget = PreviewBudgetStatus(**exc.metrics) if isinstance(exc, PreviewBudgetError) else None
     return ReviewFailure(error=str(exc), preview_budget=budget)
 
@@ -188,12 +187,56 @@ class PreparedFrameReview:
     baseline: FrameReviewSnapshot | ReviewBaseline | None
     cache: ReviewSnapshots | None
 
+    @property
+    def max_layer_pixels(self) -> int | None:
+        if self.options.layer_names is not None or self.options.preview_mode != "composite":
+            return MAX_LAYER_REVIEW_PIXELS
+        return None
+
+    def sample_arguments(self, directory: Path) -> dict[str, object]:
+        return review_sample_arguments(
+            self.options.frame_index,
+            self.options.region,
+            self.refs,
+            directory,
+            max_pixels=self.max_layer_pixels,
+        )
+
+    def finish_inline_review(
+        self,
+        sample_dir: Path,
+        *,
+        committed: bool,
+        sample: ReviewSample | None,
+        error: Exception | None,
+    ) -> "EditReviewOutcome":
+        write_status: WriteStatus = "committed" if committed else "unchanged"
+        try:
+            if error is not None:
+                raise error
+            assert sample is not None
+            raw = read_frame_sample(sample, sample_dir, self.options.region, len(self.refs))
+            rendered = render_frame_sample(self, *raw, diagnose=True)
+        except (ToolError, OSError) as exc:
+            return EditReviewOutcome(write_status=write_status, review=review_failure(exc), warnings=[], images=[])
+        return EditReviewOutcome(
+            write_status=write_status, review=rendered.frame, warnings=rendered.warnings, images=rendered.images,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RenderedFrameReview:
     frame: FrameReview
     images: list[bytes]
     warnings: list[ReviewWarning]
+
+
+@dataclass(frozen=True, slots=True)
+class EditReviewOutcome:
+    write_status: WriteStatus
+    review: FrameReview | ReviewFailure
+    warnings: list[ReviewWarning]
+    images: list[bytes]
 
 
 def resolve_save_preview_path(save_preview_to: str) -> Path | None:
@@ -288,12 +331,12 @@ async def render_frame_review(request: PreparedFrameReview, *, diagnose: bool = 
     else:
         sample, rgba, cel_rgba = await sample_frame(
             filename, frame_index, region, refs,
-            max_pixels=MAX_LAYER_REVIEW_PIXELS if options.layer_names is not None or options.preview_mode != "composite" else None,
+            max_pixels=request.max_layer_pixels,
         )
-    return _render_sample(request, sample, rgba, cel_rgba, diagnose=diagnose)
+    return render_frame_sample(request, sample, rgba, cel_rgba, diagnose=diagnose)
 
 
-def _render_sample(
+def render_frame_sample(
     request: PreparedFrameReview, sample: ReviewSample, rgba: bytes, cel_rgba: list[bytes | None], *, diagnose: bool,
 ) -> RenderedFrameReview:
     filename, options, baseline, cache = request.filename, request.options, request.baseline, request.cache
@@ -407,36 +450,14 @@ def _render_sample(
 
 async def review_after_write(
     request: PreparedFrameReview, write_status: WriteStatus,
-) -> tuple[EditReviewResult, list[bytes]]:
+) -> EditReviewOutcome:
     try:
         rendered = await render_frame_review(request, diagnose=True)
     except (ToolError, OSError) as exc:
-        return EditReviewResult(write_status=write_status, review=_review_failure(exc), warnings=[]), []
-    return EditReviewResult(write_status=write_status, review=rendered.frame, warnings=rendered.warnings), rendered.images
-
-
-async def edit_and_sample(
-    request: PreparedFrameReview,
-    edit: Callable[[Mapping[str, object]], Awaitable[EditExecution]],
-) -> tuple[EditExecution, EditReviewResult, list[bytes]]:
-    options = request.options
-    with tempfile.TemporaryDirectory(prefix="aseprite-frame-sample-") as staging:
-        directory = Path(staging)
-        arguments = review_sample_arguments(
-            options.frame_index, options.region, request.refs, directory,
-            max_pixels=MAX_LAYER_REVIEW_PIXELS if options.layer_names is not None or options.preview_mode != "composite" else None,
-        )
-        execution = await edit(arguments)
-        status: WriteStatus = "committed" if execution.committed else "unchanged"
-        try:
-            if execution.review_error is not None:
-                raise execution.review_error
-            sample = read_operation_result(directory / "review.json", ReviewSample, "sample_frame")
-            raw = read_frame_sample(sample, directory, options.region, len(request.refs))
-            rendered = _render_sample(request, *raw, diagnose=True)
-        except (ToolError, OSError) as exc:
-            return execution, EditReviewResult(write_status=status, review=_review_failure(exc), warnings=[]), []
-    return execution, EditReviewResult(write_status=status, review=rendered.frame, warnings=rendered.warnings), rendered.images
+        return EditReviewOutcome(write_status=write_status, review=review_failure(exc), warnings=[], images=[])
+    return EditReviewOutcome(
+        write_status=write_status, review=rendered.frame, warnings=rendered.warnings, images=rendered.images,
+    )
 
 
 def _review_warnings(rgba: bytes, layers: list[LayerSample], cels: list[bytes | None]) -> list[ReviewWarning]:

@@ -31,8 +31,8 @@ uv run --locked aseprite-mcp
 ## 添加内置 Lua 操作
 
 1. 按行为选择 `lua_runtime` 中的模块，在 `run.lua` 显式登记操作名。复用图层定位、帧与 cel 操作、可见合成以及暂存保存。 [运行时入口](../aseprite_mcp/lua_runtime/run.lua)
-2. 在 Python 工具边界处理输入契约，传入结构化参数并声明结果类型。只读操作用 `run_operation`，原生编辑用 `execute_edit_operation`。需要返回额外业务数据的编辑使用 `execute_edit_with_data`。 [运行时调用](../aseprite_mcp/core/operations.py) · [原生发布](../aseprite_mcp/core/editing.py)
-3. Lua 操作返回业务值，失败时抛出错误。编辑操作用 `project.save` 保存到入口提供的暂存路径，并返回本次编辑的图层路径。原生发布由 Python 完成。像素和预览使用调用方提供的临时文件路径。 [暂存保存](../aseprite_mcp/lua_runtime/project.lua) · [像素采样](../aseprite_mcp/lua_runtime/pixels.lua)
+2. 在 Python 工具边界处理输入契约，传入结构化参数并声明结果类型。只读操作用 `run_operation`，原生编辑用 `execute_edit_operation`、`execute_edit_with_data` 或 `execute_managed_script`；需要内联审阅时直接传入 `PreparedFrameReview`。 [运行时调用](../aseprite_mcp/core/operations.py) · [原生发布](../aseprite_mcp/core/editing.py)
+3. Lua 操作返回业务值，失败时抛出错误；`run.lua` 将主结果与可选内联审阅结果顺序写入单通道 `results.jsonl`。编辑操作用 `project.save` 保存到入口提供的暂存路径，并返回本次编辑的图层路径。原生发布由 Python 完成。像素和预览使用调用方提供的临时文件路径。 [暂存保存](../aseprite_mcp/lua_runtime/project.lua) · [像素采样](../aseprite_mcp/lua_runtime/pixels.lua)
 
 ## 验证
 
@@ -44,7 +44,7 @@ git clone https://github.com/Tsukina-7mochi/aseprite-type-definition.git .local/
 
 测试按真实边界分为四组。一个故障只放在能证明它的最低成本真实边界验证，不为测试增加生产开关或平行实现。
 
-- `tests/unit`：不启动 Aseprite 或 MCP 子进程。覆盖纯规则与真实文件边界：播放顺序、Minecraft 元数据与 sidecar 判定、文件发布与回滚、启动说明读取、外部栅格读取与暂存 PNG 编码。文件事务使用真实临时文件，只在操作系统操作点注入确定性失败，不替换发布逻辑。
+- `tests/unit`：不启动 Aseprite 或 MCP 子进程。覆盖纯规则与真实文件边界：播放顺序、Minecraft 元数据与 sidecar 判定、原生编辑提交事务与内联审阅故障优先级（经内部批处理 adapter seam 使用本地替身）、文件发布与回滚、启动说明读取、外部栅格读取与暂存 PNG 编码。文件事务使用真实临时文件，只在操作系统操作点注入确定性失败，不替换发布逻辑。
 - `tests/contract`：真实 MCP stdio 上的协议握手、工具发现、Schema、参数入口校验与会话隔离，不依赖 Aseprite。只读发现共用无状态 server；带活动文件、快照或退出清理的会话保持独立启动。
 - `tests/native`：只验证真实 Aseprite 才能产生的结果，例如实际像素、图层与帧、隐藏 cel、tilemap、导出文件与独立解码结果，以及验证后才发布的真实接线；找不到可用 Aseprite 时直接报配置失败。纯规则和逐项参数矩阵不在这一层重复。
 - `tests/lifecycle`：真实操作系统子进程树回收、取消、超时、输出超限与客户端断开后的清理。

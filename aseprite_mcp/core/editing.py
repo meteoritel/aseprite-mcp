@@ -1,32 +1,40 @@
 """Publish standard Lua edits only after a complete native project save."""
 
-import os
-import shutil
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import shutil
 import struct
 import tempfile
+from typing import TYPE_CHECKING
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from collections.abc import Iterable, Mapping
 from .colors import hex_rgba
+from .commands import AsepriteProcessError
 from .contracts import ContractModel, LayerGroupSpec, LayerPath, ToolOutput
-from .operations import invoke_operation
+from .operations import LuaBatch, LuaBatchRunner, read_result
+from .pixel_sample import ReviewSample
 from .results import EditReceipt
 from .state import get_configured_workspace_dir, prepare_filename
+
+if TYPE_CHECKING:
+    from .frame_review import EditReviewOutcome, PreparedFrameReview
 
 NATIVE_EXTENSIONS = {".ase", ".aseprite"}
 ASEPRITE_MAGIC = 0xA5E0
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class EditExecution:
     stdout: str
     layer_paths: list[list[str]]
     committed: bool
-    review_error: ToolError | None = None
+    inline_review: EditReviewOutcome | None = None
 
 
 class _NativeEdit(ContractModel):
@@ -134,7 +142,16 @@ def validate_native_project(filename: str | Path) -> None:
 
 
 @contextmanager
-def _stage_native_project(destination: Path):
+def _batch_directory(operation: str) -> Iterator[Path]:
+    try:
+        with tempfile.TemporaryDirectory(prefix="aseprite-operation-") as directory:
+            yield Path(directory)
+    except OSError as exc:
+        raise ToolError(f"Could not prepare Aseprite operation {operation}: {exc}") from exc
+
+
+@contextmanager
+def _stage_native_project(destination: Path) -> Iterator[Path]:
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".aseprite-edit-", dir=destination.parent) as staging:
@@ -145,40 +162,155 @@ def _stage_native_project(destination: Path):
 
 def _publish_native_project(staged: Path, destination: Path) -> None:
     if not staged.is_file():
-        raise ToolError("Aseprite exited successfully but saved no project")
+        raise ToolError("Aseprite saved no project")
     validate_native_project(staged)
     os.replace(staged, destination)
 
 
-async def _execute_edit_operation[T: _NativeEdit](
-    operation: str,
-    arguments: Mapping[str, object],
-    result_type: type[T],
-    filename: str | None,
-    output_filename: str | None,
-    review: Mapping[str, object] | None = None,
-) -> tuple[EditExecution, T]:
-    destination = Path(native_project_path(output_filename or filename))
-    with _stage_native_project(destination) as staged:
-        return await _apply_operation(operation, arguments, result_type, filename, staged, destination, review)
+class NativeEditRunner:
+    """Coordinate staged native edits, project publication, and inline frame review."""
+
+    def __init__(self, run_batch: LuaBatchRunner = LuaBatch.run) -> None:
+        self._run_batch = run_batch
+
+    async def _commit_batch[T: _NativeEdit](
+        self,
+        batch: LuaBatch,
+        result_type: type[T],
+        staged: Path,
+        destination: Path,
+    ) -> tuple[str, T, ReviewSample | None, Exception | None]:
+        has_review = batch.review is not None
+        process_error: AsepriteProcessError | None = None
+        try:
+            stdout = await self._run_batch(batch)
+        except AsepriteProcessError as exc:
+            if not has_review or not batch.result_path.is_file():
+                raise
+            process_error = exc
+            stdout = exc.stdout
+
+        with batch.open_results() as results:
+            edit = read_result(results, result_type, batch.operation, final=not has_review)
+            if edit.changed:
+                _publish_native_project(staged, destination)
+            if not has_review:
+                return stdout, edit, None, None
+
+            review_sample: ReviewSample | None = None
+            review_error: Exception | None = process_error
+            if review_error is None:
+                try:
+                    review_sample = read_result(results, ReviewSample, "sample_frame", final=True)
+                except (ToolError, OSError) as exc:
+                    review_error = exc
+        return stdout, edit, review_sample, review_error
+
+    async def _execute_with_staging[T: _NativeEdit](
+        self,
+        destination: Path,
+        operation: str,
+        result_type: type[T],
+        prepare_batch: Callable[[Path, Path, dict[str, object] | None], LuaBatch],
+        review: PreparedFrameReview | None,
+    ) -> tuple[EditExecution, T]:
+        with _batch_directory(operation) as batch_dir:
+            sample_dir: Path | None = None
+            review_args: dict[str, object] | None = None
+            if review is not None:
+                sample_dir = batch_dir / "review"
+                sample_dir.mkdir()
+                review_args = review.sample_arguments(sample_dir)
+
+            with _stage_native_project(destination) as staged:
+                batch = prepare_batch(batch_dir, staged, review_args)
+                stdout, edit, review_sample, review_error = await self._commit_batch(
+                    batch, result_type, staged, destination,
+                )
+
+            if review is None:
+                return EditExecution(stdout, edit.layer_paths, edit.changed), edit
+
+            assert sample_dir is not None
+            inline_review = review.finish_inline_review(
+                sample_dir, committed=edit.changed, sample=review_sample, error=review_error,
+            )
+            return EditExecution(stdout, edit.layer_paths, edit.changed, inline_review), edit
+
+    async def _execute_edit[T: _NativeEdit](
+        self,
+        operation: str,
+        arguments: Mapping[str, object],
+        result_type: type[T],
+        filename: str | None,
+        output_filename: str | None,
+        review: PreparedFrameReview | None,
+    ) -> tuple[EditExecution, T]:
+        target = output_filename or filename
+        if target is None:
+            raise ToolError(f"Operation {operation} requires a target project filename")
+        destination = Path(native_project_path(target))
+
+        def prepare(batch_dir: Path, staged: Path, review_args: dict[str, object] | None) -> LuaBatch:
+            return LuaBatch(batch_dir, operation, arguments, filename, project_output=staged, review=review_args)
+
+        return await self._execute_with_staging(destination, operation, result_type, prepare, review)
+
+    async def execute_edit_operation(
+        self,
+        operation: str,
+        arguments: Mapping[str, object],
+        filename: str | None = None,
+        *,
+        output_filename: str | None = None,
+        review: PreparedFrameReview | None = None,
+    ) -> EditExecution:
+        execution, _ = await self._execute_edit(operation, arguments, _NativeEdit, filename, output_filename, review)
+        return execution
+
+    async def execute_edit_with_data[T](
+        self,
+        operation: str,
+        arguments: Mapping[str, object],
+        result_type: type[T],
+        *,
+        filename: str | None = None,
+        output_filename: str | None = None,
+        review: PreparedFrameReview | None = None,
+    ) -> tuple[EditExecution, T]:
+        execution, edit = await self._execute_edit(
+            operation, arguments, _NativeEditWithData[result_type], filename, output_filename, review,
+        )
+        return execution, edit.data
+
+    async def execute_managed_script(
+        self,
+        script: str,
+        filename: str,
+        *,
+        review: PreparedFrameReview | None = None,
+    ) -> EditExecution:
+        """Run a user chunk on a working copy and publish the sprite opened for it."""
+        destination = Path(native_project_path(filename))
+
+        def prepare(batch_dir: Path, staged: Path, review_args: dict[str, object] | None) -> LuaBatch:
+            working_copy = staged.parent / "input" / staged.name
+            working_copy.parent.mkdir()
+            shutil.copyfile(destination, working_copy)
+            source = staged.parent / "user-script.lua"
+            source.write_text(script, encoding="utf-8", newline="\n")
+            return LuaBatch(
+                batch_dir, "run_managed_script", {"script": str(source)},
+                str(working_copy), project_output=staged, review=review_args,
+            )
+
+        execution, _ = await self._execute_with_staging(
+            destination, "run_managed_script", _NativeEdit, prepare, review,
+        )
+        return execution
 
 
-async def _apply_operation[T: _NativeEdit](
-    operation: str,
-    arguments: Mapping[str, object],
-    result_type: type[T],
-    filename: str | None,
-    staged: Path,
-    destination: Path,
-    review: Mapping[str, object] | None,
-) -> tuple[EditExecution, T]:
-    outcome = await invoke_operation(
-        operation, arguments, result_type, filename=filename, project_output=staged, review=review,
-    )
-    edit = outcome.value
-    if edit.changed:
-        _publish_native_project(staged, destination)
-    return EditExecution(outcome.stdout, edit.layer_paths, edit.changed, outcome.review_error), edit
+_default_runner = NativeEditRunner()
 
 
 async def execute_edit_operation(
@@ -187,10 +319,11 @@ async def execute_edit_operation(
     filename: str | None = None,
     *,
     output_filename: str | None = None,
-    review: Mapping[str, object] | None = None,
+    review: PreparedFrameReview | None = None,
 ) -> EditExecution:
-    execution, _ = await _execute_edit_operation(operation, arguments, _NativeEdit, filename, output_filename, review)
-    return execution
+    return await _default_runner.execute_edit_operation(
+        operation, arguments, filename, output_filename=output_filename, review=review,
+    )
 
 
 async def execute_edit_with_data[T](
@@ -200,26 +333,15 @@ async def execute_edit_with_data[T](
     *,
     filename: str | None = None,
     output_filename: str | None = None,
-    review: Mapping[str, object] | None = None,
+    review: PreparedFrameReview | None = None,
 ) -> tuple[EditExecution, T]:
-    execution, edit = await _execute_edit_operation(
-        operation, arguments, _NativeEditWithData[result_type], filename, output_filename, review,
+    return await _default_runner.execute_edit_with_data(
+        operation, arguments, result_type, filename=filename, output_filename=output_filename, review=review,
     )
-    return execution, edit.data
 
 
 async def execute_managed_script(
-    script: str, filename: str, *, review: Mapping[str, object] | None = None,
+    script: str, filename: str, *, review: PreparedFrameReview | None = None,
 ) -> EditExecution:
     """Run a user chunk on a working copy and publish the sprite opened for it."""
-    destination = Path(native_project_path(filename))
-    with _stage_native_project(destination) as staged:
-        working_copy = staged.parent / "input" / staged.name
-        working_copy.parent.mkdir()
-        shutil.copyfile(destination, working_copy)
-        source = staged.parent / "user-script.lua"
-        source.write_text(script, encoding="utf-8", newline="\n")
-        execution, _ = await _apply_operation(
-            "run_managed_script", {"script": str(source)}, _NativeEdit, str(working_copy), staged, destination, review,
-        )
-        return execution
+    return await _default_runner.execute_managed_script(script, filename, review=review)

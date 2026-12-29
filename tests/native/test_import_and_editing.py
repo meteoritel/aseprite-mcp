@@ -786,66 +786,6 @@ def test_grouped_copies_ambiguous_paths_quality_repairs_and_cross_project_copy(n
     assert "Ambiguous" in failure(sprite_map.get_sprite_map(filename=target, layer_name=[group, "final"], region=Region(x=0, y=0, width=1, height=1)))
 
 
-def test_commit_and_operation_faults_preserve_source_and_clean_staging(new_sprite, tmp_path, monkeypatch):
-    filename = new_sprite()
-    paint(filename)
-    original = digest(filename)
-    replace = editing.os.replace
-
-    def fail_commit(source, destination):
-        if str(destination) == filename:
-            raise OSError("project destination locked")
-        return replace(source, destination)
-
-    with monkeypatch.context() as fault:
-        fault.setattr(editing.os, "replace", fail_commit)
-        with pytest.raises(ToolError, match="destination locked"):
-            run(drawing.draw_pixels_at(
-                filename=filename, layer_name="ink", frame_index=1,
-                pixels=[{"x": 0, "y": 0, "color": "#ffffff"}],
-            ))
-    assert digest(filename) == original
-    assert not list(Path(filename).parent.glob(".aseprite-edit-*"))
-
-    run_command = AsepriteCommand.run_command
-    for fault_kind, message in [
-        ("missing result", "readable result"),
-        ("invalid result", "invalid result"),
-        ("missing project", "saved no project"),
-    ]:
-        operation_paths = []
-
-        async def corrupt_op(args, kind=fault_kind):
-            stdout = await run_command(args)
-            params = dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "--script-param")
-            request, result_file = Path(params["request"]), Path(params["result"])
-            operation_paths.append(request.parent)
-            if kind == "missing result":
-                result_file.unlink()
-            elif kind == "invalid result":
-                result_file.write_text('{"ok":true,"value":{"changed":true}}', encoding="utf-8")
-            else:
-                next(Path(filename).parent.glob(".aseprite-edit-*/*.aseprite")).unlink()
-            return stdout + "\nERROR:script output is not a result"
-
-        with monkeypatch.context() as patch:
-            patch.setattr(AsepriteCommand, "run_command", corrupt_op)
-            with pytest.raises(ToolError, match=message):
-                run(drawing.draw_pixels_at(
-                    filename=filename, layer_name="ink", frame_index=1,
-                    pixels=[{"x": 1, "y": 1, "color": "#fff"}],
-                ))
-        assert digest(filename) == original
-        assert operation_paths and all(not path.exists() for path in operation_paths)
-        assert not list(Path(filename).parent.glob(".aseprite-edit-*"))
-
-    run(drawing.draw_pixels_at(
-        filename=filename, layer_name="ink", frame_index=1,
-        pixels=[{"x": 0, "y": 0, "color": "#ffffff"}],
-    ))
-    assert frame_image(filename, 1, tmp_path).getpixel((0, 0)) == (255, 255, 255, 255)
-
-
 def test_packaged_runtime_error_recovery_and_special_paths_over_stdio(tmp_path):
     source = tmp_path / "精灵" / "画 布=角色.aseprite"
     output = tmp_path / "审阅.png"

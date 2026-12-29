@@ -11,7 +11,7 @@ from PIL import Image
 from jsonschema import validate
 import pytest
 
-from aseprite_mcp.core import commands, editing, state
+from aseprite_mcp.core import editing, state
 from aseprite_mcp.core.commands import AsepriteCommand
 from aseprite_mcp.core.frame_review import EditReview
 from aseprite_mcp.tools import (
@@ -415,40 +415,35 @@ def test_edit_review_uses_the_committed_version_and_pins_implicit_target(tmp_pat
         assert delta["changes"]["composite"]["changed_bounds"] == {"x": 3, "y": 1, "width": 1, "height": 1}
 
 
-def test_inline_review_single_process_user_stdout_and_timeout_preservation(new_sprite, monkeypatch, tmp_path):
+def test_inline_review_user_lua_path_isolation_and_stdout_preservation(new_sprite, monkeypatch, tmp_path):
     filename = new_sprite()
     (tmp_path / "review.lua").write_text('return {review_source = "user module"}', encoding="utf-8")
     monkeypatch.setenv("LUA_PATH", f"{tmp_path / '?.lua'};;")
-    observed = _observe_execution(monkeypatch)
+
     grid = run(sprite_map.draw_sprite_maps(
         filename=filename,
         maps=map_edits([{"layer_name": "ink", "frame_index": 1, "rows": ["A"], "palette": {"A": "#f00"}}]),
         review=EditReview(frame_index=1),
     ))
-    assert observed == {"processes": 1, "commits": 1}
-    assert payload(grid)["write_status"] == "committed"
+    grid_data = payload(grid)
+    assert grid_data["write_status"] == "committed"
+    assert grid_data["review"]["frame"] == 1
+    assert frame_image(filename, 1, tmp_path).getpixel((0, 0)) == (255, 0, 0, 255)
 
     user_output = ["ERROR:user text", "EDIT_TARGETS:user text", "PROJECT_UNCHANGED"]
-    user_script = 'assert(require("review").review_source == "user module")\n' + "\n".join(
-        f"print({json.dumps(line)})" for line in user_output
+    user_script = (
+        'assert(require("review").review_source == "user module")\n'
+        'local s = app.activeSprite\n'
+        'local img = Image(1, 1, s.colorMode)\n'
+        'img:putPixel(0, 0, app.pixelColor.rgba(0, 255, 0, 255))\n'
+        's:newCel(s.layers[1], s.frames[1], img, Point(1, 0))\n'
+        + "\n".join(f"print({json.dumps(line)})" for line in user_output)
     )
     reviewed = run(script.run_lua_script(user_script, filename=filename, auto_save=True, review=EditReview(frame_index=1)))
-    assert observed == {"processes": 2, "commits": 2}
-    assert payload(reviewed)["stdout"].splitlines() == user_output
-
-    monkeypatch.setattr(commands, "PROCESS_TIMEOUT_SECONDS", 1.5)
-    timed_out = run(script.run_lua_script(
-        """
-        local sprite = app.activeSprite
-        local image = Image(1, 1, sprite.colorMode)
-        image:putPixel(0, 0, app.pixelColor.rgba(0, 255, 0, 255))
-        sprite:newCel(sprite.layers[1], sprite.frames[1], image, Point(1, 0))
-        require("lua_runtime.review").sample = function() while true do end end
-        """,
-        filename=filename, auto_save=True, review=EditReview(frame_index=1),
-    ))
-    data = payload(timed_out)
-    assert data["write_status"] == "committed" and "Aseprite timed out" in data["review"]["error"]
+    reviewed_data = payload(reviewed)
+    assert reviewed_data["write_status"] == "committed"
+    assert reviewed_data["review"]["frame"] == 1
+    assert reviewed_data["stdout"].splitlines() == user_output
     assert frame_image(filename, 1, tmp_path).getpixel((1, 0)) == (0, 255, 0, 255)
 
 

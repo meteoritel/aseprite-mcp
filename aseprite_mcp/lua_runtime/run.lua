@@ -168,18 +168,19 @@ local function traceback(message)
     return debug.traceback(tostring(message), 2)
 end
 
-local function write_result(path, ok, value)
+local function write_record(path, mode, ok, value)
     local response = ok and {ok = true, value = value} or {ok = false, error = value}
-    local temp = path .. ".tmp"
-    local file = assert(io.open(temp, "wb"))
-    assert(file:write(json.encode(response)))
+    local file = assert(io.open(path, mode))
+    assert(file:write(json.encode(response), "\n"))
     assert(file:close())
-    assert(os.rename(temp, path))
 end
 
 local original = app.activeSprite
 local ok, value = xpcall(execute, traceback)
-write_result(paths.result, ok, value)
+-- Keep a complete first record even if sampling is interrupted mid-write.
+local temp = paths.result .. ".tmp"
+write_record(temp, "wb", ok, value)
+assert(os.rename(temp, paths.result))
 
 if ok and request.review then
     local function sample()
@@ -190,5 +191,5 @@ if ok and request.review then
         return require("lua_runtime.review").sample(sprite, request.review)
     end
     local sampled, review = xpcall(sample, traceback)
-    write_result(app.fs.joinPath(request.review.directory, "review.json"), sampled, review)
+    write_record(paths.result, "ab", sampled, review)
 end

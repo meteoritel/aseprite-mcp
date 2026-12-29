@@ -26,7 +26,7 @@ flowchart LR
 
 ## 批处理协议
 
-Python 把操作名和参数写入每次调用独有的临时请求文件。Aseprite 通过 `--script-param` 接收运行时目录和请求、结果文件路径。Lua 入口按显式操作表加载模块，将成功结果或带 Lua 源位置的错误写入 JSON。Python 校验结果形状与所需产物，调用结束时清理临时文件。进程适配器处理启动、诊断输出、超时和取消。直接 CLI 导出使用 Aseprite 的批处理参数，用户自行保存的 Lua 按原文执行并返回 stdout。
+Python 把操作名和参数写入每次调用独有的临时请求文件。Aseprite 通过 `--script-param` 接收运行时目录和请求、结果文件路径。Lua 入口按显式操作表加载模块，将成功结果或带 Lua 源位置的错误写入按行分隔的 JSON 结果文件（`results.jsonl`）。主结果先写入临时文件并原子重命名落盘，请求内联审阅时再向同一结果文件追加审阅记录。Python 顺序读取并校验每条记录与所需产物，调用结束时清理临时文件。进程适配器处理启动、诊断输出、超时和取消。直接 CLI 导出使用 Aseprite 的批处理参数，用户自行保存的 Lua 按原文执行并返回 stdout。
 
 单点读回在结果中携带 RGBA 值。矩形和独立 cel 使用逐行排列的原始 RGBA 文件，帧审阅的可见合成使用 PNG。Python 校验采样区域及文件内容，在该数据上生成字符图、差异、预览和会话快照。 [像素读回](../aseprite_mcp/lua_runtime/pixels.lua) · [帧采样](../aseprite_mcp/lua_runtime/review.lua)
 
@@ -42,10 +42,10 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 ## 编辑与审阅
 
-- [原生编辑](../aseprite_mcp/core/editing.py) 在工作副本上执行，验证后发布。网格绘制按输入顺序应用补丁，仅在最终状态变化时保存。网格、几何、描边和投影可按命名切片转换坐标并裁切写入。
+- [原生编辑](../aseprite_mcp/core/editing.py) 统一编排暂存工作副本、原生批处理、主结果校验、原子发布与内联审阅。网格绘制按输入顺序应用补丁，仅在最终状态变化时保存。网格、几何、描边和投影可按命名切片转换坐标并裁切写入。
 - [时间轴](../aseprite_mcp/lua_runtime/timeline.lua) 按图层路径合并工程或映射源帧。合并时核对每帧可见合成。复制时只修改映射范围内的目标 cel。
 - [帧审阅](../aseprite_mcp/core/frame_review.py) 从原生批处理或外部栅格读取合成与所选 cel。[像素度量](../aseprite_mcp/core/pixel_metrics.py) 和会话快照使用原始样本。[预览布局](../aseprite_mcp/core/preview_render.py) 与 Minecraft 视图共享[背景和字体](../aseprite_mcp/core/sheets.py)，帧预览、联系表和 Minecraft 分页分别按各自的预算排版。
-- 网格编辑与托管 Lua 可在同一批处理中采样暂存结果。Python 在确认发布状态后生成审阅回执。提交后预览失败时保留写入结果，按回执提示单独重试审阅。
+- 网格编辑与 `auto_save=True` 的托管 Lua 在同一批处理事务中先落盘主结果并采样暂存工程；Python 校验并原子发布工程后锁定写入状态，再读取采样记录并渲染预览。提交后审阅或预览失败时保留写入结果，返回 `ReviewFailure` 并按回执提示单独重试审阅。`run_lua_script` 在 `auto_save=False` 时保留原始脚本执行，按执行前后磁盘摘要报告状态。
 
 ## Minecraft 与静态交付
 
