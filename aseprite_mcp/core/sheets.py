@@ -1,7 +1,7 @@
 """Shared preview backgrounds, label fonts and bounded comparison sheets."""
 
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Annotated
 
@@ -105,6 +105,7 @@ class SheetText:
     font: ImageFont.FreeTypeFont
     face: TrueTypeFont | None
     characters: set[str]
+    _widths: dict[str, int] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @classmethod
     def load(cls, name: str | None, scale: float, labels: Sequence[str] = ()) -> "SheetText":
@@ -141,7 +142,9 @@ class SheetText:
         return sum(self.font.getmetrics()) + PAD
 
     def width(self, text: str) -> int:
-        return round(self.font.getlength(text)) + 2 * PAD
+        if text not in self._widths:
+            self._widths[text] = round(self.font.getlength(text)) + 2 * PAD
+        return self._widths[text]
 
     def draw(self, image: Image.Image, x: int, y: int, w: int, h: int, text: str) -> None:
         draw = ImageDraw.Draw(image)
@@ -150,10 +153,10 @@ class SheetText:
         needed = self.width(text)
         if needed > w:
             font = font.font_variant(size=max(10, int(font.size * (w - PAD) / needed)))
-        if font.getlength(text) > w - PAD:
-            while text and font.getlength(text + "...") > w - PAD:
-                text = text[:-1]
-            text += "..."
+            if font.getlength(text) > w - PAD:
+                while text and font.getlength(text + "...") > w - PAD:
+                    text = text[:-1]
+                text += "..."
         self.characters.update(text)
         draw.text((x + w // 2, y + h // 2), text, font=font, fill=CHROME_TEXT, anchor="mm")
 

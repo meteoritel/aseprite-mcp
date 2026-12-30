@@ -11,7 +11,7 @@ from aseprite_mcp.core.minecraft.custom_block import (
     ElementRotation, ModelElementSpec, TextureSlotBinding, build_uv_mappings, collect_model_diagnostics, plan_model,
 )
 from aseprite_mcp.core.minecraft.geometry import Rotation, automatic_uv, build_element_quads
-from aseprite_mcp.core.minecraft.render import OrthoCamera, render_quad_scene, texture_bytes
+from aseprite_mcp.core.minecraft.render import FACE_CAMERAS, OrthoCamera, render_quad_scene, texture_bytes
 from aseprite_mcp.core.minecraft.version import resolve_minecraft_version
 from aseprite_mcp.tools.export import export_minecraft_model
 from scripts.update_minecraft_versions import merge_release_versions
@@ -103,6 +103,25 @@ def test_thin_glass_and_transformed_face_geometry():
     assert cube.faces[0].cullface == "west"
     with pytest.raises(ToolError, match="rescale"):
         plan_model("1.21.11", None, [ModelElementSpec(rotation=ElementRotation(x=90, rescale=True))], None, "stretch")
+
+
+@pytest.mark.parametrize("direction,shade,factor", [
+    ("down", True, 0.5), ("east", True, 0.6), ("south", True, 0.8),
+    ("up", True, 1.0), ("south", False, 1.0),
+])
+def test_face_shading_preserves_channel_rounding_and_alpha(direction, shade, factor):
+    quad, = build_element_quads((0, 0, 0), (16, 16, 16), {direction: (0, 0, 16, 16)}, shade=shade)
+    ramp = Image.frombytes("L", (16, 16), bytes(range(256))).convert("RGBA")
+    ramp.putalpha(127)
+    image = render_quad_scene(
+        [], translucent_items=[(quad, texture_bytes(ramp))],
+        camera=OrthoCamera.from_angles(*FACE_CAMERAS[direction]), target=(8, 8, 8),
+        width=16, height=16, px_per_unit=1, alpha_cutoff=0.1, background=(0, 0, 0, 0),
+    )
+    expected = bytes(int(channel * factor + 0.5) for channel in range(256))
+    for band in "RGB":
+        assert image.getchannel(band).tobytes() == expected
+    assert image.getchannel("A").getextrema() == (127, 127)
 
 
 def test_translucent_sort_depth_cutout_and_shared_edges():

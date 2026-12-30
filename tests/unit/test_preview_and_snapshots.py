@@ -10,11 +10,26 @@ from aseprite_mcp.core import review_snapshots
 from aseprite_mcp.core.contracts import Region
 from aseprite_mcp.core.preview_render import PreviewBudgetError, plan_frame_preview
 from aseprite_mcp.core.review_snapshots import ReviewBaseline, ReviewSnapshots
-from aseprite_mcp.core.sheets import parse_backgrounds
+from aseprite_mcp.core.sheets import PAD, SheetText, parse_backgrounds
 from aseprite_mcp.tools import review
 from support import failure, payload, run
 
 pytestmark = pytest.mark.unit
+
+
+def test_sheet_label_width_survives_truncation_and_is_scoped_to_its_font():
+    label = "Front-Left (North)"
+    text = SheetText.load(None, 1)
+    width = text.width(label)
+    image = Image.new("RGBA", (width, text.height))
+    text.draw(image, 0, 0, 40, text.height, label)
+    assert "." in text.characters
+
+    text.draw(image, 0, 0, width, text.height, label)
+    assert set(label) <= text.characters
+    assert text.width(label) == width == round(text.font.getlength(label)) + 2 * PAD
+    larger = SheetText.load(None, 2)
+    assert larger.width(label) == round(larger.font.getlength(label)) + 2 * PAD > width
 
 
 def test_default_scale_keeps_wide_backgrounds_and_diagnostics_at_8x(tmp_path):

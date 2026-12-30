@@ -12,6 +12,7 @@ import pytest
 
 from aseprite_mcp.core.concurrency import path_locks, resource_locks
 from aseprite_mcp.core.contracts import Region
+from aseprite_mcp.core.minecraft import model_loader
 from aseprite_mcp.core.minecraft.custom_block import ModelElementSpec, TextureSlotBinding
 from aseprite_mcp.core.minecraft.model_loader import infer_resource_root, load_model_json_plan
 from aseprite_mcp.core.minecraft.model_project import build_model_canvas_request, plan_model_project
@@ -124,6 +125,40 @@ def test_model_loader_parent_inheritance_variable_chains_and_rectangular_uv_mapp
     assert (tmp_path / "pot_preview-uv.png").is_file()
     with Image.open(BytesIO(reviewed.pngs[-1])) as uv_sheet:
         assert uv_sheet.width > 0 and uv_sheet.height > 0
+
+
+def test_repeated_face_reference_is_resolved_once_per_model(tmp_path, monkeypatch):
+    parsed = []
+    parse = model_loader.parse_block_id
+
+    def record(resource):
+        parsed.append(resource)
+        return parse(resource)
+
+    monkeypatch.setattr(model_loader, "parse_block_id", record)
+    faces = {"north": {"texture": "#panel"}, "east": {"texture": " #panel "}}
+    for sprite in ("demo:block/wood", "demo:block/iron"):
+        model = _write_json(tmp_path / "panel.json", {
+            "textures": {"panel": "#surface", "surface": sprite},
+            "elements": [{"from": [0, 0, 0], "to": [16, 16, 16], "faces": faces}],
+        })
+        plan = _prepared(load_model_json_plan, str(model), minecraft_version="1.21.1")
+        assert plan.texture_references == {"surface": sprite}
+        assert plan.slot_aliases == {"panel": "surface"}
+
+    assert parsed == ["demo:block/wood", "demo:block/iron"]
+
+
+@pytest.mark.parametrize("invalid", [[], {}, "  ", None])
+def test_invalid_texture_reference_reports_the_face_before_lookup(tmp_path, invalid):
+    model = _write_json(tmp_path / "bad.json", {
+        "elements": [{"from": [0, 0, 0], "to": [16, 16, 16], "faces": {
+            "north": {"texture": "demo:block/wood"}, "south": {"texture": invalid},
+        }}],
+    })
+    with pytest.raises(ToolError) as exc:
+        _prepared(load_model_json_plan, str(model), minecraft_version="1.21.1")
+    assert str(exc.value) == "elements[0].faces.south.texture must be a non-empty string"
 
 
 def test_shared_sprite_binding_preserves_each_face_render_pass_and_json_index(tmp_path):

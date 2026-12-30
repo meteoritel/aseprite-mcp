@@ -1,8 +1,10 @@
 """Minecraft actual inputs, content-addressed caches and preview publication rules."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
+import threading
 
 from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image
@@ -63,6 +65,41 @@ def _plan(model_path: Path, version: str = "1.21.1"):
 
 def _paths(inputs) -> set[Path]:
     return {Path(item.path).resolve() for item in inputs}
+
+
+def test_cancel_during_model_render_discards_completed_pages(tmp_path, monkeypatch):
+    texture = _write_png(tmp_path / "glass.png", (28, 67, 120, 128))
+    target = tmp_path / "preview.png"
+    render = review.render_model_pages
+    release = threading.Event()
+    finished = threading.Event()
+
+    async def cancel_while_rendering():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        def held_render(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeout=5), "model rendering blocked the event loop"
+            pages = render(*args, **kwargs)
+            finished.set()
+            return pages
+
+        monkeypatch.setattr(review, "render_model_pages", held_render)
+        task = asyncio.create_task(review_minecraft_model(
+            filename=str(texture), panel_size=48, save_preview_to=str(target),
+        ))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    run(cancel_while_rendering())
+    assert finished.is_set()
+    assert not target.exists()
 
 
 def test_model_json_chain_and_sampled_pack_pngs_are_actual_inputs(tmp_path):

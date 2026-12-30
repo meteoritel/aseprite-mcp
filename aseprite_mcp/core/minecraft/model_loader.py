@@ -238,13 +238,10 @@ class _FaceTexture:
 
 
 def _resolve_texture_ref(
-    raw_ref: str,
+    value: str,
     merged_textures: dict[str, tuple[str, bool]],
     label: str,
 ) -> _FaceTexture:
-    if not isinstance(raw_ref, str) or not raw_ref.strip():
-        raise ToolError(f"{label}.texture must be a non-empty string")
-    value = raw_ref.strip()
     if not value.startswith("#"):
         # Literal sprite ID directly on a face; normalize slot name from leaf segment.
         sprite = _parse_resource_ref(value, context=f"{label}.texture")
@@ -406,6 +403,7 @@ def load_model_json_plan(
         )
 
     compiled_elements: list[ModelElement] = []
+    resolved_textures: dict[str, _FaceTexture] = {}
     slot_sprites: dict[str, ParsedBlockId | None] = {}
     owners: dict[ParsedBlockId, str] = {}
     aliases: dict[str, str] = {}
@@ -440,9 +438,14 @@ def load_model_json_plan(
             direction: FaceDirection = direction_key  # type: ignore[assignment]
             face_label = f"{label}.faces.{direction}"
 
-            texture = _resolve_texture_ref(
-                face_obj.get("texture"), merged_textures, face_label,
-            )
+            raw_ref = face_obj.get("texture")
+            if not isinstance(raw_ref, str) or not raw_ref.strip():
+                raise ToolError(f"{face_label}.texture must be a non-empty string")
+            ref = raw_ref.strip()
+            texture = resolved_textures.get(ref)
+            if texture is None:
+                texture = _resolve_texture_ref(ref, merged_textures, face_label)
+                resolved_textures[ref] = texture
 
             if "uv" in face_obj and face_obj["uv"] is not None:
                 uvs[direction] = _parse_json_uv(face_obj["uv"], face_label)

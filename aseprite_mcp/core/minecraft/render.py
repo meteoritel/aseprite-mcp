@@ -80,17 +80,24 @@ def texture_bytes(image: Image.Image) -> tuple[bytes, int, int]:
     return rgba.tobytes(), rgba.width, rgba.height
 
 
-def _face_shade_factor(normal: Vec3, shade: bool) -> float:
-    if not shade:
-        return 1.0
+def _shade_table(factor: float) -> bytes:
+    return bytes(int(channel * factor + 0.5) for channel in range(256))
+
+
+_BOTTOM_SHADE = _shade_table(0.5)
+_NORTH_SOUTH_SHADE = _shade_table(0.8)
+_EAST_WEST_SHADE = _shade_table(0.6)
+
+
+def _face_shade(normal: Vec3, shade: bool) -> bytes | None:
     nx, ny, nz = normal
-    if ny > 0.5:
-        return 1.0
+    if not shade or ny > 0.5:
+        return None
     if ny < -0.5:
-        return 0.5
+        return _BOTTOM_SHADE
     if abs(nz) >= abs(nx):
-        return 0.8
-    return 0.6
+        return _NORTH_SOUTH_SHADE
+    return _EAST_WEST_SHADE
 
 
 def translate_quad(quad: Quad, dx: float, dy: float, dz: float) -> Quad:
@@ -137,7 +144,7 @@ def _rasterize_triangle(
     tex_w: int,
     tex_h: int,
     alpha_cutoff_byte: int,
-    shade_factor: float,
+    shade: bytes | None,
     translucent: bool,
 ) -> None:
     x0, y0, z0, u0, v0 = p0
@@ -172,7 +179,6 @@ def _rasterize_triangle(
     edge0 = _edge_threshold(x2 - x1, y2 - y1)
     edge1 = _edge_threshold(x0 - x2, y0 - y2)
     edge2 = _edge_threshold(x1 - x0, y1 - y0)
-    apply_shade = shade_factor < 0.9999
     floor = math.floor
 
     for py in range(min_y, max_y + 1):
@@ -203,10 +209,10 @@ def _rasterize_triangle(
                         r = tex_bytes[tex_offset]
                         g = tex_bytes[tex_offset + 1]
                         b = tex_bytes[tex_offset + 2]
-                        if apply_shade:
-                            r = int(r * shade_factor + 0.5)
-                            g = int(g * shade_factor + 0.5)
-                            b = int(b * shade_factor + 0.5)
+                        if shade is not None:
+                            r = shade[r]
+                            g = shade[g]
+                            b = shade[b]
                         out_offset = idx * 4
                         if translucent:
                             _over(buf, out_offset, r, g, b, alpha)
@@ -255,7 +261,7 @@ def render_quad_scene(
         if nx * fx + ny * fy + nz * fz <= 1e-6:
             return
 
-        shade_factor = _face_shade_factor(quad.normal, quad.shade)
+        shade = _face_shade(quad.normal, quad.shade)
         projected: list[tuple[float, float, float, float, float]] = []
         for (vx, vy, vz), (u, v) in zip(quad.vertices, quad.uvs, strict=True):
             dx = vx - tx
@@ -270,7 +276,7 @@ def render_quad_scene(
             _rasterize_triangle(
                 buf, zbuf, width, height,
                 projected[0], projected[middle], projected[middle + 1],
-                tex_bytes, tex_w, tex_h, 1 if translucent else alpha_cutoff_byte, shade_factor, translucent,
+                tex_bytes, tex_w, tex_h, 1 if translucent else alpha_cutoff_byte, shade, translucent,
             )
 
     def depth(item: TexturedQuad) -> float:

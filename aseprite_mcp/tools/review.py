@@ -1,5 +1,6 @@
 """MCP entry points for frame and contact-sheet review."""
 
+from asyncio import to_thread
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -762,7 +763,9 @@ async def review_minecraft_model(
     inputs = list(source.inputs)
     if first_page is not None:
         check_paths(inputs, [first_page])
-    pages = render_model_pages(
+    # Keep publication in the cancellable request, not in the CPU-bound renderer.
+    pages = await to_thread(
+        render_model_pages,
         resolved.plan,
         source,
         views or [],
