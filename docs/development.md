@@ -26,13 +26,18 @@ uv run --locked aseprite-mcp
 
 发布的 Schema 内联展开模型，省去 `$defs` 和 `$ref`。输入顶层保持扁平，`LayerGroupSpec` 展示两层字段，运行时递归校验完整层级。`tools/list` 统一使用 `LISTED_OUTPUT_SCHEMA` 输出信封，详细输出契约通过 [`search_tools(detail="full")`](../aseprite_mcp/tool_discovery.py) 获取。
 
-[`AsepriteServer`](../aseprite_mcp/__init__.py) 将所有工具调用委托给 [`ToolDispatcher`](../aseprite_mcp/tool_dispatch.py)。直接调用未注册名称或误直调扩展名时返回顶层 JSON-RPC `-32602` 错误（误直调扩展名会提示改用 `call_tool`）。经 `call_tool` 调用扩展时，入口先校验外层 `(name, arguments)` 信封并依据目录的 `invocation` 规则解析目标扩展，再与核心工具共享同一执行管线（单次 `ContractTool` 校验、单次资源调度、单次结果转换与统一错误规范化）。已知工具（含 `call_tool` 外层信封）的预写参数校验失败（含未知字段、非有限数、Pydantic 校验与互斥规则）经 `ContractValidationError` 返回 `isError: true`，同时保留可读文本与 `structuredContent`（`write_status: "not_started"`、`stage: "validation"`、`tool` 与 `issues`）；预算类 `StructuredToolError`（质量读取、图层采样与预览预算）同样返回 `isError: true`、可读文本与结构化预算 `structuredContent`；其他业务错误与未预期异常统一以目标工具名输出 `isError: true` 结果，传给 `call_tool` 的未知扩展名或核心工具名返回归属 `call_tool` 的 `isError: true` 结果。
+[`AsepriteServer`](../aseprite_mcp/__init__.py) 将所有工具调用委托给 [`ToolDispatcher`](../aseprite_mcp/tool_dispatch.py)。直接调用未注册名称或误直调扩展名时返回顶层 JSON-RPC `-32602` 错误（误直调扩展名会提示改用 `call_tool`）。经 `call_tool` 调用扩展时，入口先校验外层 `(name, arguments)` 信封并依据目录的 `invocation` 规则解析目标扩展，再与核心工具共享同一执行管线（单次 `ContractTool` 校验、单次资源调度、单次结果转换与统一错误规范化）。
+
+- 已知工具及 `call_tool` 信封的参数错误由 `ContractValidationError` 返回 `isError: true`、可读文本与 `structuredContent`（`write_status: "not_started"`、`stage: "validation"`、`tool` 与 `issues`）。
+- 质量读取、图层采样和预览超限，以及[文件发布器](../aseprite_mcp/core/file_publication.py) 抛出的 `StructuredToolError`，保留可读文本与结构化载荷。`PublicationFailure.stage` 区分 `prepare`、`preflight`、`commit`、`confirm`；`write_status` 区分未安装任何目标的 `not_started`、已安装项全部恢复的 `restored`、需人工恢复的 `recovery_required`。检查 `target` 与 `files` 中各项的 `applied`、`restored`、`error` 和可用的 `backup`，不要把恢复失败归为参数错误或自动重放。
+- 其他业务错误和未预期异常按目标工具名返回 `isError: true`。通过 `call_tool` 传入未知扩展名或核心工具名时，错误归属 `call_tool`。
 
 ## 添加内置 Lua 操作
 
 1. 按行为选择 `lua_runtime` 中的模块，在 `run.lua` 显式登记操作名。复用图层定位、帧与 cel 操作、可见合成以及暂存保存。 [运行时入口](../aseprite_mcp/lua_runtime/run.lua)
-2. 在 Python 工具边界处理输入契约，传入结构化参数并声明结果类型。只读操作用 `run_operation`，原生编辑用 `execute_edit_operation`、`execute_edit_with_data` 或 `execute_managed_script`；需要内联审阅时直接传入 `PreparedFrameReview`。 [运行时调用](../aseprite_mcp/core/operations.py) · [原生发布](../aseprite_mcp/core/editing.py)
-3. Lua 操作返回业务值，失败时抛出错误；`run.lua` 将主结果与可选内联审阅结果顺序写入单通道 `results.jsonl`。编辑操作用 `project.save` 保存到入口提供的暂存路径，并返回本次编辑的图层路径。原生发布由 Python 完成。像素和预览使用调用方提供的临时文件路径。 [暂存保存](../aseprite_mcp/lua_runtime/project.lua) · [像素采样](../aseprite_mcp/lua_runtime/pixels.lua)
+2. 在 Python 边界解析入参并声明结果类型。只读操作用 `run_operation`；原生编辑用 `execute_edit_operation` 或 `execute_edit_with_data`。新建、另存或先读后改时，在首次判断覆盖许可或读取旧内容时绑定 `destination`，将实际来源作为 `inputs` 传入，不在提交前重取基线。托管脚本用 `execute_managed_script`，由执行器在复制前绑定版本。内联审阅传 `PreparedFrameReview`。 [运行时调用](../aseprite_mcp/core/operations.py) · [原生发布](../aseprite_mcp/core/editing.py)
+3. Lua 操作返回业务值，失败时抛出错误。局部像素写入复用 [cel 净差与写回](../aseprite_mcp/lua_runtime/cel_edit.lua)，按原始位置读取，仅限制写入范围。需要保存时用 [project.save](../aseprite_mcp/lua_runtime/project.lua) 写入入口提供的暂存路径，返回变更图层路径。[像素采样](../aseprite_mcp/lua_runtime/pixels.lua)与预览使用调用方提供的临时路径。
+4. `run.lua` 向同一 `results.jsonl` 依次写入主结果和可选审阅记录。主结果成功不等于发布成功；Python 校验暂存工程并按[文件条件](architecture.md#文件发布)发布，再处理审阅结果。已提交后的审阅失败只重试 `review_frame`。
 
 ## 验证
 

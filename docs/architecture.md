@@ -12,7 +12,7 @@ flowchart LR
     Lua -->|结果 JSON、RGBA 或 PNG| Core
     Lua --> Staging[暂存原生工程]
     Staging --> Core
-    Core -->|验证并原子发布| Project[原生工程]
+    Core -->|校验并按目标版本发布| Project[原生工程]
 ```
 
 ## 模块职责
@@ -26,7 +26,7 @@ flowchart LR
 
 ## 批处理协议
 
-Python 把操作名和参数写入每次调用独有的临时请求文件。Aseprite 通过 `--script-param` 接收运行时目录和请求、结果文件路径。Lua 入口按显式操作表加载模块，将成功结果或带 Lua 源位置的错误写入按行分隔的 JSON 结果文件（`results.jsonl`）。主结果先写入临时文件并原子重命名落盘，请求内联审阅时再向同一结果文件追加审阅记录。Python 顺序读取并校验每条记录与所需产物，调用结束时清理临时文件。进程适配器处理启动、诊断输出、超时和取消。直接 CLI 导出使用 Aseprite 的批处理参数，用户自行保存的 Lua 按原文执行并返回 stdout。
+Python 把操作名和参数写入每次调用独有的临时请求文件。Aseprite 通过 `--script-param` 接收运行时目录和请求、结果文件路径。Lua 入口按显式操作表加载模块，将成功结果或带 Lua 源位置的错误写入按行分隔的 JSON 结果文件（`results.jsonl`）。主结果先写入临时文件并原子重命名落盘，请求内联审阅时再向同一结果文件追加审阅记录。Python 顺序读取并校验每条记录与所需产物，调用结束时清理临时文件。进程适配器处理启动、诊断输出、超时和取消。Aseprite 批处理、CLI 自检和 Windows 终止清理子进程均使用 `stdin=DEVNULL`，不继承 MCP 输入流。直接 CLI 导出使用 Aseprite 的批处理参数，用户自行保存的 Lua 按原文执行并返回 stdout。
 
 单点读回在结果中携带 RGBA 值。矩形和独立 cel 使用逐行排列的原始 RGBA 文件，帧审阅的可见合成使用 PNG。Python 校验采样区域及文件内容，在该数据上生成字符图、差异、预览和会话快照。 [像素读回](../aseprite_mcp/lua_runtime/pixels.lua) · [帧采样](../aseprite_mcp/lua_runtime/review.lua)
 
@@ -38,15 +38,17 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 ## 工具调用
 
-[工具目录](../aseprite_mcp/tool_catalog.py) 分别声明实现模块、检索分类、参数互斥规则、资源策略与 `invocation` 调用规则（核心工具为 `direct`，扩展工具为 `call_tool`）。[服务入口](../aseprite_mcp/__init__.py) 将直接名称调用与 `call_tool` 扩展调用收敛到统一的 [执行分派](../aseprite_mcp/tool_dispatch.py) 模块：`AsepriteServer` 处理直接名称路由，`call_tool` 校验外层 `(name, arguments)` 信封并解析扩展名称，两条入口汇入同一执行管线，完成单次 [ContractTool](../aseprite_mcp/core/contracts.py) 入参校验、单次活动工程绑定与资源锁调度、单次结果转换（结构化内容、JSON 文本与可选 PNG）以及统一异常规范化。业务 `next` 策略归属各回执所有者，由薄 [workflow](../aseprite_mcp/core/workflow.py) 模块集中查验目录目标、按 `invocation` 为扩展工具包装 `call_tool` 并通过 `safe_next` 隔离引导构造异常，避免已提交写入因引导异常被改判为失败。参数校验失败与预算类 `StructuredToolError` 在 `isError: true` 回执中同时返回可读文本与 `structuredContent`，核心与扩展工具统一归属到目标工具名。初始化指令提供 Skill 入口。
+[工具目录](../aseprite_mcp/tool_catalog.py) 分别声明实现模块、检索分类、参数互斥规则、资源策略与 `invocation` 调用规则（核心工具为 `direct`，扩展工具为 `call_tool`）。[服务入口](../aseprite_mcp/__init__.py) 将直接名称调用与 `call_tool` 扩展调用收敛到统一的 [执行分派](../aseprite_mcp/tool_dispatch.py) 模块：`AsepriteServer` 处理直接名称路由，`call_tool` 校验外层 `(name, arguments)` 信封并解析扩展名称，两条入口汇入同一执行管线，完成单次 [ContractTool](../aseprite_mcp/core/contracts.py) 入参校验、单次活动工程绑定与资源锁调度、单次结果转换（结构化内容、JSON 文本与可选 PNG）以及统一异常规范化。业务 `next` 策略归属各回执所有者，由薄 [workflow](../aseprite_mcp/core/workflow.py) 模块集中查验目录目标、按 `invocation` 为扩展工具包装 `call_tool` 并通过 `safe_next` 隔离引导构造异常，避免已提交写入因引导异常被改判为失败。参数校验失败、预算超限和发布器报告的结构化失败均在 `isError: true` 回执中同时返回可读文本与 `structuredContent`，核心与扩展工具统一归属到目标工具名。初始化指令提供 Skill 入口。
 
 ## 编辑与审阅
 
-- [原生编辑](../aseprite_mcp/core/editing.py) 统一编排暂存工作副本、原生批处理、主结果校验、原子发布与内联审阅。网格绘制按输入顺序应用补丁，仅在最终状态变化时保存。网格、几何、描边和投影可按命名切片转换坐标并裁切写入。
+- [原生编辑](../aseprite_mcp/core/editing.py) 在打开或复制工程前绑定目标版本。先采样再编辑的操作从首次读取沿用该版本。Python 校验主结果和暂存工程头，再将有变化的工程交给[文件发布器](../aseprite_mcp/core/file_publication.py)。
+- [局部编辑](../aseprite_mcp/lua_runtime/cel_edit.lua) 按图层路径和帧号合并净差。画布与命名切片只限制写入，不裁掉原始 cel。只读采样不创建或解链；写回只隔离有净变化的关联帧。扩图取原存储与最终可见新增点的最小包围矩形，整批通过尺寸和面积检查后才写入。
+- [网格补丁](../aseprite_mcp/lua_runtime/sprite_maps.lua) 按请求顺序计算逐步回执，首次有效写入决定创建顺序。只有像素净差、真实层或 cel 创建、有序 RGBA 色板变化才触发保存。同步色板只改首段；[原生保存](../aseprite_mcp/lua_runtime/project.lua) 仅在后续帧色板缩短且原生块未记录目标长度时补写带长度的色板块。
 - [时间轴](../aseprite_mcp/lua_runtime/timeline.lua) 按图层路径合并工程或映射源帧。合并时核对每帧可见合成。复制时只修改映射范围内的目标 cel。
 - [审阅预算规划](../aseprite_mcp/core/review_budget.py) 统一帧审阅采样像素上限、预览排版可行性、质量检查像素预算、对称轴校验与有界裁切建议。Lua 采样在分配图像与写文件前保留硬保护，预算超限时返回结构化 `budget_exceeded` 载荷，Python 侧映射为携带结构化载荷的 `SamplingBudgetError`、`QualityBudgetError` 或 `PreviewBudgetError`。
 - [帧审阅](../aseprite_mcp/core/frame_review.py) 从原生批处理或外部栅格读取合成与所选 cel。[像素度量](../aseprite_mcp/core/pixel_metrics.py) 和会话快照使用原始样本。[预览布局](../aseprite_mcp/core/preview_render.py) 与 Minecraft 视图共享[背景和字体](../aseprite_mcp/core/sheets.py)，帧预览、联系表和 Minecraft 分页分别按各自的预算排版。
-- 网格编辑与 `auto_save=True` 的托管 Lua 在同一批处理事务中先落盘主结果并采样暂存工程；Python 校验并原子发布工程后锁定写入状态，再读取采样记录并渲染预览。提交后审阅、采样预算或预览预算失败时保留写入结果，返回 `ReviewFailure`（按需附带 `preview_budget` 或 `sampling_budget`）并由回执侧引导单独重试 `review_frame`。`run_lua_script` 在 `auto_save=False` 时保留原始脚本执行，按执行前后磁盘摘要报告状态。
+- 网格编辑与 `auto_save=True` 的托管 Lua 在同一次批处理内先写主结果，再采样。Python 先确认工程提交状态，再处理审阅记录并用已确认的工程版本发布预览。提交后审阅失败保留写入结果，返回 `ReviewFailure`（按需附带 `preview_budget` 或 `sampling_budget`），只引导重试 `review_frame`。`auto_save=False` 的脚本可直接写盘，前后摘要只描述观测结果，不提供回滚。
 
 ## Minecraft 与静态交付
 
@@ -62,7 +64,15 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 `export_static_textures` 只计划 PNG。方块和植物可同时发布模型与方块状态。Minecraft 动画条用 `.png.mcmeta` 表达帧序与时长，GUI 切片用它记录九宫格边界。预演对所有目标和相邻元数据取读锁；实际交付对计划写入的文件取写锁，对保留的相邻元数据取读锁，检查静态 PNG 与动画元数据的冲突。
 
-发布模块持锁比较解析后的 JSON，并将 PNG 等价判断交给 [PNG 编码模块](../aseprite_mcp/core/png_encoding.py)。默认比较完整的解码 RGBA；仅当已有 PNG 为调色板模式且请求为 `auto` 或 `indexed` 时，候选图的全透明像素按索引编码规则归为透明黑。等价文件保留原字节。预演和未变更项仍检查强制索引的调色板容量。预演或实际交付有冲突时不暂存，仅对待写文件编码和[批量发布](../aseprite_mcp/core/file_publication.py)。发布失败时尝试恢复已替换的文件。
+[静态交付](../aseprite_mcp/core/static_delivery.py) 持锁比较 JSON 结构和 [PNG 解码像素](../aseprite_mcp/core/png_encoding.py)，从同一份字节取得版本。默认比较完整 RGBA；仅当已有 PNG 为调色板模式且请求为 `auto` 或 `indexed` 时，候选图的全透明像素归为透明黑。等价文件保留原字节。预演和等价项仍检查强制索引容量。预演或存在比较冲突时不暂存；实际发布只编码待写项，等价项及保留的旁文件（含预期缺失）仍参与复核。
+
+## 文件发布
+
+[文件发布器](../aseprite_mcp/core/file_publication.py) 用 `FileCondition` 记录路径、角色和首次观察到的版本，版本包含文件身份、长度、纳秒修改时间、权限位与内容摘要。缺失表示目标必须不存在。允许覆盖只授权替换已观察的版本。
+
+- 派生输出不得与实际输入或其他输出指向同一规范路径或同一文件，也不能把清单中的文件作为输出目录。可重复读取同一输入。比较使用解析后的规范路径及平台大小写规则，目标另按未解引用的路径检查，拒绝符号链接和非普通文件。
+- 在目标同卷暂存并验证旧文件备份，整组预检通过后逐项复核输入和目标。新增用硬链接独占创建，不支持时拒绝；覆盖用 `os.replace`。发布前记录暂存产物身份，安装后立即确认归属。
+- 失败时逆序处理已安装项，只恢复或移除仍匹配本次产物的目标。无法确认归属时保留现场，按项报告错误和仍可验证的备份位置。版本复核与替换、恢复或删除之间存在竞争窗口，多文件中间状态对其他进程可见。
 
 ## 会话与并发
 
@@ -70,8 +80,8 @@ sprite 包含画布、图层树和时间线。cel 是图层与帧交点的图像
 
 [工具目录](../aseprite_mcp/tool_catalog.py) 的 `resources` 指定入口加锁策略；`None` 表示由工具内部安排锁。导出、Minecraft 模型工程创建与更新、Minecraft 审阅使用内部调度，直接调用 Python 函数也会加锁。隐式工程在等待前[绑定](../aseprite_mcp/core/state.py)，显式来源需要切换活动工程时，`Reservation.source` 将切换推迟到准备成功。
 
-`resource_locks.prepare` 只允许重试只读准备。解析工程设置、模型 parent 链、资源包纹理或植物地面纹理时，先预留候选文件再检查其是否存在。新增锁不能立即取得或读锁需要升级时，释放本轮资源，按合并后的顺序重新获取并重读元数据。像素采样、底图导入、工程编辑和发布都在准备成功后执行，不随争用重放。
+`resource_locks.prepare` 只重试只读准备。不能立即取得新增锁或需要升级读锁时，释放资源并丢弃该轮版本，按合并后的顺序重新取锁和读取元数据。实际输入由解析和采样确定，包括工程、模型及父链、实际使用的 PNG 与地面纹理。缓存命中仍绑定来源版本；候选锁、内置地面和未来输出路径不代表读取。采样、渲染、Lua 编辑与发布不重放。
 
-[普通导出](../aseprite_mcp/tools/export.py) 在采样前锁定补全后缀的目标、配套清单和显式预览。只有批处理才能确定文件名的编号序列和分层 PNG 保留暂存结果，释放来源锁后按实际替换目标整批取写锁。[Minecraft 审阅](../aseprite_mcp/tools/review.py)同样分开输入采样与输出发布：渲染后确定所有持久页名，取得整批写锁再保存。
+[普通导出](../aseprite_mcp/tools/export.py) 和持久预览在生成前按补全后缀的最终路径绑定固定目标及配套文件。编号序列和分层 PNG 保留暂存结果与来源条件，释放来源锁后对实际输出整批取写锁。[Minecraft 审阅](../aseprite_mcp/tools/review.py) 复用已预留首图的条件，按渲染结果确定实际页名。动态目标从取得整组写锁并观察该路径时起受保护；未请求持久化的预览不发布到用户路径。
 
 [会话](../aseprite_mcp/core/session.py) 持有审阅快照和绑定到本机回环地址的 HTTP 预览服务。退出时关闭服务并清理临时预览，`save_preview_to` 指定的文件独立保存。
