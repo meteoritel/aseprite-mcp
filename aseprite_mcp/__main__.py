@@ -93,6 +93,7 @@ def _check_aseprite() -> CheckResult:
     try:
         completed = subprocess.run(
             [location.executable, "--version"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             encoding="utf-8",
             errors="replace",

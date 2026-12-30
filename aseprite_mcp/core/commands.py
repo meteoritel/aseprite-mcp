@@ -213,6 +213,7 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
         if process.returncode is None:
             killer = await asyncio.create_subprocess_exec(
                 "taskkill", "/PID", str(process.pid), "/T", "/F",
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
@@ -256,7 +257,8 @@ class AsepriteCommand:
                    if os.name == "nt" else {"start_new_session": True})
         try:
             process = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **options,
+                *cmd, stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **options,
             )
         except OSError as exc:
             raise ToolError(f"Could not start Aseprite: {exc}") from exc
