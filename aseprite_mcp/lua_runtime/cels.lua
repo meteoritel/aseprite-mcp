@@ -20,33 +20,25 @@ function cels.require_cel(sprite, layer, frame, create)
     return cel
 end
 
-function cels.normalize(sprite, cel)
-    if cel.position.x == 0 and cel.position.y == 0
-        and cel.image.width == sprite.width and cel.image.height == sprite.height then
-        return cel.image
+function cels.is_linked(cel)
+    local image_id = cel.image.id
+    for _, other in ipairs(cel.layer.cels) do
+        if other ~= cel and other.image.id == image_id then return true end
     end
-
-    local image = Image(sprite.width, sprite.height, sprite.colorMode)
-    image:drawImage(cel.image, cel.position)
-    cel.image = image
-    cel.position = Point(0, 0)
-    return cel.image
+    return false
 end
 
-function cels.unlink_for_edit(layer, cel)
-    local image_id = cel.image.id
-    for _, other in ipairs(layer.cels) do
-        if other ~= cel and other.image.id == image_id then
-            app.range:clear()
-            app.activeLayer = layer
-            app.activeFrame = cel.frame
-            app.command.UnlinkCel()
-            if cel.image.id == image_id then
-                error("Could not unlink the target cel before editing its pixels")
-            end
-            return
-        end
-    end
+function cels.replace_linked(cel, image, position)
+    -- cel.image changes every link, and UnlinkCel depends on a UI range unavailable in batch mode.
+    local layer, frame = cel.layer, cel.frame
+    local opacity, z_index = cel.opacity, cel.zIndex
+    local color, data = cel.color, cel.data
+    local replacement = layer.sprite:newCel(layer, frame, image, position)
+    replacement.opacity = opacity
+    replacement.zIndex = z_index
+    replacement.color = color
+    replacement.data = data
+    return replacement
 end
 
 return cels

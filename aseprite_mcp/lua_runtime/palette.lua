@@ -5,6 +5,17 @@ local project = require("lua_runtime.project")
 local palette = {}
 local pixels = app.pixelColor
 
+function palette.changed(sprite, colors)
+    local stored = sprite.palettes[1]
+    if not stored or #stored ~= #colors then return true end
+    for index, result in ipairs(colors) do
+        local old = stored:getColor(index - 1)
+        local red, green, blue, alpha = table.unpack(result)
+        if old.red ~= red or old.green ~= green or old.blue ~= blue or old.alpha ~= alpha then return true end
+    end
+    return false
+end
+
 function palette.set(sprite, colors)
     local stored = Palette(#colors)
     for index, rgba in ipairs(colors) do
@@ -77,9 +88,9 @@ local function remap_cel(cel, lookup, region, unlink)
         for x = x0, x1 do
             local replacement = remapped_value(image:getPixel(x, y), lookup)
             if replacement then
-                if unlink and count == 0 then
-                    cels.unlink_for_edit(cel.layer, cel)
-                    image = cel.image
+                if unlink and count == 0 and cels.is_linked(cel) then
+                    local replacement = cels.replace_linked(cel, image, cel.position)
+                    image = replacement.image
                 end
                 image:putPixel(x, y, replacement)
                 count = count + 1

@@ -1,48 +1,39 @@
-local layers = require("lua_runtime.layers")
-local cels = require("lua_runtime.cels")
-local project = require("lua_runtime.project")
+local cel_edits = require("lua_runtime.cel_edit")
 local drawing = {}
 
 local function draw_on_canvas_cel(args, output, paint)
-    local sprite = assert(app.activeSprite, "No active sprite")
-    local frame = cels.require_frame(sprite, args.frame_index)
-    local target
-    app.transaction(function()
-        target = layers.require_leaf(sprite, args.layer_name, args.create_if_missing)
-        app.activeLayer = target
-        app.activeFrame = frame
-        local cel = cels.require_cel(sprite, target, frame, args.create_if_missing)
-        paint(cels.normalize(sprite, cel))
-    end)
-    return project.save(sprite, output, {layers.path(target)})
+    local batch = cel_edits.batch(assert(app.activeSprite, "No active sprite"))
+    local state = batch:state(args.layer_name, args.frame_index, args.create_if_missing)
+    paint(state)
+    return batch:save(output)
 end
 
 function drawing.draw_pixels_at(args, output)
-    return draw_on_canvas_cel(args, output, function(image)
+    return draw_on_canvas_cel(args, output, function(state)
         for _, pixel in ipairs(args.pixels) do
-            image:putPixel(pixel.x, pixel.y, Color(table.unpack(pixel.rgba)))
+            state:put(pixel.x, pixel.y, app.pixelColor.rgba(table.unpack(pixel.rgba)))
         end
     end)
 end
 
-local function stroke(image, x, y, color, size)
+local function stroke(state, x, y, color, size)
     local radius = math.max(0, math.floor(size / 2))
     for dy = -radius, radius do
         for dx = -radius, radius do
-            image:putPixel(x + dx, y + dy, color)
+            state:put(x + dx, y + dy, color)
         end
     end
 end
 
 function drawing.draw_line_at(args, output)
-    return draw_on_canvas_cel(args, output, function(image)
+    return draw_on_canvas_cel(args, output, function(state)
         local x, y, end_x, end_y = args.x1, args.y1, args.x2, args.y2
-        local color = Color(table.unpack(args.rgba))
+        local color = app.pixelColor.rgba(table.unpack(args.rgba))
         local dx, dy = math.abs(end_x - x), -math.abs(end_y - y)
         local sx, sy = x < end_x and 1 or -1, y < end_y and 1 or -1
         local distance = dx + dy
         while true do
-            stroke(image, x, y, color, args.thickness)
+            stroke(state, x, y, color, args.thickness)
             if x == end_x and y == end_y then break end
 
             local next_distance = 2 * distance
@@ -59,8 +50,31 @@ function drawing.draw_line_at(args, output)
 end
 
 local function draw_with_tool(args, output, tool, points)
-    return draw_on_canvas_cel(args, output, function()
-        app.useTool({tool = tool, color = Color(table.unpack(args.rgba)), points = points})
+    return draw_on_canvas_cel(args, output, function(state)
+        -- useTool writes to the active document and may trim its cel to visible bounds.
+        local sprite = state.sprite
+        local scratch = Sprite(sprite.width, sprite.height, sprite.colorMode)
+        local ok, problem = pcall(function()
+            app.activeSprite = scratch
+            local layer = scratch.layers[1]
+            app.activeLayer = layer
+            app.activeFrame = scratch.frames[1]
+            if state.image then
+                local image = Image(sprite.width, sprite.height, sprite.colorMode)
+                image:drawImage(state.image, state.origin)
+                scratch:newCel(layer, 1, image)
+            end
+            app.useTool{tool = tool, color = Color(table.unpack(args.rgba)), points = points}
+            local painted = cel_edits.batch(scratch):state(layer.name, 1, true)
+            for y = 0, sprite.height - 1 do
+                for x = 0, sprite.width - 1 do
+                    state:put(x, y, painted:original(x, y))
+                end
+            end
+        end)
+        scratch:close()
+        app.activeSprite = sprite
+        if not ok then error(problem, 0) end
     end)
 end
 
@@ -88,7 +102,8 @@ local function interpolate_color(from, to, ratio)
 end
 
 function drawing.apply_gradient_rect(args, output)
-    return draw_on_canvas_cel(args, output, function(image)
+    return draw_on_canvas_cel(args, output, function(state)
+        local image = state.sprite
         local start, finish = args.color_start, args.color_end
         local span = (args.horizontal and args.width or args.height) - 1
         local top = math.max(args.y, 0)
@@ -99,7 +114,7 @@ function drawing.apply_gradient_rect(args, output)
             for x = left, right do
                 local offset = args.horizontal and (x - args.x) or (y - args.y)
                 local ratio = span > 0 and offset / span or 0
-                image:putPixel(x, y, Color(
+                state:put(x, y, app.pixelColor.rgba(
                     interpolate_color(start[1], finish[1], ratio),
                     interpolate_color(start[2], finish[2], ratio),
                     interpolate_color(start[3], finish[3], ratio),

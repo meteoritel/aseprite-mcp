@@ -1,7 +1,7 @@
 local cels = require("lua_runtime.cels")
+local cel_edits = require("lua_runtime.cel_edit")
 local layers = require("lua_runtime.layers")
 local composite = require("lua_runtime.composite")
-local project = require("lua_runtime.project")
 local pixels = {}
 local rgba = app.pixelColor
 
@@ -96,18 +96,13 @@ end
 
 function pixels.clean_isolated_pixels(args, output)
     local sprite = assert(app.activeSprite, "No active sprite")
-    local layer = pixels.require_rgb_layer(sprite, args.layer_name)
-    local cel = cels.require_cel(sprite, layer, cels.require_frame(sprite, args.frame_index), false)
-    app.transaction(function()
-        cels.unlink_for_edit(layer, cel)
-        local image, position = cel.image, cel.position
-        for _, replacement in ipairs(args.replacements) do
-            local x, y = replacement[1] - position.x, replacement[2] - position.y
-            assert(x >= 0 and y >= 0 and x < image.width and y < image.height, "Pixel is outside the target cel")
-            image:putPixel(x, y, rgba.rgba(table.unpack(replacement[3])))
-        end
-    end)
-    return project.save(sprite, output, {layers.path(layer)}, #args.replacements)
+    pixels.require_rgb_layer(sprite, args.layer_name)
+    local batch = cel_edits.batch(sprite)
+    local state = batch:state(args.layer_name, args.frame_index, false)
+    for _, replacement in ipairs(args.replacements) do
+        state:put(replacement[1], replacement[2], rgba.rgba(table.unpack(replacement[3])))
+    end
+    return batch:save(output, #args.replacements)
 end
 
 local function read_original_cel(sprite, args)

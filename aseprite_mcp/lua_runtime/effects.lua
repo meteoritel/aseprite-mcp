@@ -1,4 +1,5 @@
 local cels = require("lua_runtime.cels")
+local cel_edits = require("lua_runtime.cel_edit")
 local layers = require("lua_runtime.layers")
 local project = require("lua_runtime.project")
 local hsl = require("lua_runtime.hsl")
@@ -26,38 +27,43 @@ local function edit_cel(args, output, transform)
 end
 
 function effects.outline_cel(args, output)
-    return edit_cel(args, output, function(sprite, cel)
-        local image = cels.normalize(sprite, cel)
-        local original = image:clone()
-        local rect = args.slice_name and slices.require_bounded(sprite, args.slice_name).bounds
-        local excluded = 0
-        local red, green, blue = table.unpack(args.rgb)
-        local outline = rgba.rgba(red, green, blue, 255)
-        local notch = args.notch and rgba.rgba(table.unpack(args.notch))
+    local sprite = assert(app.activeSprite, "No active sprite")
+    local batch = cel_edits.batch(sprite)
+    local state = batch:state(args.layer_name, args.frame_index, false)
+    local rect = args.slice_name and slices.require_bounded(sprite, args.slice_name).bounds
+    local excluded = 0
+    local red, green, blue = table.unpack(args.rgb)
+    local outline = rgba.rgba(red, green, blue, 255)
+    local notch = args.notch and rgba.rgba(table.unpack(args.notch))
 
-        local function opaque(x, y)
-            return x >= 0 and y >= 0 and x < original.width and y < original.height
-                and (not rect or slices.contains_pixel(rect, x, y)) and rgba.rgbaA(original:getPixel(x, y)) > 0
-        end
-        for y = 0, image.height - 1 do
-            for x = 0, image.width - 1 do
-                if not opaque(x, y) then
-                    local neighbors = (opaque(x - 1, y) and 1 or 0) + (opaque(x + 1, y) and 1 or 0)
-                        + (opaque(x, y - 1) and 1 or 0) + (opaque(x, y + 1) and 1 or 0)
-                    local adjacent = neighbors > 0 or (args.include_diagonals and (
-                        opaque(x - 1, y - 1) or opaque(x + 1, y - 1) or opaque(x - 1, y + 1) or opaque(x + 1, y + 1)))
-                    if adjacent then
-                        if rect and not slices.contains_pixel(rect, x, y) then
-                            excluded = excluded + 1
-                        else
-                            image:putPixel(x, y, neighbors == 3 and notch or outline)
-                        end
-                    end
+    local function opaque(x, y)
+        return cel_edits.in_canvas(sprite, x, y) and (not rect or slices.contains_pixel(rect, x, y))
+            and rgba.rgbaA(state:original(x, y)) > 0
+    end
+
+    local left, top = 0, 0
+    local right, bottom = sprite.width - 1, sprite.height - 1
+    if rect then
+        left, top = math.max(0, rect.x - 1), math.max(0, rect.y - 1)
+        right = math.min(right, rect.x + rect.width)
+        bottom = math.min(bottom, rect.y + rect.height)
+    end
+    for y = top, bottom do
+        for x = left, right do
+            if not opaque(x, y) then
+                local neighbors = (opaque(x - 1, y) and 1 or 0) + (opaque(x + 1, y) and 1 or 0)
+                    + (opaque(x, y - 1) and 1 or 0) + (opaque(x, y + 1) and 1 or 0)
+                local adjacent = neighbors > 0 or (args.include_diagonals and (
+                    opaque(x - 1, y - 1) or opaque(x + 1, y - 1) or opaque(x - 1, y + 1) or opaque(x + 1, y + 1)))
+                if adjacent and rect and not slices.contains_pixel(rect, x, y) then
+                    excluded = excluded + 1
+                elseif adjacent then
+                    state:put(x, y, neighbors == 3 and notch or outline)
                 end
             end
         end
-        return excluded
-    end)
+    end
+    return batch:save(output, excluded)
 end
 
 function effects.drop_shadow(args, output)
@@ -108,6 +114,14 @@ function effects.drop_shadow(args, output)
         end
     end
 
+    if rect and shadow then
+        local batch = cel_edits.batch(sprite)
+        local state = batch:state(args.shadow_layer, args.frame_index, true)
+        state:clear(rect)
+        if written then state:blend(image, left, top) end
+        return batch:save(output, excluded)
+    end
+
     app.transaction(function()
         if not shadow then
             shadow = layers.require_leaf(sprite, args.shadow_layer, true)
@@ -115,14 +129,8 @@ function effects.drop_shadow(args, output)
             shadow.stackIndex = source.stackIndex
         end
         local previous = shadow:cel(frame)
-        if previous and rect then
-            local existing = cels.normalize(sprite, previous)
-            existing:clear(rect)
-            if written then existing:drawImage(image, Point(left, top)) end
-        else
-            if previous then sprite:deleteCel(previous) end
-            if written then sprite:newCel(shadow, frame, image, Point(left, top)) end
-        end
+        if previous then sprite:deleteCel(previous) end
+        if written then sprite:newCel(shadow, frame, image, Point(left, top)) end
     end)
     return project.save(sprite, output, {layers.path(shadow)}, excluded)
 end
@@ -169,16 +177,20 @@ function effects.adjust_hsl(args, output)
     end)
 end
 
-local function dither_region(image, args, paint)
+local function dither_region(args, output, paint)
+    local sprite = assert(app.activeSprite, "No active sprite")
+    local batch = cel_edits.batch(sprite)
+    local state = batch:state(args.layer_name, args.frame_index, args.create_if_missing)
     local left, top = math.max(0, args.x), math.max(0, args.y)
-    local right = math.min(image.width, args.x + args.width)
-    local bottom = math.min(image.height, args.y + args.height)
+    local right = math.min(sprite.width, args.x + args.width)
+    local bottom = math.min(sprite.height, args.y + args.height)
     for y = top, bottom - 1 do
         for x = left, right - 1 do
             local threshold = (bayer[(y % 4) + 1][(x % 4) + 1] + 0.5) / 16
-            paint(x, y, threshold)
+            paint(state, x, y, threshold)
         end
     end
+    return batch:save(output)
 end
 
 local function opaque_color(rgb)
@@ -188,37 +200,27 @@ end
 function effects.apply_dither_gradient(args, output)
     local start, finish = opaque_color(args.start), opaque_color(args.finish)
     local span = args.horizontal and args.width or args.height
-    return edit_cel(args, output, function(sprite, cel)
-        local image = cels.normalize(sprite, cel)
-        dither_region(image, args, function(x, y, threshold)
-            local offset = args.horizontal and x - args.x or y - args.y
-            local fraction = offset / math.max(1, span - 1)
-            image:putPixel(x, y, fraction >= threshold and finish or start)
-        end)
+    return dither_region(args, output, function(state, x, y, threshold)
+        local offset = args.horizontal and x - args.x or y - args.y
+        local fraction = offset / math.max(1, span - 1)
+        state:put(x, y, fraction >= threshold and finish or start)
     end)
 end
 
 function effects.apply_dither_pattern(args, output)
     local first, second = opaque_color(args.first), opaque_color(args.second)
-    return edit_cel(args, output, function(sprite, cel)
-        local image = cels.normalize(sprite, cel)
-        dither_region(image, args, function(x, y, threshold)
-            image:putPixel(x, y, args.density > threshold and second or first)
-        end)
+    return dither_region(args, output, function(state, x, y, threshold)
+        state:put(x, y, args.density > threshold and second or first)
     end)
 end
 
 function effects.draw_dither_detail(args, output)
     local red, green, blue = table.unpack(args.rgb)
-    return edit_cel(args, output, function(sprite, cel)
-        if cel.layer.isTilemap then error("Dither detail requires an image layer") end
-        local image = cels.normalize(sprite, cel)
-        dither_region(image, args, function(x, y, threshold)
-            local alpha = rgba.rgbaA(image:getPixel(x, y))
-            if alpha > 0 and args.density > threshold then
-                image:putPixel(x, y, rgba.rgba(red, green, blue, alpha))
-            end
-        end)
+    return dither_region(args, output, function(state, x, y, threshold)
+        local alpha = rgba.rgbaA(state:get(x, y))
+        if alpha > 0 and args.density > threshold then
+            state:put(x, y, rgba.rgba(red, green, blue, alpha))
+        end
     end)
 end
 

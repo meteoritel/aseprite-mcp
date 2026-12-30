@@ -169,7 +169,7 @@ class SpriteMapPatchResult(ContractModel):
     identical_pixels: int
     changed_pixels: int
     changed_bounds: ChangedBounds | None = None
-    structural_changes: list[Literal["created_layer", "created_cel", "normalized_cel"]]
+    structural_changes: list[Literal["created_layer", "created_cel"]]
 
 
 class SpriteMapResult(ContractModel):

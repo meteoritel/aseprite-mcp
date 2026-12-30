@@ -94,7 +94,7 @@ async def draw_sprite_maps(
 
     Args:
         filename: Project (defaults to active). Explicit targets become active on success, including unchanged batches.
-        maps: Ordered edits on existing frames. Each map needs frame_index unless shared. New layers follow first occurrence.
+        maps: Ordered edits on existing frames. Each map needs frame_index unless shared. New layers follow first effective write.
         frame_index: Shared 1-based frame, required unless every map has its own. Per-map values override it.
         palette: Shared mapping for maps without their own palette.
         sync_palette: Save used palette colors into the project palette (default False).

@@ -1,18 +1,11 @@
-local cels = require("lua_runtime.cels")
-local layers = require("lua_runtime.layers")
-local project = require("lua_runtime.project")
+local cel_edits = require("lua_runtime.cel_edit")
 local patch = {}
 
 local function stamp(sprite, args, output, source)
-    local frame = cels.require_frame(sprite, args.frame_index)
-    local target
-    app.transaction(function()
-        target = layers.require_leaf(sprite, args.layer_name, args.create_if_missing)
-        local cel = cels.require_cel(sprite, target, frame, args.create_if_missing)
-        local image = cels.normalize(sprite, cel)
-        image:drawImage(source, Point(args.x, args.y), 255, BlendMode.NORMAL)
-    end)
-    return project.save(sprite, output, {layers.path(target)})
+    local batch = cel_edits.batch(sprite)
+    local state = batch:state(args.layer_name, args.frame_index, args.create_if_missing)
+    state:blend(source, args.x, args.y)
+    return batch:save(output)
 end
 
 function patch.stamp_ui_patch(args, output)
