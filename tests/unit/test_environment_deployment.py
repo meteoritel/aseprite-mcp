@@ -2,13 +2,16 @@
 
 import os
 from pathlib import Path
+import subprocess
 import sys
+from unittest.mock import Mock
 
 from mcp.server.mcpserver.exceptions import ToolError
 import pytest
 
 from aseprite_mcp.__main__ import main
 from aseprite_mcp.core import commands, state
+from support import verify_aseprite_binary
 
 pytestmark = pytest.mark.unit
 
@@ -95,9 +98,18 @@ def test_dotenv_loader_preserves_existing_process_environment(tmp_path, monkeypa
         os.environ.pop("ASEPRITE_TEST_ONLY_DOTENV", None)
 
 
-def test_cli_check_passes_with_runnable_binary_and_writable_workspace(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("ASEPRITE_PATH", sys.executable)
+@pytest.mark.parametrize("version", ["Aseprite 1.3", "Aseprite 1.10.2-x64", "Aseprite 1.x-dev"])
+def test_cli_check_requires_isolated_batch_receipt(version, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    editor = tmp_path / "editor.exe"
+    editor.touch()
+    monkeypatch.setenv("ASEPRITE_PATH", os.path.join(".", editor.name))
     monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(tmp_path))
+    check = Mock(side_effect=[
+        subprocess.CompletedProcess([], 0, "", version),
+        subprocess.CompletedProcess([], 0, "aseprite-mcp: ok\n", ""),
+    ])
+    monkeypatch.setattr(subprocess, "run", check)
 
     exit_code = main(["check"])
     output = capsys.readouterr().out
@@ -105,8 +117,60 @@ def test_cli_check_passes_with_runnable_binary_and_writable_workspace(tmp_path, 
     assert "[OK] python:" in output
     assert "[OK] dependencies:" in output
     assert "[OK] assets:" in output
-    assert "[OK] aseprite:" in output
+    assert f"[OK] aseprite: {version} - {editor} (env)" in output
     assert "[OK] workspace:" in output
+
+    identify, batch = check.call_args_list
+    assert identify.args[0] == [str(editor), "--version"]
+    command = batch.args[0]
+    assert command[:-1] == [str(editor), "--batch", "--script-param", "probe=aseprite-mcp", "--script"]
+    assert Path(command[-1]).is_file()
+    for invocation in (identify, batch):
+        options = invocation.kwargs
+        assert options["stdin"] == subprocess.DEVNULL
+        assert options["capture_output"]
+        assert options["timeout"] > 0
+        assert Path(options["cwd"]) != tmp_path
+        assert not Path(options["cwd"]).exists()
+
+
+@pytest.mark.parametrize(("response", "reason"), [
+    (subprocess.CompletedProcess([], 0, "Python 3.13.0", ""), "wrong product"),
+    (subprocess.CompletedProcess([], 0, "Aseprite 1.2.40", ""), "unsupported version"),
+    (subprocess.CompletedProcess([], 0, "Aseprite unknown", ""), "inconclusive"),
+    (subprocess.CompletedProcess([], 0, "", ""), "inconclusive"),
+    (subprocess.CompletedProcess([], 1, "Aseprite 1.3", ""), "--version exited with code 1"),
+    (OSError("cannot execute"), "launch failed"),
+    (subprocess.TimeoutExpired("--version", 15), "inconclusive: --version timed out"),
+])
+def test_unverified_binary_never_runs_a_script(response, reason, monkeypatch):
+    check = Mock(side_effect=[response])
+    monkeypatch.setattr(subprocess, "run", check)
+    with pytest.raises(pytest.fail.Exception) as failure:
+        verify_aseprite_binary(sys.executable)
+    assert reason in str(failure.value)
+    assert f"{sys.executable} (arg)" in str(failure.value)
+    check.assert_called_once()
+
+
+@pytest.mark.parametrize(("response", "reason"), [
+    (subprocess.CompletedProcess([], 0, "aseprite-mcp: missing JSON encode/decode", ""),
+     "missing capability: JSON encode/decode"),
+    (subprocess.CompletedProcess([], 0, "", ""), "inconclusive"),
+    (subprocess.CompletedProcess([], 1, "aseprite-mcp: ok", ""), "inconclusive"),
+    (subprocess.TimeoutExpired("--batch", 15), "inconclusive: --batch timed out"),
+])
+def test_cli_and_native_fixture_reject_unverified_batch(response, reason, monkeypatch, capsys):
+    monkeypatch.setenv("ASEPRITE_PATH", sys.executable)
+    version = subprocess.CompletedProcess([], 0, "Aseprite 1.x-dev", "")
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=[version, response, version, response]))
+
+    assert main(["check"]) == 1
+    diagnostic = f"{sys.executable} (env): {reason}"
+    assert f"[FAIL] aseprite: {diagnostic}" in capsys.readouterr().out
+    with pytest.raises(pytest.fail.Exception) as failure:
+        verify_aseprite_binary()
+    assert diagnostic in str(failure.value)
 
 
 def test_cli_check_reports_missing_aseprite_and_missing_workspace(tmp_path, monkeypatch, capsys):

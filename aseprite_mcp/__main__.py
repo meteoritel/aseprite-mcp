@@ -8,15 +8,15 @@ from dataclasses import dataclass
 from importlib import import_module
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import __version__, create_server
-from .core.commands import env_var_source, resolve_aseprite_executable
+from .core.commands import env_var_source
 from .core.instructions import load_instructions
+from .core.preflight import probe_aseprite
 from .core.state import (
     LEGACY_WORKSPACE_ENV_VAR,
     WORKSPACE_ENV_VAR,
@@ -36,7 +36,7 @@ class CheckResult:
 def _check_python() -> CheckResult:
     version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     ok = sys.version_info >= (3, 13)
-    detail = f"{version} ({sys.executable})" if ok else f"{version} (< 3.13 required; use uv)"
+    detail = f"{version} ({sys.executable})" if ok else f"{version} (Python >= 3.13 required; use uv)"
     return CheckResult("python", ok, detail)
 
 
@@ -61,6 +61,7 @@ def _check_package_assets() -> CheckResult:
 
     required = (
         package_root / "lua_runtime" / "run.lua",
+        package_root / "lua_runtime" / "preflight.lua",
         package_root / "core" / "minecraft" / "versions.json",
     )
     missing = [str(path) for path in required if not path.is_file()]
@@ -71,47 +72,13 @@ def _check_package_assets() -> CheckResult:
 
 def _check_aseprite() -> CheckResult:
     try:
-        location = resolve_aseprite_executable()
+        editor = probe_aseprite()
     except ToolError as exc:
         return CheckResult("aseprite", False, str(exc))
-
-    if location.executable is None:
-        if location.configured is not None:
-            return CheckResult(
-                "aseprite",
-                False,
-                f"ASEPRITE_PATH={location.configured!r} (from {location.source}) not found. "
-                "Update client env or repo .env (on Windows, avoid double quotes around backslash paths).",
-            )
-        return CheckResult(
-            "aseprite",
-            False,
-            "not found in PATH or standard install locations. "
-            "Set ASEPRITE_PATH in your MCP client config or copy sample.env to .env.",
-        )
-
-    try:
-        completed = subprocess.run(
-            [location.executable, "--version"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return CheckResult("aseprite", False, f"could not execute {location.executable!r} ({location.source}): {exc}")
-
-    output = (completed.stdout + completed.stderr).strip().splitlines()
-    version_line = output[0].strip() if output else "(no version output)"
-    if completed.returncode != 0:
-        return CheckResult(
-            "aseprite",
-            False,
-            f"exited with code {completed.returncode} ({location.executable}, {location.source}): {version_line}",
-        )
-    return CheckResult("aseprite", True, f"{version_line} — {location.executable} ({location.source})")
+    return CheckResult(
+        "aseprite", True,
+        f"{editor.version} - {editor.executable} ({editor.source}); script parameters, JSON, pixel read/write OK",
+    )
 
 
 def _check_workspace() -> CheckResult:

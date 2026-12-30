@@ -109,6 +109,19 @@ class AsepriteLocation:
     source: str
     configured: str | None = None
 
+    def require_executable(self) -> str:
+        if self.executable is not None:
+            return self.executable
+        if self.configured is not None:
+            raise ToolError(
+                f"{ASEPRITE_PATH_ENV_VAR}={self.configured!r} (from {self.source}) was not found. "
+                "Verify the path in your MCP client config or repo .env."
+            )
+        raise ToolError(
+            "executable not found in PATH or standard install locations. "
+            "Set ASEPRITE_PATH in your MCP client config or repo .env, or add Aseprite to PATH."
+        )
+
 
 def resolve_aseprite_executable(configured: str | None = None) -> AsepriteLocation:
     """Resolve Aseprite executable: explicit arg/env/.env > PATH > standard install paths."""
@@ -127,14 +140,14 @@ def resolve_aseprite_executable(configured: str | None = None) -> AsepriteLocati
             source = "missing"
 
     if raw is not None:
-        validate_env_path(ASEPRITE_PATH_ENV_VAR, raw)
+        validate_env_path(f"{ASEPRITE_PATH_ENV_VAR} (from {source})", raw)
         expanded = os.path.expanduser(raw)
         resolved = shutil.which(expanded)
         if resolved is None:
             path = Path(expanded)
             if path.is_dir():
                 raise ToolError(
-                    f"{ASEPRITE_PATH_ENV_VAR} points to a directory ({expanded!r}); "
+                    f"{ASEPRITE_PATH_ENV_VAR} points to a directory ({expanded!r}, from {source}); "
                     "specify the Aseprite executable file instead."
                 )
             if path.is_file():
@@ -239,20 +252,10 @@ class AsepriteCommand:
     @staticmethod
     async def _run_command_unbounded(args: list[str]) -> str:
         try:
-            location = resolve_aseprite_executable()
+            executable = resolve_aseprite_executable().require_executable()
         except ToolError as exc:
             raise ToolError(f"Could not start Aseprite: {exc}") from exc
-        if location.executable is None:
-            if location.configured is not None:
-                raise ToolError(
-                    f"Could not start Aseprite: {ASEPRITE_PATH_ENV_VAR}={location.configured!r} was not found. "
-                    "Verify the path in your MCP client config or repo .env."
-                )
-            raise ToolError(
-                "Could not start Aseprite: executable not found in PATH or standard install locations. "
-                "Set ASEPRITE_PATH in your MCP client config or repo .env, or add Aseprite to PATH."
-            )
-        cmd = [location.executable, *args]
+        cmd = [executable, *args]
         options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                    if os.name == "nt" else {"start_new_session": True})
         try:

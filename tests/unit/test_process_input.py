@@ -8,30 +8,23 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from aseprite_mcp import __main__ as cli
 from aseprite_mcp.core import commands
 from support import run
 
 pytestmark = pytest.mark.unit
 
 
-def test_batch_and_check_never_inherit_protocol_input(monkeypatch):
+def test_batch_never_inherits_protocol_input(monkeypatch):
     location = commands.AsepriteLocation("editor", "fixture")
     monkeypatch.setattr(commands, "resolve_aseprite_executable", lambda: location)
-    monkeypatch.setattr(cli, "resolve_aseprite_executable", lambda: location)
     streams = SimpleNamespace(read=AsyncMock(return_value=b""))
     process = SimpleNamespace(stdout=streams, stderr=streams, wait=AsyncMock(), returncode=0)
     spawn = AsyncMock(return_value=process)
-    check = Mock(return_value=subprocess.CompletedProcess([], 0, "Aseprite 1.3", ""))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(subprocess, "run", check)
 
     run(commands.AsepriteCommand.run_command(["--batch"]))
-    assert cli._check_aseprite().ok
     assert spawn.call_args.kwargs["stdin"] == subprocess.DEVNULL
     assert spawn.call_args.kwargs["stdout"] == spawn.call_args.kwargs["stderr"] == subprocess.PIPE
-    assert check.call_args.kwargs["stdin"] == subprocess.DEVNULL
-    assert check.call_args.kwargs["capture_output"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="taskkill is Windows-only")

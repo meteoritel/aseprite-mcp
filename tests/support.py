@@ -24,6 +24,7 @@ from pydantic import TypeAdapter
 
 from aseprite_mcp.core.commands import resolve_aseprite_executable
 from aseprite_mcp.core.contracts import BatchSpriteMapEdit, LayerGroupSpec, SpriteLayerRule
+from aseprite_mcp.core.preflight import probe_aseprite
 
 map_edits = TypeAdapter(list[BatchSpriteMapEdit]).validate_python
 layer_groups = TypeAdapter(list[LayerGroupSpec]).validate_python
@@ -53,55 +54,12 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).digest()
 
 
-def _aseprite_executable(configured: str | None = None) -> str:
-    location = resolve_aseprite_executable(configured)
-    if location.executable is None:
-        return configured if configured is not None else os.getenv("ASEPRITE_PATH", "aseprite")
-    return location.executable
-
-
 def verify_aseprite_binary(configured: str | None = None) -> str:
-    """Resolve and verify a runnable Aseprite binary, failing pytest explicitly if unavailable."""
+    """Fail native tests with the same diagnostic as the CLI check."""
     try:
-        location = resolve_aseprite_executable(configured)
+        return probe_aseprite(configured).executable
     except ToolError as exc:
-        pytest.fail(
-            f"Native Aseprite tests require a working Aseprite binary: {exc}",
-            pytrace=False,
-        )
-
-    resolved = location.executable
-    if not resolved:
-        if location.configured is not None:
-            detail = f"ASEPRITE_PATH={location.configured!r} not found"
-        else:
-            detail = "not found in PATH or standard install locations"
-        pytest.fail(
-            f"Native Aseprite tests require a working Aseprite binary ({detail}). "
-            "Set ASEPRITE_PATH in environment or repo .env, or add aseprite to PATH.",
-            pytrace=False,
-        )
-    try:
-        completed = subprocess.run(
-            [resolved, "--version"],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
-        )
-    except OSError as exc:
-        pytest.fail(
-            f"Native Aseprite tests could not execute ASEPRITE_PATH={resolved!r}: {exc}",
-            pytrace=False,
-        )
-    if completed.returncode != 0:
-        detail = (completed.stdout + completed.stderr).strip()
-        pytest.fail(
-            f"Native Aseprite binary exited with code {completed.returncode} (ASEPRITE_PATH={resolved!r}): {detail}",
-            pytrace=False,
-        )
-    return resolved
+        pytest.fail(f"Native Aseprite tests require a working Aseprite binary: {exc}", pytrace=False)
 
 
 def frame_image(filename, frame_index, directory):
@@ -109,7 +67,7 @@ def frame_image(filename, frame_index, directory):
     with tempfile.TemporaryDirectory(dir=directory) as staging:
         output = Path(staging) / "frame.png"
         result = subprocess.run(
-            [_aseprite_executable(), "--batch", str(filename),
+            [resolve_aseprite_executable().require_executable(), "--batch", str(filename),
              "--frame-range", f"{frame_index - 1},{frame_index - 1}",
              "--save-as", str(output)],
             capture_output=True, encoding="utf-8", errors="replace", timeout=30,
@@ -127,7 +85,7 @@ def render_gif_frames_cli(filename, directory) -> list[Image.Image]:
     with tempfile.TemporaryDirectory(dir=directory) as staging:
         output = Path(staging) / "frame.png"
         result = subprocess.run(
-            [_aseprite_executable(), "--batch", str(filename), "--save-as", str(output)],
+            [resolve_aseprite_executable().require_executable(), "--batch", str(filename), "--save-as", str(output)],
             capture_output=True, encoding="utf-8", errors="replace", timeout=30,
             **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
         )
