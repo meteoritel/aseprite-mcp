@@ -1,6 +1,7 @@
 """Full-cube template layouts, texture ownership and visible group sampling."""
 
 from dataclasses import dataclass
+import io
 from itertools import islice
 from pathlib import Path
 import tempfile
@@ -11,6 +12,7 @@ from PIL import Image
 
 from ..contracts import ContractModel, Region
 from ..editing import NATIVE_EXTENSIONS
+from ..file_publication import FileCondition
 from ..operations import run_operation
 from ..pixel_metrics import Coordinate
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
@@ -113,9 +115,9 @@ class BlockSource:
                 seen[pixels] = name
 
 
-def square_png(filename: str) -> Image.Image:
+def _square_png_bytes(content: bytes) -> Image.Image:
     try:
-        with Image.open(filename) as raw:
+        with Image.open(io.BytesIO(content)) as raw:
             if raw.format != "PNG" or raw.width != raw.height or raw.n_frames != 1:
                 raise ToolError("Expected a single square PNG")
             check_region_budget(Region(width=raw.width, height=raw.height), MAX_REGION_PIXELS)
@@ -124,15 +126,15 @@ def square_png(filename: str) -> Image.Image:
         raise ToolError(f"Cannot read square PNG: {exc}") from exc
 
 
-async def load_block(filename: str, template: BlockTemplate | None, *, allow_png: bool = False) -> BlockSource:
-    suffix = Path(filename).suffix.lower()
-    if allow_png and suffix == ".png":
+async def load_block(project: FileCondition, template: BlockTemplate | None, *, png: bytes | None = None) -> BlockSource:
+    filename = str(project.path)
+    if png is not None:
         if template not in (None, "cube_all"):
             raise ToolError("External PNG review requires cube_all")
-        image = square_png(filename)
+        image = _square_png_bytes(png)
         source = BlockSource(filename, "png", "cube_all", image.width, {"all": image}, [])
     else:
-        if suffix not in NATIVE_EXTENSIONS:
+        if project.path.suffix.lower() not in NATIVE_EXTENSIONS:
             raise ToolError("Expected a native .aseprite or .ase block project")
         candidates = [template] if template is not None else list(TEMPLATES)
         layouts = [
@@ -147,8 +149,10 @@ async def load_block(filename: str, template: BlockTemplate | None, *, allow_png
             )
             images = {}
             for slot in TEMPLATES[snapshot.template].origins:
-                with Image.open(Path(directory) / f"{slot}.png") as png:
-                    images[slot] = png.convert("RGBA")
-            source = BlockSource(filename, "native", snapshot.template, snapshot.size, images, snapshot.diagnostics)
+                with Image.open(Path(directory) / f"{slot}.png") as tile:
+                    images[slot] = tile.convert("RGBA")
+            source = BlockSource(
+                filename, "native", snapshot.template, snapshot.size, images, snapshot.diagnostics,
+            )
     source.inspect_pixels()
     return source

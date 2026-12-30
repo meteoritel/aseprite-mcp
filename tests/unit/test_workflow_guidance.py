@@ -70,8 +70,8 @@ def test_safe_next_degrades_to_empty_list_without_failing_committed_write(tmp_pa
     project = tmp_path / "committed.aseprite"
     original_payload = b"before"
     updated_payload = b"after-commit"
-    project.write_bytes(struct.pack("<IH", 6 + len(original_payload), editing.ASEPRITE_MAGIC) + original_payload)
-    updated_bytes = struct.pack("<IH", 6 + len(updated_payload), editing.ASEPRITE_MAGIC) + updated_payload
+    project.write_bytes(struct.pack("<I4H", 12 + len(original_payload), editing.ASEPRITE_MAGIC, 1, 2, 3) + original_payload)
+    updated_bytes = struct.pack("<I4H", 12 + len(updated_payload), editing.ASEPRITE_MAGIC, 1, 2, 3) + updated_payload
 
     async def fake_batch(batch: LuaBatch) -> str:
         assert batch.project_output is not None

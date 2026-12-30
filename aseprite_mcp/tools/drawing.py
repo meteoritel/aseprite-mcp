@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field
@@ -5,6 +6,7 @@ from pydantic import Field
 from ..core.colors import hex_rgba
 from ..core.contracts import FrameIndex, HexColor, LayerRef, NonEmptyStr, NonnegativeInt, Pixels, PositiveInt, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation
+from ..core.file_publication import existing_target, input_file
 from ..core.geometry import GeometryOperation, apply_geometry
 from ..core.results import ClippedEditReceipt, EditReceipt
 from ..core.state import prepare_filename
@@ -318,11 +320,16 @@ async def draw_nine_slice_panel(
         create_if_missing: Create a missing top-level target layer and cel (default True)
     """
     target_file = prepare_filename(filename)
+    destination = existing_target(Path(target_file))
     template_file = prepare_filename(source_filename, anchor=False) if source_filename else target_file
+    inputs = ()
+    if Path(template_file) != destination.path:
+        inputs = (input_file(Path(template_file), "source_filename"),)
     source_img, center = await sample_nine_slice_template(template_file, slice_name, source_frame, source_layer)
     rendered = render_nine_slice_image(source_img, center, width, height, fill_mode=fill_mode)
     execution = await stamp_rgba_patch(
         target_file, layer_name, frame_index, x, y, rendered, create_if_missing=create_if_missing,
+        destination=destination, inputs=inputs,
     )
     return edit_output(
         f"9-slice panel '{slice_name}' ({fill_mode}) drawn at ({x},{y}) {width}x{height} on '{layer_name}' frame {frame_index} in {target_file}",

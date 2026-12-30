@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+import io
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,7 @@ from PIL import Image, ImageDraw, UnidentifiedImageError
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..concurrency import Reservation
+from ..file_publication import FileCondition, read_file
 from .plant import (
     GroundBlock,
     LoadedPlantSource,
@@ -53,6 +55,7 @@ VIEW_CAMERAS: dict[PlantView, OrthoCamera] = {
 class GroundTextures:
     top: Image.Image
     side: Image.Image
+    inputs: tuple[FileCondition, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,11 +154,12 @@ def _builtin_ground_textures(kind: GroundBlock) -> GroundTextures:
     return GroundTextures(top=dirt, side=dirt)
 
 
-def _open_ground_png(path: Path) -> Image.Image:
+def _open_ground_png(path: Path, role: str) -> tuple[FileCondition, Image.Image]:
+    condition, content = read_file(path, role)
     try:
-        with Image.open(path) as loaded:
+        with Image.open(io.BytesIO(content)) as loaded:
             loaded.load()
-            return loaded.convert("RGBA")
+            return condition, loaded.convert("RGBA")
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise ToolError(f"Could not read ground texture '{path}': {exc}") from exc
 
@@ -214,8 +218,11 @@ def load_ground_textures(kind: GroundBlock, files: tuple[Path, Path] | None) -> 
     if files is None:
         return _builtin_ground_textures(kind)
     top_path, side_path = files
-    top = _open_ground_png(top_path)
-    return GroundTextures(top=top, side=top if side_path == top_path else _open_ground_png(side_path))
+    top_condition, top = _open_ground_png(top_path, f"ground[{kind}].top")
+    if side_path.resolve() == top_path.resolve():
+        return GroundTextures(top=top, side=top, inputs=(top_condition,))
+    side_condition, side = _open_ground_png(side_path, f"ground[{kind}].side")
+    return GroundTextures(top=top, side=side, inputs=(top_condition, side_condition))
 
 
 def resolve_ground_kind(ground: PlantGround, model: PlantModel) -> GroundBlock | None:

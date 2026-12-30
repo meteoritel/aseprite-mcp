@@ -18,7 +18,9 @@ from ..core.contracts import (
 )
 from ..core.concurrency import Reservation, path_locks, resource_locks
 from ..core.sheets import LabelScale, SheetText, parse_backgrounds
-from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
+from ..core.file_publication import (
+    FileCondition, FileReplacement, check_paths, input_file, observe_target, publish_files, read_file,
+)
 from ..core.frame_review import (
     DiagnosticViews, FrameReview, FrameReviewOptions, FrameReviewSnapshot, GridMode, PreviewMode, ReviewBackgrounds, ReviewLayers,
     frame_review_steps, prepare_frame_review, publish_preview, render_frame_review, resolve_save_preview_path,
@@ -62,7 +64,7 @@ from ..core.preview_render import (
 )
 from ..core.region_read import MAX_REGION_PIXELS
 from ..core.session import Session
-from ..core.state import get_review_directory, prepare_filename, resolve_filename
+from ..core.state import get_review_directory, prepare_filename, preview_png_path, resolve_filename
 from ..core.workflow import next_step, safe_next
 
 
@@ -111,31 +113,54 @@ class _SavedSheet(ContractModel):
     height: int
 
 
+def _reserve_first_page(locks: Reservation, path: Path | None) -> FileCondition | None:
+    if path is None:
+        return None
+    locks.reserve(writes=[path])
+    return observe_target(path, "save_preview_to[page 1]")
+
+
+def _review_texture(filename: str) -> tuple[FileCondition, bytes | None]:
+    if is_png_path(filename):
+        return read_file(Path(filename), "filename")
+    return input_file(Path(filename), "filename"), None
+
+
 async def _publish_sheets(
-    source: str, images: list[Image.Image], destinations: list[Path | None],
+    images: list[Image.Image], destinations: list[Path | None], inputs: list[FileCondition],
+    first_page: FileCondition | None,
 ) -> tuple[list[_SavedSheet], list[bytes]]:
-    targets = [p for p in destinations if p is not None]
-    require_distinct_paths([Path(source), *targets])
+    targets = [path for path in destinations if path is not None]
     async with resource_locks.acquire(path_locks(writes=targets)):
+        conditions: list[FileCondition | None] = []
+        for page, path in enumerate(destinations, start=1):
+            if path is None:
+                conditions.append(None)
+            elif first_page is not None and path == first_page.path:
+                conditions.append(first_page)
+            else:
+                conditions.append(observe_target(path, f"save_preview_to[page {page}]"))
+        outputs = [condition for condition in conditions if condition is not None]
+        check_paths(inputs, outputs)
         review_dir = Path(get_review_directory())
         session_paths = []
         previews = []
         png_bytes = []
         replacements = []
         try:
-            for image, destination in zip(images, destinations, strict=True):
+            for image, destination, condition in zip(images, destinations, conditions, strict=True):
                 session_png = review_dir / f"minecraft-{uuid.uuid4().hex}.png"
                 session_paths.append(session_png)
                 image.save(session_png)
-                if destination is not None:
-                    replacements.append(FileReplacement(session_png, destination))
+                if condition is not None:
+                    replacements.append(FileReplacement(session_png, condition))
                 png_bytes.append(session_png.read_bytes())
                 previews.append(_SavedSheet(
                     preview_png=str(session_png), saved_preview_png=str(destination) if destination else None,
                     width=image.width, height=image.height,
                 ))
             if replacements:
-                publish_files(replacements)
+                publish_files(replacements, inputs=inputs)
         except BaseException:
             for path in session_paths:
                 path.unlink(missing_ok=True)
@@ -507,25 +532,33 @@ async def review_minecraft_plant(
     if cluster_frame_index is not None and not cluster:
         raise ToolError("cluster_frame_index requires cluster=true")
 
-    save_target = resolve_save_preview_path(save_preview_to)
+    save_target = (
+        preview_png_path(prepare_filename(save_preview_to, must_exist=False, anchor=False))
+        if save_preview_to else None
+    )
     kinds = {model.name: resolve_ground_kind(ground, model) for model in models}
 
     async def prepare(locks: Reservation):
         path = locks.source(filename, anchor=not is_png_path(filename))
+        first_page = _reserve_first_page(locks, save_target)
         root = _resolve_resource_root(locks, resource_root)
         files = {
             kind: resolve_ground_files(locks, kind, root) if root is not None else None
             for kind in dict.fromkeys(kinds.values()) if kind is not None
         }
-        return path, files
+        return path, files, first_page
 
-    async with resource_locks.prepare(prepare) as (resolved_filename, files):
+    async with resource_locks.prepare(prepare) as (resolved_filename, files, first_page):
+        project, png = _review_texture(resolved_filename)
         textures = {kind: load_ground_textures(kind, paths) for kind, paths in files.items()}
         ground_by_model = {name: textures[kind] if kind is not None else None for name, kind in kinds.items()}
         source = await load_plant_source(
-            resolved_filename, frame_index=frame_index, tag_name=tag_name,
+            project, png=png, frame_index=frame_index, tag_name=tag_name,
             age_ranges=age_ranges, growth_property=growth_property,
         )
+        inputs = [project]
+        for texture in textures.values():
+            inputs.extend(texture.inputs)
 
     selected_views = (
         list[PlantView](views)
@@ -561,7 +594,7 @@ async def review_minecraft_plant(
         minecraft_version=resolved_version.version,
     )
     save_paths = _plant_save_targets(save_target, pages)
-    saved, png_bytes = await _publish_sheets(resolved_filename, [page.image for page in pages], save_paths)
+    saved, png_bytes = await _publish_sheets([page.image for page in pages], save_paths, inputs, first_page)
     previews = [
         PlantPreviewArtifact(
             **artifact.model_dump(), kind=page.kind, page=page.page, views=list(page.views),
@@ -712,13 +745,23 @@ async def review_minecraft_model(
         uv_mode=uv_mode, minecraft_version=minecraft_version, front_facing=front_facing,
     )
     parsed = parse_backgrounds(backgrounds or ["checker"])
-    target = resolve_save_preview_path(save_preview_to)
+    target = (
+        preview_png_path(prepare_filename(save_preview_to, must_exist=False, anchor=False))
+        if save_preview_to else None
+    )
 
     async def prepare(locks: Reservation):
-        return await resolve_model_input(locks, filename, request, textures)
+        first_page = _reserve_first_page(locks, target)
+        resolved = await resolve_model_input(locks, filename, request, textures)
+        if first_page is not None:
+            check_paths(resolved.inputs, [first_page])
+        return resolved, first_page
 
-    async with resource_locks.prepare(prepare) as resolved:
+    async with resource_locks.prepare(prepare) as (resolved, first_page):
         source = await load_model(resolved)
+    inputs = list(source.inputs)
+    if first_page is not None:
+        check_paths(inputs, [first_page])
     pages = render_model_pages(
         resolved.plan,
         source,
@@ -746,7 +789,7 @@ async def review_minecraft_model(
             suffix = f"-page{number}"
         destinations.append(target.with_name(f"{target.stem}{suffix}{target.suffix}") if suffix else target)
 
-    saved, pngs = await _publish_sheets(source.report.filename, [page.image for page in pages], destinations)
+    saved, pngs = await _publish_sheets([page.image for page in pages], destinations, inputs, first_page)
     previews = [
         ModelPreviewArtifact(
             **artifact.model_dump(), kind=page.kind, views=page.views, cell_size=page.cell_size, panels=page.panels,
@@ -809,13 +852,21 @@ async def review_minecraft_block(
     parsed = parse_backgrounds(backgrounds or ["dark"])
     text = SheetText.load(label_font, label_scale)
     version = resolve_minecraft_version(minecraft_version, feature="block")
-    target = resolve_save_preview_path(save_preview_to)
+    target = (
+        preview_png_path(prepare_filename(save_preview_to, must_exist=False, anchor=False))
+        if save_preview_to else None
+    )
 
     async def prepare(locks: Reservation):
-        return locks.source(filename, anchor=not is_png_path(filename))
+        source = locks.source(filename, anchor=not is_png_path(filename))
+        return source, _reserve_first_page(locks, target)
 
-    async with resource_locks.prepare(prepare) as source:
-        block = await load_block(source, template, allow_png=True)
+    async with resource_locks.prepare(prepare) as (source, first_page):
+        project, png = _review_texture(source)
+        inputs = [project]
+        if first_page is not None:
+            check_paths(inputs, [first_page])
+        block = await load_block(project, template, png=png)
     walls = wall_modes or []
     selected = views or []
     if "mixed" in walls and not {"front", "side"} <= block.images.keys():
@@ -853,7 +904,7 @@ async def review_minecraft_block(
                 destination = target.with_name(f"{target.stem}{suffix}{target.suffix}")
             destinations.append(destination)
 
-    saved, pngs = await _publish_sheets(source, [p.image for p, _, _ in pages], destinations)
+    saved, pngs = await _publish_sheets([p.image for p, _, _ in pages], destinations, inputs, first_page)
     previews = [
         BlockPreviewArtifact(**artifact.model_dump(), kind=page.kind, page=number, slots=page.slots,
                              views=page.views, scale=page.scale, background=background)
@@ -985,6 +1036,15 @@ def _check_sheet_source(size: tuple[int, int], path: str) -> None:
         raise ToolError(f"Contact sheet source exceeds the read budget. Use a smaller source: {path}")
 
 
+def _sheet_input_conditions(targets: list[_SheetTarget], filenames: list[str] | None) -> list[FileCondition]:
+    if filenames is not None:
+        return [
+            input_file(Path(target.source), f"filenames[{index}]")
+            for index, target in enumerate(targets)
+        ]
+    return [input_file(Path(targets[0].source), "filename")]
+
+
 async def _sheet_images(targets: list[_SheetTarget], staging: Path, files: ExitStack) -> list[Image.Image]:
     """Keep sources open for layout measurement. Batch all native samples in one process."""
     first = targets[0]
@@ -1079,8 +1139,9 @@ async def review_contact_sheet(
     titles = measure_sheet_titles(originals, label_font, automatic=labels is None)
     parsed_bgs = parse_backgrounds(backgrounds)
     save_target = resolve_save_preview_path(save_preview_to)
-    if save_target is not None and any(save_target.resolve() == Path(target.source).resolve() for target in targets):
-        raise ToolError("Choose a save_preview_to path distinct from every contact sheet source")
+    inputs = _sheet_input_conditions(targets, filenames) if save_target is not None else []
+    if save_target is not None:
+        check_paths(inputs, [save_target])
 
     with tempfile.TemporaryDirectory(prefix="aseprite-contact-") as staging_dir, ExitStack() as files:
         try:
@@ -1127,10 +1188,10 @@ async def review_contact_sheet(
     try:
         sheet.save(preview)
         if save_target is not None:
-            publish_preview(preview, save_target)
+            publish_preview(preview, save_target, inputs=inputs)
         data = ContactSheetReview(
             entries=entries, backgrounds=[bg.label for bg in parsed_bgs],
-            preview_png=str(preview), saved_preview_png=str(save_target) if save_target is not None else None,
+            preview_png=str(preview), saved_preview_png=str(save_target.path) if save_target is not None else None,
             preview_scale=layout.common_scale,
             preview_width=sheet.width, preview_height=sheet.height, columns=layout.columns,
             requested_columns=layout.requested_columns,

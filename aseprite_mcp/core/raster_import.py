@@ -1,12 +1,14 @@
 """Decode external raster inputs into pixel-verified RGBA before native import."""
 
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .contracts import Region
+from .file_publication import FileCondition, read_file
 from .pixel_metrics import PixelGrid, isolated_replacements
 
 SUPPORTED_IMPORT_FORMATS = ("PNG", "BMP", "WEBP")
@@ -25,6 +27,7 @@ class SourceImage:
 
 @dataclass(frozen=True, slots=True)
 class PreparedImport:
+    input_file: FileCondition
     image: Image.Image
     source: SourceImage
     transforms: tuple[str, ...]
@@ -35,16 +38,12 @@ def _visible_pixels(image: Image.Image) -> int:
     return sum(1 for alpha in image.tobytes()[3::4] if alpha)
 
 
-def _source_bit_depth(path: Path, image: Image.Image, image_format: str) -> int:
+def _source_bit_depth(path: Path, header: bytes, image_format: str) -> int:
     if image_format == "PNG":
-        with path.open("rb") as source:
-            header = source.read(25)
         if len(header) < 25 or header[:8] != b"\x89PNG\r\n\x1a\n":
             raise ToolError(f"Could not read PNG header for import image '{path}'")
         return header[24]
     if image_format == "BMP":
-        with path.open("rb") as source:
-            header = source.read(30)
         if len(header) >= 30 and header[:2] == b"BM":
             bpp = int.from_bytes(header[28:30], "little")
             if bpp == 16:
@@ -64,8 +63,9 @@ def prepare_import_image(
     remove_isolated: bool = False,
 ) -> PreparedImport:
     source_path = Path(path)
+    source_file, content = read_file(source_path, "image_path")
     try:
-        with Image.open(source_path) as raster:
+        with Image.open(BytesIO(content)) as raster:
             image_format = (raster.format or "").upper()
             if image_format not in allowed_formats:
                 formats_hint = "PNG" if allowed_formats == ("PNG",) else "PNG, BMP, or WebP"
@@ -81,7 +81,7 @@ def prepare_import_image(
                 raise ToolError(
                     f"Import requires 8-bit per-channel pixel data; got mode {raster.mode}. Convert it to 8-bit RGBA first.",
                 )
-            bit_depth = _source_bit_depth(source_path, raster, image_format)
+            bit_depth = _source_bit_depth(source_path, content[:30], image_format)
             if bit_depth > 8:
                 raise ToolError(
                     f"Import requires 8-bit per-channel pixel data; got {bit_depth}-bit {image_format}. Convert it to 8-bit RGBA first.",
@@ -125,6 +125,6 @@ def prepare_import_image(
             image.putpixel((x, y), replacement)
         transforms.append("remove_isolated")
     return PreparedImport(
-        image=image, source=source, transforms=tuple(transforms),
+        input_file=source_file, image=image, source=source, transforms=tuple(transforms),
         prepared_visible_pixels=_visible_pixels(image),
     )

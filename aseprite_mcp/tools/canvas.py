@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 import tempfile
 from typing import Annotated
@@ -15,6 +14,7 @@ from ..core.editing import (
     NATIVE_EXTENSIONS, compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data,
     new_project_path, parse_palette_colors,
 )
+from ..core.file_publication import check_paths, existing_target, observe_target
 from ..core.minecraft.block import BlockTemplate, TEMPLATES
 from ..core.minecraft.custom_block import Elements, ModelPreset, SlotUvSummary, UVDetail, format_uv_mappings
 from ..core.minecraft.geometry import HorizontalFacing, UVMode
@@ -119,13 +119,10 @@ async def create_atlas_project(
         overwrite: Replace an existing native project only after a successful import.
     """
     filename = new_project_path(filename)
-    if os.path.exists(filename) and not overwrite:
-        raise ToolError(f"Project already exists: {filename}; pass overwrite=true to replace it")
+    destination = observe_target(Path(filename), "filename", overwrite=overwrite)
     image_path = prepare_filename(image_path, anchor=False)
     if Path(image_path).suffix.lower() != ".png":
         raise ToolError("Atlas source must be a PNG")
-    if Path(filename).resolve() == Path(image_path).resolve():
-        raise ToolError("Atlas source and new project must be distinct files")
 
     for index, region in enumerate(regions, start=1):
         if any(not segment.strip() for segment in region.layer_path):
@@ -134,6 +131,7 @@ async def create_atlas_project(
             raise ToolError(f"Region {index} must use a non-blank slice name")
 
     prepared = prepare_import_image(image_path, allowed_formats=("PNG",))
+    check_paths([prepared.input_file], [destination])
     with tempfile.TemporaryDirectory(prefix="aseprite-atlas-import-") as staging:
         staged_png = Path(staging) / "atlas.png"
         try:
@@ -143,7 +141,7 @@ async def create_atlas_project(
         execution = await execute_edit_operation(
             "create_atlas_project",
             {"image_path": str(staged_png), "regions": [region.model_dump(exclude_none=True) for region in regions]},
-            output_filename=filename,
+            destination=destination, inputs=[prepared.input_file],
         )
     notice = anchor_created_project(filename)
     return edit_output(f"Atlas project created: {filename} ({notice}).", filename, execution, frame=1)
@@ -230,12 +228,10 @@ async def create_minecraft_model(
 
     async def prepare(locks: Reservation):
         locks.reserve(writes=[Path(target)])
-        if os.path.exists(target) and not overwrite:
-            raise ToolError(
-                f"Project already exists: {target}. Use update_minecraft_model to preserve artwork, or overwrite=true to replace it")
-        return model.resolve(locks)
+        destination = observe_target(Path(target), "filename", overwrite=overwrite)
+        return destination, model.resolve(locks)
 
-    async with resource_locks.prepare(prepare) as resolved:
+    async with resource_locks.prepare(prepare) as (destination, resolved):
         project_plan = plan_model_project(
             resolved,
             texture_size=texture_size,
@@ -245,7 +241,7 @@ async def create_minecraft_model(
         with staged_model_canvas_dir() as staging:
             request = build_model_canvas_request(project_plan, Path(staging), palette=palette)
             execution, created = await execute_edit_with_data(
-                "create_canvas", request, _CanvasCreation, output_filename=target,
+                "create_canvas", request, _CanvasCreation, destination=destination, inputs=project_plan.inputs,
             )
 
     plan = project_plan.model_plan
@@ -325,10 +321,11 @@ async def update_minecraft_model(
         target = locks.source(filename, write=True)
         if Path(target).suffix.lower() not in NATIVE_EXTENSIONS:
             raise ToolError("update_minecraft_model requires a native .aseprite or .ase project")
+        destination = existing_target(Path(target))
         state, resolved = await resolve_model_project_update(locks, target, model)
-        return target, state, resolved
+        return target, destination, state, resolved
 
-    async with resource_locks.prepare(prepare) as (target, state, resolved):
+    async with resource_locks.prepare(prepare) as (target, destination, state, resolved):
         update_plan = plan_model_project_update(
             state, resolved,
             texture_size=texture_size,
@@ -340,6 +337,7 @@ async def update_minecraft_model(
             request = build_model_update_request(update_plan, Path(staging))
             execution, updated = await execute_edit_with_data(
                 "update_model_project", request, _CanvasCreation, filename=target,
+                destination=destination, inputs=update_plan.inputs,
             )
 
     plan = update_plan.model_plan
@@ -394,8 +392,7 @@ async def create_minecraft_block(
         overwrite: Replace an existing project only after the new project is saved.
     """
     target = new_project_path(filename)
-    if os.path.exists(target) and not overwrite:
-        raise ToolError(f"Project already exists: {target}. Use overwrite=true to replace it")
+    destination = observe_target(Path(target), "filename", overwrite=overwrite)
     rule = TEMPLATES[template]
     slots = rule.layout(face_size)
     groups = [LayerGroupSpec(name=name, layers=["base", "shade", "highlight", "accents"]) for name in slots]
@@ -405,7 +402,7 @@ async def create_minecraft_block(
         "slots": {name: region.model_dump() for name, region in slots.items()},
         "palette": parse_palette_colors(palette) if palette else None,
     }
-    execution, created = await execute_edit_with_data("create_canvas", request, _CanvasCreation, output_filename=target)
+    execution, created = await execute_edit_with_data("create_canvas", request, _CanvasCreation, destination=destination)
     receipt = BlockCanvas(
         filename=target, template=template, width=width, height=height, face_size=face_size, slots=slots,
         layer_paths=execution.layer_paths, palette_size=created.palette_size if palette else None,
@@ -447,13 +444,12 @@ async def create_canvas(
         palette: Optional ordered list of hex colors (#RGB, #RGBA, #RRGGBB or #RRGGBBAA) stored as the project palette.
     """
     filename = new_project_path(filename)
-    if os.path.exists(filename) and not overwrite:
-        raise ToolError(f"Project already exists: {filename}; pass overwrite=true to replace it")
+    destination = observe_target(Path(filename), "filename", overwrite=overwrite)
     colors = parse_palette_colors(palette) if palette is not None else None
     layer_tree = compile_canvas_layers(initial_layers, layer_groups)
     execution, creation = await execute_edit_with_data(
         "create_canvas", {"width": width, "height": height, **layer_tree, "palette": colors},
-        _CanvasCreation, output_filename=filename,
+        _CanvasCreation, destination=destination,
     )
 
     notice = anchor_created_project(filename)

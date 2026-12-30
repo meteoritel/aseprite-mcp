@@ -129,7 +129,7 @@ async def deliver_model(
     model_file = resource.model(root, name)
     state_file = resource.blockstate(root)
 
-    def reserve_targets(locks: Reservation, slots: Collection[str]):
+    def build_targets(slots: Collection[str]):
         targets = {}
         paths = []
         for slot in slots:
@@ -137,34 +137,30 @@ async def deliver_model(
             path = resource.texture(root, leaf)
             paths.append(path)
             targets[slot] = SlotTexture(texture=f"{resource.namespace}:block/{leaf}", texture_file=str(path))
-        delivery = StaticDelivery(locks, root, [*paths, model_file, state_file], dry_run=dry_run)
-        return targets, delivery
+        return targets, [*paths, model_file, state_file]
 
     async def prepare(locks: Reservation):
         # Explicit boxes name every output before we need the native project settings.
         if request.known_slots is not None:
-            targets, delivery = reserve_targets(locks, request.known_slots)
+            targets, paths = build_targets(request.known_slots)
+            locks.reserve(writes=paths)
             resolved = await resolve_model_input(locks, filename, request, textures)
         else:
             resolved = await resolve_model_input(locks, filename, request, textures)
-            targets, delivery = reserve_targets(locks, resolved.plan.bindings)
+            targets, paths = build_targets(resolved.plan.bindings)
+        delivery = StaticDelivery(locks, root, paths, inputs=resolved.inputs, dry_run=dry_run)
         return resolved, targets, delivery
 
     async with resource_locks.prepare(prepare) as (resolved, targets, delivery):
         plan = resolved.plan
         source = await load_model(resolved)
-        destination_paths = {p.resolve() for p in delivery.targets}
-        for slot_name, slot in source.report.slots.items():
-            if slot.texture_file and Path(slot.texture_file).resolve() in destination_paths:
-                raise ToolError(
-                    f"Output path collides with input texture for slot '{slot_name}': {slot.texture_file}"
-                )
         layer = source.report.render_layer
         images = [source.images[slot] for slot in targets]
         model_json = model_document(plan, targets, mod_loader, layer)
         state_json = _blockstate(model, blockstate, plan.front_facing)
         publication = delivery.publish(
-            source.report.filename, [*images, model_json, state_json], overwrite=overwrite, png_encoding=png_encoding,
+            [*images, model_json, state_json], overwrite=overwrite, png_encoding=png_encoding,
+            extra_inputs=source.inputs,
         )
     report = source.report.model_copy(update={"uv_mappings": format_uv_mappings(source.report.uv_mappings, uv_detail)})
     return ModelExportReceipt(

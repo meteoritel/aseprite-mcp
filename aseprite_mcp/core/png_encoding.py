@@ -1,6 +1,7 @@
 """Losslessly re-encode staged PNG exports as indexed PNG-3 files."""
 
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 import struct
 from typing import Literal
@@ -58,9 +59,9 @@ def _indexed_rgba(image: Image.Image) -> Image.Image:
     return rgba
 
 
-def matches_png(path: Path, candidate: Image.Image, encoding: PngEncoding) -> bool:
+def matches_png(content: bytes, candidate: Image.Image, encoding: PngEncoding) -> bool:
     """Compare decoded pixels without re-encoding or modifying either input."""
-    with Image.open(path) as existing:
+    with Image.open(BytesIO(content)) as existing:
         if existing.format != "PNG" or existing.n_frames != 1 or existing.size != candidate.size:
             return False
         # Auto may have kept RGBA. Only an existing indexed PNG warrants normalization.

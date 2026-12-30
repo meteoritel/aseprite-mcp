@@ -1,13 +1,10 @@
 """Sample, compare and render a frame with a shared session snapshot."""
 
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
-import os
 from os.path import normcase
 from pathlib import Path
-import shutil
-import tempfile
 from typing import Annotated, Any, Literal
 import uuid
 
@@ -16,6 +13,9 @@ from pydantic import AfterValidator, Field
 
 from ..tool_catalog import sprite_map_example
 from .colors import parse_hex_color
+from .file_publication import (
+    FileCondition, FileReplacement, check_paths, input_file, observe_target, publish_files,
+)
 from .contracts import (
     REVIEW_LAYER_SELECTION,
     ContractModel, FrameIndex, LayerPath, LayerRef, NextStep, Palette, Region, SpriteMapEdit,
@@ -163,9 +163,10 @@ def review_failure(exc: Exception) -> ReviewFailure:
 @dataclass(frozen=True, slots=True)
 class PreparedFrameReview:
     filename: str
+    project: FileCondition
     options: FrameReviewOptions
     backgrounds: list[ParsedBackground]
-    save_target: Path | None
+    save_target: FileCondition | None
     refs: list[LayerRef]
     baseline: FrameReviewSnapshot | ReviewBaseline | None
     cache: ReviewSnapshots | None
@@ -193,6 +194,7 @@ class PreparedFrameReview:
         committed: bool,
         sample: ReviewSample | SampleBudgetResult | None,
         error: Exception | None,
+        project: FileCondition,
     ) -> "EditReviewOutcome":
         write_status: WriteStatus = "committed" if committed else "unchanged"
         try:
@@ -202,7 +204,7 @@ class PreparedFrameReview:
                 raise sampling_budget_error(sample.budget_exceeded)
             assert sample is not None
             raw = read_frame_sample(sample, sample_dir, self.options.region, len(self.refs))
-            rendered = render_frame_sample(self, *raw, diagnose=True)
+            rendered = render_frame_sample(replace(self, project=project), *raw, diagnose=True)
         except (ToolError, OSError) as exc:
             return EditReviewOutcome(write_status=write_status, review=review_failure(exc), warnings=[], images=[])
         return EditReviewOutcome(
@@ -225,29 +227,20 @@ class EditReviewOutcome:
     images: list[bytes]
 
 
-def resolve_save_preview_path(save_preview_to: str) -> Path | None:
+def resolve_save_preview_path(save_preview_to: str) -> FileCondition | None:
     if not save_preview_to:
         return None
     target = preview_png_path(prepare_filename(save_preview_to, must_exist=False, anchor=False))
-    if target.is_dir():
-        raise ToolError(f"Preview output is a directory: '{target}'")
     for parent in target.parents:
         if parent.is_dir():
             break
         if parent.exists():
             raise ToolError(f"Preview output parent is not a directory: '{parent}'")
-    return target
+    return observe_target(target, role="save_preview_to")
 
 
-def publish_preview(source: Path, destination: Path) -> None:
-    try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".aseprite-preview-", dir=destination.parent) as staging:
-            staged = Path(staging) / destination.name
-            shutil.copyfile(source, staged)
-            os.replace(staged, destination)
-    except OSError as exc:
-        raise ToolError(f"Could not save preview to '{destination}': {exc}") from exc
+def publish_preview(source: Path, target: FileCondition, *, inputs: list[FileCondition]) -> None:
+    publish_files([FileReplacement(source, target)], inputs=inputs)
 
 
 def _seed_palette_for_cells(previous: dict[str, str] | None, cells: dict[tuple[int, int], tuple[int, int, int, int]]) -> dict[str, str] | None:
@@ -296,9 +289,12 @@ def prepare_frame_review(
         explicit_paths = [tuple(ref) for ref in refs if isinstance(ref, list)]
         _require_baseline_layers(baseline, explicit_paths)
 
+    project = input_file(Path(filename), "filename")
+    save_target = resolve_save_preview_path(options.save_preview_to)
+    if save_target is not None:
+        check_paths([project], [save_target])
     return PreparedFrameReview(
-        filename, options, parse_backgrounds(options.backgrounds), resolve_save_preview_path(options.save_preview_to),
-        refs, baseline, cache,
+        filename, project, options, parse_backgrounds(options.backgrounds), save_target, refs, baseline, cache,
     )
 
 
@@ -421,8 +417,8 @@ def render_frame_sample(
 
         saved_preview: str | None = None
         if save_target is not None:
-            publish_preview(Path(previews[0].png), save_target)
-            saved_preview = str(save_target)
+            publish_preview(Path(previews[0].png), save_target, inputs=[request.project])
+            saved_preview = str(save_target.path)
 
         snapshot = ReviewBaseline(
             filename,
@@ -454,7 +450,12 @@ async def review_after_write(
     request: PreparedFrameReview, write_status: WriteStatus,
 ) -> EditReviewOutcome:
     try:
-        rendered = await render_frame_review(request, diagnose=True)
+        current = request
+        if request.save_target is not None:
+            project = input_file(Path(request.filename), "filename")
+            check_paths([project], [request.save_target])
+            current = replace(request, project=project)
+        rendered = await render_frame_review(current, diagnose=True)
     except (ToolError, OSError) as exc:
         return EditReviewOutcome(write_status=write_status, review=review_failure(exc), warnings=[], images=[])
     return EditReviewOutcome(

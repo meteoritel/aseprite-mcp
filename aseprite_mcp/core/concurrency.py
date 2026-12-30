@@ -6,11 +6,11 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import ExitStack, asynccontextmanager
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .commands import reject_traversal
+from .file_publication import path_key
 from .image_read import is_raster_image
 from .state import bind_active_file, get_active_file, prepare_filename, preview_png_path, resolve_path, set_active_file
 
@@ -102,10 +102,10 @@ def _canonical_key(raw_path: str, *, allow_active: bool = True, native_default: 
         resolved = resolve_path(raw_path)
         if native_default and not Path(resolved).suffix:
             resolved = str(Path(resolved).with_suffix(".aseprite"))
-        return os.path.normcase(str(Path(resolved).resolve()))
+        return path_key(Path(resolved))
     if allow_active:
         active = get_active_file()
-        return os.path.normcase(str(Path(active).resolve())) if active else _GLOBAL_KEY
+        return path_key(Path(active)) if active else _GLOBAL_KEY
     return ""
 
 
@@ -119,10 +119,9 @@ def _merge_locks(entries: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
 
 
 def _preview_lock(raw_path: str) -> tuple[str, bool]:
-    key = _canonical_key(raw_path, allow_active=False)
-    if key and key != _INVALID_KEY:
-        key = os.path.normcase(preview_png_path(key))
-    return key, True
+    if not raw_path or reject_traversal(raw_path):
+        return _INVALID_KEY, True
+    return path_key(preview_png_path(resolve_path(raw_path))), True
 
 
 def lockless(args: Mapping[str, Any]) -> ResourceLocks:
@@ -306,8 +305,8 @@ class Reservation:
 
 
 def path_locks(*, reads: Iterable[Path] = (), writes: Iterable[Path] = ()) -> ResourceLocks:
-    entries = [(os.path.normcase(str(path.resolve())), False) for path in reads]
-    entries.extend((os.path.normcase(str(path.resolve())), True) for path in writes)
+    entries = [(path_key(path), False) for path in reads]
+    entries.extend((path_key(path), True) for path in writes)
     return entries
 
 

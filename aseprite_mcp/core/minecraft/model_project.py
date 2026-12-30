@@ -12,12 +12,13 @@ from PIL import Image
 from ..concurrency import Reservation
 from ..contracts import LayerGroupSpec, Region
 from ..editing import compile_canvas_layers, parse_palette_colors
+from ..file_publication import FileCondition
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..static_textures import TextureDiagnostic
 from .custom_block import ModelPlan, SlotUvSummary, build_uv_mappings, collect_model_diagnostics
 from .custom_block_render import render_uv_guide_image
 from .model_spec import EmbeddedModelSpec, ModelRequest, NativeProjectState, ResolvedModel, read_native_model_project_state
-from .model_textures import static_png
+from .model_textures import read_static_png
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +33,7 @@ class ModelProjectPlan:
     imported_slots: dict[str, str]
     imported_images: dict[str, Image.Image]
     uv_guide_layer: str | None
+    inputs: tuple[FileCondition, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +53,7 @@ class ModelProjectUpdatePlan:
     imported_images: dict[str, Image.Image]
     uv_guide_layer: str | None
     remove_uv_guide_layer: str | None
+    inputs: tuple[FileCondition, ...] = ()
 
 
 def _choose_uv_guide_layer_name(blocked_names: set[str], preferred: str | None = None) -> str:
@@ -77,11 +80,13 @@ def plan_model_project(
 
     imported_slots: dict[str, str] = {}
     imported_images: dict[str, Image.Image] = {}
+    inputs = list(resolved.inputs)
     if import_existing_textures and plan.source_kind == "model_json":
         for slot in plan.bindings:
             pack_path = plan.pack_textures.get(slot)
             if pack_path is not None and pack_path.is_file():
-                imported_images[slot] = static_png(pack_path)
+                condition, imported_images[slot] = read_static_png(pack_path, f"pack_texture[{slot}]")
+                inputs.append(condition)
                 imported_slots[slot] = str(pack_path)
 
     slots: dict[str, Region] = {}
@@ -114,6 +119,7 @@ def plan_model_project(
         imported_slots=imported_slots,
         imported_images=imported_images,
         uv_guide_layer=guide_name,
+        inputs=tuple(inputs),
     )
 
 
@@ -160,13 +166,15 @@ def plan_model_project_update(
 
     imported_slots: dict[str, str] = {}
     imported_images: dict[str, Image.Image] = {}
+    inputs = list(resolved.inputs)
     if import_existing_textures and plan.source_kind == "model_json":
         for slot in plan.bindings:
             if slot in existing_slices:
                 continue
             pack_path = plan.pack_textures.get(slot)
             if pack_path is not None and pack_path.is_file():
-                imported_images[slot] = static_png(pack_path)
+                condition, imported_images[slot] = read_static_png(pack_path, f"pack_texture[{slot}]")
+                inputs.append(condition)
                 imported_slots[slot] = str(pack_path)
 
     slots: dict[str, Region] = {}
@@ -240,6 +248,7 @@ def plan_model_project_update(
         imported_images=imported_images,
         uv_guide_layer=guide_name,
         remove_uv_guide_layer=remove_guide,
+        inputs=tuple(inputs),
     )
 
 

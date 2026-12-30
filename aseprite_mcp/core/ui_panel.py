@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from .colors import parse_hex_color
 from .contracts import FrameIndex, LayerRef, Region
 from .editing import EditExecution, execute_edit_operation
+from .file_publication import FileCondition
 from .operations import run_operation
 
 type PanelPreset = Literal["custom", "mc_slot", "mc_panel", "mc_button"]
@@ -233,6 +234,8 @@ async def stamp_rgba_patch(
     image: Image.Image,
     *,
     create_if_missing: bool = True,
+    destination: FileCondition | None = None,
+    inputs: tuple[FileCondition, ...] = (),
 ) -> EditExecution:
     """Atomically draw a rendered RGBA patch onto a target layer and frame."""
     with tempfile.TemporaryDirectory(prefix="aseprite-ui-patch-") as staging_dir:
@@ -242,5 +245,5 @@ async def stamp_rgba_patch(
             "stamp_ui_patch",
             {"layer_name": layer_name, "frame_index": frame_index, "create_if_missing": create_if_missing,
              "image": str(patch_path), "x": x, "y": y},
-            filename,
+            filename, destination=destination, inputs=inputs,
         )

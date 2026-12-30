@@ -2,7 +2,7 @@
 
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
-import os
+import io
 from pathlib import Path
 import tempfile
 from typing import Literal
@@ -12,6 +12,7 @@ from PIL import Image
 
 from ..contracts import ContractModel, Region
 from ..editing import NATIVE_EXTENSIONS
+from ..file_publication import FileCondition, read_file
 from ..operations import run_operation
 from ..pixel_metrics import AlphaCounts, PixelGrid, alpha_counts
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
@@ -27,7 +28,7 @@ from .model_spec import ResolvedModel
 SlotSourceKind = Literal["native", "png", "pack"]
 
 _MAX_PNG_CACHE_ENTRIES = 64
-_PNG_CACHE: OrderedDict[tuple[str, int, int], tuple[int, int, bytes]] = OrderedDict()
+_PNG_CACHE: OrderedDict[bytes, tuple[int, int, bytes]] = OrderedDict()
 
 
 class Sample(ContractModel):
@@ -115,23 +116,21 @@ class ModelReport(ContractModel):
 class ModelSource:
     report: ModelReport
     images: dict[str, Image.Image]
+    inputs: tuple[FileCondition, ...] = ()
 
 
-def static_png(filename: str | Path) -> Image.Image:
-    """Read a single-frame static PNG (square or rectangular atlas) within pixel budget."""
-    path = Path(filename).resolve()
-    try:
-        stat = path.stat()
-    except OSError as exc:
-        raise ToolError(f"Cannot read static PNG '{path}': {exc}") from exc
-    key = (os.path.normcase(str(path)), stat.st_mtime_ns, stat.st_size)
-    cached = _PNG_CACHE.get(key)
+def read_static_png(filename: str | Path, role: str) -> tuple[FileCondition, Image.Image]:
+    """Read a single-frame static PNG from the same bytes that identify its version."""
+    path = Path(filename)
+    condition, content = read_file(path, role)
+    digest = condition.version.digest
+    cached = _PNG_CACHE.get(digest)
     if cached is not None:
-        _PNG_CACHE.move_to_end(key)
+        _PNG_CACHE.move_to_end(digest)
         width, height, raw = cached
-        return Image.frombytes("RGBA", (width, height), raw)
+        return condition, Image.frombytes("RGBA", (width, height), raw)
     try:
-        with Image.open(path) as loaded:
+        with Image.open(io.BytesIO(content)) as loaded:
             if loaded.format != "PNG" or loaded.n_frames != 1:
                 raise ToolError(f"Expected a single-frame static PNG: '{path}'")
             check_region_budget(Region(width=loaded.width, height=loaded.height), MAX_REGION_PIXELS)
@@ -139,10 +138,10 @@ def static_png(filename: str | Path) -> Image.Image:
             raw = rgba.tobytes()
     except (OSError, Image.DecompressionBombError) as exc:
         raise ToolError(f"Cannot read static PNG '{path}': {exc}") from exc
-    _PNG_CACHE[key] = (rgba.width, rgba.height, raw)
+    _PNG_CACHE[digest] = (rgba.width, rgba.height, raw)
     while len(_PNG_CACHE) > _MAX_PNG_CACHE_ENTRIES:
         _PNG_CACHE.popitem(last=False)
-    return rgba
+    return condition, rgba
 
 
 async def _native_samples(
@@ -191,11 +190,12 @@ def _missing_pack_error(plan: ModelPlan, slot: str) -> ToolError:
     )
 
 
-def _load_pack_slot(plan: ModelPlan, slot: str) -> tuple[Image.Image, Path]:
+def _load_pack_slot(plan: ModelPlan, slot: str) -> tuple[Image.Image, Path, FileCondition]:
     pack_path = plan.pack_textures.get(slot)
     if pack_path is None or not pack_path.is_file():
         raise _missing_pack_error(plan, slot)
-    return static_png(pack_path), pack_path
+    condition, image = read_static_png(pack_path, f"pack_texture[{slot}]")
+    return image, pack_path, condition
 
 
 async def load_model(resolved: ResolvedModel) -> ModelSource:
@@ -205,10 +205,12 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
 
     slot_images: dict[str, Image.Image] = {}
     slot_meta: dict[str, tuple[SlotSourceKind, str | None, Region, str | None]] = {}
+    inputs = list(resolved.inputs)
 
     explicit_png_paths = resolved.png_paths
     for name, png_file in explicit_png_paths.items():
-        image = static_png(png_file)
+        condition, image = read_static_png(png_file, f"textures[{name}].png_path")
+        inputs.append(condition)
         slot_images[name] = image
         slot_meta[name] = ("png", None, Region(width=image.width, height=image.height), str(png_file))
 
@@ -227,7 +229,8 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
         source = str(plan.model_path)
         source_kind = "png" if explicit_png_paths else "pack"
         for name in remaining:
-            image, pack_path = _load_pack_slot(plan, name)
+            image, pack_path, condition = _load_pack_slot(plan, name)
+            inputs.append(condition)
             slot_images[name] = image
             slot_meta[name] = ("pack", None, Region(width=image.width, height=image.height), str(pack_path))
     else:
@@ -250,13 +253,15 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
             binding = remaining[target_slot]
             if binding.slice_name or binding.group:
                 raise ToolError("A PNG cannot select slices or groups. Use an .aseprite project.")
-            image = static_png(source)
+            condition, image = read_static_png(source, "filename")
+            inputs.append(condition)
             slot_images[target_slot] = image
             slot_meta[target_slot] = ("png", None, Region(width=image.width, height=image.height), source)
             for name in remaining:
                 if name == target_slot:
                     continue
-                pack_img, pack_path = _load_pack_slot(plan, name)
+                pack_img, pack_path, condition = _load_pack_slot(plan, name)
+                inputs.append(condition)
                 slot_images[name] = pack_img
                 slot_meta[name] = ("pack", None, Region(width=pack_img.width, height=pack_img.height), str(pack_path))
         elif suffix in NATIVE_EXTENSIONS:
@@ -285,7 +290,8 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
                         str(pack_target) if pack_target is not None else None,
                     )
                 else:
-                    pack_img, pack_path = _load_pack_slot(plan, name)
+                    pack_img, pack_path, condition = _load_pack_slot(plan, name)
+                    inputs.append(condition)
                     slot_images[name] = pack_img
                     slot_meta[name] = (
                         "pack", None, Region(width=pack_img.width, height=pack_img.height), str(pack_path),
@@ -350,4 +356,4 @@ async def load_model(resolved: ResolvedModel) -> ModelSource:
         detected_render_layer=max((slot.detected_render_layer for slot in slots.values()), key=layers.index),
         render_layer=max((slot.render_layer for slot in slots.values()), key=layers.index),
     )
-    return ModelSource(report, slot_images)
+    return ModelSource(report, slot_images, tuple(inputs))

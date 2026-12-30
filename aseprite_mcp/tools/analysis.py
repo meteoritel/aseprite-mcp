@@ -8,6 +8,7 @@ from ..core.contracts import Byte, ContractModel, ExportScale, FrameIndex, Nonne
 from ..core.frame_review import publish_preview, resolve_save_preview_path
 from ..core.image_read import is_raster_image, raster_color_stats
 from ..core.operations import run_operation
+from ..core.file_publication import check_paths, input_file
 from ..core.results import ChangedBounds, ColorStats, ExportReceipt, FrameDifference
 from ..core.sheets import AUTO_PREVIEW_MAX_PIXELS
 from ..core.state import get_review_directory, prepare_filename
@@ -36,7 +37,10 @@ async def render_onion_skin(
         ghost_opacity: Opacity of ghost frames, 0-255 (default 100)
     """
     filename = prepare_filename(filename)
+    project = input_file(Path(filename), "filename")
     saved_preview = resolve_save_preview_path(save_preview_to)
+    if saved_preview is not None:
+        check_paths([project], [saved_preview])
     preview = Path(get_review_directory()) / f"onion-{uuid.uuid4().hex}.png"
     try:
         await run_operation(
@@ -49,8 +53,10 @@ async def render_onion_skin(
             raise ToolError("Aseprite did not save the onion-skin PNG")
         encoded = preview.read_bytes()
         if saved_preview is not None:
-            publish_preview(preview, saved_preview)
-        data = OnionSkinReview(files=[str(saved_preview or preview)], preview_png=str(preview), preview_scale=scale)
+            publish_preview(preview, saved_preview, inputs=[project])
+        data = OnionSkinReview(
+            files=[str(saved_preview.path if saved_preview is not None else preview)], preview_png=str(preview), preview_scale=scale,
+        )
         return ToolOutput(summary=f"Onion-skin review of frame {frame_index} at {scale}x", data=data, pngs=[encoded])
     except BaseException:
         preview.unlink(missing_ok=True)

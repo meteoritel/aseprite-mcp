@@ -22,11 +22,11 @@ pytestmark = pytest.mark.unit
 
 async def _publish(root, textures, *, dry_run, overwrite):
     async def prepare(locks):
-        return StaticDelivery(locks, root, [texture.target for texture in textures], dry_run=dry_run)
+        return StaticDelivery(locks, root, [texture.target for texture in textures], inputs=(), dry_run=dry_run)
 
     async with resource_locks.prepare(prepare) as delivery:
         return delivery.publish(
-            str(root / "source.aseprite"), [texture.image for texture in textures],
+            [texture.image for texture in textures],
             overwrite=overwrite, png_encoding="indexed",
         )
 

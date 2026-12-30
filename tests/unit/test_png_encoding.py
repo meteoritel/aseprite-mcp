@@ -98,15 +98,15 @@ def test_equivalence_depends_on_existing_png_and_requested_encoding(tmp_path, wr
 
     candidate = original.copy()
     candidate.putpixel((0, 0), (90, 80, 70, 0))
-    assert matches_png(path, candidate, requested) is hidden_rgb_matches
+    assert matches_png(path.read_bytes(), candidate, requested) is hidden_rgb_matches
     assert candidate.getpixel((0, 0)) == (90, 80, 70, 0)
 
     with Image.open(path) as decoded:
         exact = decoded.convert("RGBA")
-    assert matches_png(path, exact, requested)
+    assert matches_png(path.read_bytes(), exact, requested)
     for changed in ((21, 30, 40, 1), (20, 30, 40, 2)):
         exact.putpixel((1, 0), changed)
-        assert not matches_png(path, exact, requested)
+        assert not matches_png(path.read_bytes(), exact, requested)
     assert path.read_bytes() == before
 
 
@@ -116,19 +116,19 @@ def test_existing_palette_is_compared_as_decoded(tmp_path):
     existing.putpalette([10, 20, 30])
     existing.save(path, transparency=0)
     candidate = Image.new("RGBA", (1, 1), (10, 20, 30, 0))
-    assert matches_png(path, candidate, "default")
-    assert not matches_png(path, candidate, "indexed")
+    assert matches_png(path.read_bytes(), candidate, "default")
+    assert not matches_png(path.read_bytes(), candidate, "indexed")
 
 
 def test_equivalence_requires_a_single_png_frame_of_the_same_size(tmp_path):
     path = tmp_path / "image.png"
     image = Image.new("RGBA", (2, 2), "red")
     image.save(path, format="BMP")
-    assert not matches_png(path, image, "default")
+    assert not matches_png(path.read_bytes(), image, "default")
     image.save(path, save_all=True, append_images=[Image.new("RGBA", image.size, "blue")])
-    assert not matches_png(path, image, "default")
+    assert not matches_png(path.read_bytes(), image, "default")
     image.save(path)
-    assert not matches_png(path, Image.new("RGBA", (4, 1), "red"), "default")
+    assert not matches_png(path.read_bytes(), Image.new("RGBA", (4, 1), "red"), "default")
 
 
 def test_indexed_opaque_image_omits_trns_and_keeps_exact_pixels(tmp_path):
@@ -199,7 +199,7 @@ def test_auto_replaces_baseline_only_when_indexed_is_strictly_smaller(tmp_path):
     baseline_bytes = len(smaller.read_bytes())
     replaced = apply_png_encoding(smaller, "auto")
     assert replaced.applied is True and replaced.kept_reason is None
-    assert matches_png(smaller, image, "auto")
+    assert matches_png(smaller.read_bytes(), image, "auto")
     assert replaced.final_bytes == replaced.candidate_bytes < replaced.baseline_bytes == baseline_bytes
     parsed = parse_png_binary(smaller)
     assert parsed["color_type"] == 3 and parsed["bit_depth"] == 2 and len(parsed["palette"]) == 3
@@ -212,8 +212,8 @@ def test_auto_replaces_baseline_only_when_indexed_is_strictly_smaller(tmp_path):
     original = larger.read_bytes()
     kept = apply_png_encoding(larger, "auto")
     assert kept.applied is False and kept.kept_reason == "not-smaller"
-    assert matches_png(larger, transparent, "auto")
-    assert not matches_png(larger, Image.new("RGBA", transparent.size), "auto")
+    assert matches_png(larger.read_bytes(), transparent, "auto")
+    assert not matches_png(larger.read_bytes(), Image.new("RGBA", transparent.size), "auto")
     assert kept.candidate_bytes > kept.baseline_bytes == len(original)
     assert larger.read_bytes() == original
     assert parse_png_binary(larger)["color_type"] == 6

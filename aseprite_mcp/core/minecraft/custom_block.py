@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field, FiniteFloat, model_validator
 
 from ..contracts import STRICT_INTEGER_LITERAL, ContractModel, NonEmptyStr, Region
+from ..file_publication import FileCondition
 from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS
 from .geometry import (
@@ -166,6 +167,7 @@ class ModelPlan:
     slot_aliases: dict[str, str] = field(default_factory=dict)
     explicit_slots: frozenset[str] = field(default_factory=frozenset)
     model_diagnostics: tuple[TextureDiagnostic, ...] = ()
+    inputs: tuple[FileCondition, ...] = field(default=(), compare=False)
 
     def forces_translucency(self, face: ModelFace) -> bool:
         return face.force_translucent or self.bindings[face.slot].force_translucent

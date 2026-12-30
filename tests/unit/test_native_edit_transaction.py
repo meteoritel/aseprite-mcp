@@ -26,7 +26,7 @@ pytestmark = pytest.mark.unit
 
 
 def _valid_project_bytes(tag: bytes = b"aseprite-v1") -> bytes:
-    return struct.pack("<IH", 6 + len(tag), ASEPRITE_MAGIC) + tag
+    return struct.pack("<I4H", 12 + len(tag), ASEPRITE_MAGIC, 1, 2, 3) + tag
 
 
 def _append_record(path: Path, ok: bool, value: object, *, newline: bool = True) -> None:
@@ -244,11 +244,11 @@ def test_precommit_faults_preserve_destination_and_clean_staging(
             _append_record(batch.result_path, True, {"changed": True, "layer_paths": []})
             return ""
         if fault_kind == "bad_magic":
-            batch.project_output.write_bytes(struct.pack("<IH", 10, 0x1234) + b"abcd")
+            batch.project_output.write_bytes(struct.pack("<I4H", 12, 0x1234, 1, 2, 3))
             _append_record(batch.result_path, True, {"changed": True, "layer_paths": []})
             return ""
         if fault_kind == "wrong_size":
-            batch.project_output.write_bytes(struct.pack("<IH", 99, ASEPRITE_MAGIC) + b"abcd")
+            batch.project_output.write_bytes(struct.pack("<I4H", 99, ASEPRITE_MAGIC, 1, 2, 3))
             _append_record(batch.result_path, True, {"changed": True, "layer_paths": []})
             return ""
         if fault_kind == "replace_locked":
@@ -318,7 +318,7 @@ def test_postcommit_review_failures_preserve_write_status_and_stdout(
     if fault_kind == "oversized_record2":
         monkeypatch.setattr(operations, "MAX_OUTPUT_BYTES", 80)
     if fault_kind == "save_preview_error":
-        def fail_preview(source, destination):
+        def fail_preview(source, target, *, inputs):
             raise OSError("preview disk full")
 
         monkeypatch.setattr(frame_review, "publish_preview", fail_preview)

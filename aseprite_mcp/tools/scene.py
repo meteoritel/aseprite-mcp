@@ -8,6 +8,7 @@ from ..core.contracts import (
     MAX_SHEET_ITEMS, ContractModel, FrameIndex, LayerPath, LayerSelection, NextStep, NonEmptyStr, ToolOutput,
 )
 from ..core.editing import execute_edit_with_data, native_project_path, new_project_path
+from ..core.file_publication import existing_target, input_file, observe_target
 from ..core.results import EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
 from ..core.workflow import next_step, safe_next
@@ -83,7 +84,9 @@ async def copy_layers_between_sprites(
         "frames": source_frame_indices,
     }
     execution, transfers = await execute_edit_with_data(
-        "copy_mapped_frames", request, list[FrameTransfer], filename=source_filename, output_filename=target_filename,
+        "copy_mapped_frames", request, list[FrameTransfer], filename=source_filename,
+        destination=existing_target(Path(target_filename), "target_filename"),
+        inputs=[input_file(Path(source_filename), "source_filename")],
     )
     receipt = TimelineReceipt(filename=target_filename, layer_paths=execution.layer_paths, transfers=transfers)
     return ToolOutput(
@@ -107,17 +110,16 @@ async def merge_sprites_as_frames(
         overwrite: Replace an existing destination after all frames match their source composites.
     """
     target = new_project_path(filename)
+    destination = observe_target(Path(target), "filename", overwrite=overwrite)
+    inputs = []
     selected = []
-    for source in sources:
+    for index, source in enumerate(sources):
         path = native_project_path(prepare_filename(source.filename, anchor=False))
-        if Path(path).resolve() == Path(target).resolve():
-            raise ToolError(f"Output must differ from source {path}")
+        inputs.append(input_file(Path(path), f"sources[{index}].filename"))
         selected.append({**source.model_dump(exclude_none=True), "filename": path})
-    if Path(target).exists() and not overwrite:
-        raise ToolError(f"Project already exists: {target}. Use overwrite=true to replace it")
     execution, transfers = await execute_edit_with_data(
         "merge_sprites_as_frames", {"sources": selected, "tag": tag_name, "palette": palette_policy},
-        list[FrameTransfer], output_filename=target,
+        list[FrameTransfer], destination=destination, inputs=inputs,
     )
     notice = anchor_created_project(target)
     receipt = TimelineReceipt(

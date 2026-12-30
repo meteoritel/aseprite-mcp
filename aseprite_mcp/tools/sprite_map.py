@@ -14,6 +14,7 @@ from ..core.contracts import (
     NonEmptyStr, NonnegativeInt, Palette, Region, SpriteLayerRule, ToolOutput,
 )
 from ..core.editing import compile_canvas_layers, edit_output, execute_edit_operation, execute_edit_with_data, new_project_path, parse_palette_colors
+from ..core.file_publication import observe_target
 from ..core.frame_review import (
     EditReview, FrameReview, ReviewFailure, ReviewWarning, inline_review_steps, prepare_edit_review,
 )
@@ -206,9 +207,7 @@ async def create_layered_sprite(
         sync_palette: Write the palette colors into the new sprite's stored palette (default False).
     """
     filename = new_project_path(filename)
-    target = Path(filename)
-    if target.exists() or target.is_symlink():
-        raise ToolError(f"Project already exists: {filename}; choose a new project filename")
+    destination = observe_target(Path(filename), "filename", overwrite=False)
     width, height, pixels_by_layer = compile_layered_sprite(rows, palette, layers, transparent)
     layer_tree = compile_canvas_layers([rule.name for rule in layers], None)
     compiled = [
@@ -220,7 +219,7 @@ async def create_layered_sprite(
         "create_layered_sprite",
         {"width": width, "height": height, **layer_tree,
          "edits": compiled, "palette": colors},
-        output_filename=filename,
+        destination=destination,
     )
     notice = anchor_created_project(filename)
     return edit_output(

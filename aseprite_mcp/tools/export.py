@@ -1,11 +1,11 @@
 """Native-project exports, exact artifact publication and Java textures."""
 
 import json
-import os
 import re
 import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from hashlib import file_digest
 from pathlib import Path
 from typing import Annotated, Literal
@@ -24,7 +24,9 @@ from ..core.contracts import (
 from ..core.editing import (
     NATIVE_EXTENSIONS, execute_edit_operation, execute_edit_with_data, native_project_path, validate_native_project,
 )
-from ..core.file_publication import FileReplacement, publish_files, require_distinct_paths
+from ..core.file_publication import (
+    FileCondition, FileReplacement, check_paths, input_file, observe_target, publish_files,
+)
 from ..core.gif import is_gif, read_gif
 from ..core.inspection import read_sprite_info, select_frames
 from ..core.minecraft.block import TEMPLATES, BlockTemplate, load_block
@@ -147,26 +149,42 @@ def _frame_filter(frames: list[int]) -> list[str]:
     return ["--frame-range", f"{frames[0] - 1},{frames[-1] - 1}"]
 
 
-def _export_receipt(files: list[FileReplacement]) -> ExportReceipt | GifExportReceipt:
-    filenames = [str(item.target) for item in files]
-    gifs = [read_gif(item.source, published_path=item.target) for item in files if is_gif(item.target)]
+def _export_receipt(produced: list[Path], destinations: list[Path]) -> ExportReceipt | GifExportReceipt:
+    filenames = [str(path) for path in destinations]
+    gifs = [
+        read_gif(path, published_path=target)
+        for path, target in zip(produced, destinations, strict=True) if is_gif(target)
+    ]
     if gifs:
         return GifExportReceipt(files=filenames, gif_artifacts=gifs)
     return ExportReceipt(files=filenames)
 
 
-def _export_source(filename: str, targets: list[Path], *, anchor: bool = True):
+@dataclass(frozen=True, slots=True)
+class _ExportSource:
+    source: str
+    condition: FileCondition
+
+
+def _export_source(filename: str, writes: list[Path], *, anchor: bool = True):
     async def prepare(locks: Reservation):
         source = locks.source(filename, anchor=anchor)
-        locks.reserve(writes=targets)
-        return source
+        locks.reserve(writes=writes)
+        return _ExportSource(source, input_file(Path(source), role="filename"))
 
     return resource_locks.prepare(prepare)
 
 
-async def _publish_generated(files: list[FileReplacement]) -> None:
-    async with resource_locks.acquire(path_locks(writes=[item.target for item in files])):
-        publish_files(files)
+async def _publish_generated(
+    files: list[tuple[Path, Path, str]], inputs: list[FileCondition],
+) -> list[FileReplacement]:
+    targets = [path for _, path, _ in files]
+    async with resource_locks.acquire(path_locks(writes=targets)):
+        replacements = [
+            FileReplacement(source, observe_target(path, role)) for source, path, role in files
+        ]
+        publish_files(replacements, inputs=inputs)
+    return replacements
 
 
 async def _export_images(
@@ -174,7 +192,10 @@ async def _export_images(
 ) -> ExportReceipt | GifExportReceipt:
     fixed = [target] if is_gif(target) or target.suffix.lower() in NATIVE_EXTENSIONS else []
     with ExitStack() as staging:
-        async with _export_source(filename, fixed) as source:
+        async with _export_source(filename, fixed) as export_source:
+            source = export_source.source
+            targets = [observe_target(path, role="output_filename") for path in fixed]
+            check_paths([export_source.condition], targets)
             args = ["--batch", source]
             if tag_name is not None:
                 select_frames(await read_sprite_info(source), tag_name=tag_name)
@@ -183,14 +204,21 @@ async def _export_images(
             staged = directory / target.name
             await AsepriteCommand.run_command([*args, "--save-as", str(staged)])
             produced = _generated_images(directory, staged)
-            files = [FileReplacement(path, target.parent / path.name) for path in produced]
-            receipt = _export_receipt(files)
-            if [item.target for item in files] == fixed:
-                publish_files(files)
+            destinations = [target.parent / path.name for path in produced]
+            receipt = _export_receipt(produced, destinations)
+            if destinations == fixed:
+                files = [FileReplacement(produced[0], targets[0])]
+                publish_files(files, inputs=[export_source.condition])
                 return receipt
 
         # Numbered outputs are only known after rendering. Wait without holding the source.
-        await _publish_generated(files)
+        await _publish_generated(
+            [
+                (path, destination, f"output_filename[{index}]")
+                for index, (path, destination) in enumerate(zip(produced, destinations, strict=True))
+            ],
+            [export_source.condition],
+        )
         return receipt
 
 async def export_sprite(*, filename: str = "", output_filename: NonEmptyStr, format: str = "png") -> ToolOutput[GifExportReceipt | ExportReceipt]:
@@ -215,13 +243,19 @@ async def copy_sprite(*, filename: str = "", output_filename: NonEmptyStr, overw
         overwrite: Replace an existing destination (default False)
     """
     target = native_project_path(str(_output_path(output_filename)))
-    async with _export_source(filename, [Path(target)]) as source:
-        if os.path.exists(target) and not overwrite:
-            raise ToolError(f"Output file already exists: {target}")
-        if os.path.exists(target) and os.path.samefile(source, target):
+    async with _export_source(filename, [Path(target)]) as export_source:
+        source = export_source.source
+        destination = observe_target(Path(target), role="output_filename", overwrite=overwrite)
+        same_file = destination.version is not None and (
+            destination.key == export_source.condition.key
+            or destination.version.identity == export_source.condition.version.identity
+        )
+        if same_file:
             receipt = ExportReceipt(files=[str(target)])
             return ToolOutput(summary=f"Sprite already at {target}", data=receipt, next=safe_next(_copy_sprite_next, str(target)))
-        await execute_edit_operation("copy_sprite", {}, source, output_filename=target)
+        await execute_edit_operation(
+            "copy_sprite", {}, source, destination=destination, inputs=[export_source.condition],
+        )
     receipt = ExportReceipt(files=[str(target)])
     return ToolOutput(summary=f"Sprite copied to {target}", data=receipt, next=safe_next(_copy_sprite_next, str(target)))
 
@@ -272,11 +306,9 @@ async def export_slice_project(
             if not value.strip():
                 raise ToolError(f"Renamed layer name cannot be blank for {key!r}")
 
-    async with _export_source(filename, [Path(target)], anchor=False) as source:
-        if os.path.exists(target) and os.path.samefile(source, target):
-            raise ToolError(f"Output path must be distinct from the source project: {target}")
-        if os.path.exists(target) and not overwrite:
-            raise ToolError(f"Output file already exists: {target}; pass overwrite=true to replace it")
+    async with _export_source(filename, [Path(target)], anchor=False) as project:
+        source = project.source
+        destination = observe_target(Path(target), "output_filename", overwrite=overwrite)
         execution, extracted = await execute_edit_with_data(
             "export_slice_project",
             {
@@ -289,7 +321,7 @@ async def export_slice_project(
             },
             _SliceProjectData,
             filename=source,
-            output_filename=target,
+            destination=destination, inputs=[project.condition],
         )
     receipt = SliceProjectReceipt(
         filename=target,
@@ -317,7 +349,10 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
         png_encoding: PNG encoding: default, auto (smaller indexed), indexed (fails >256 entries).
     """
     target = _output_path(output_filename, ".png")
-    async with _export_source(filename, [target]) as source:
+    async with _export_source(filename, [target]) as export_source:
+        source = export_source.source
+        destination = observe_target(target, role="output_filename")
+        check_paths([export_source.condition], [destination])
         info = await read_sprite_info(source)
         frames, _ = select_frames(info, frame_index)
         with _export_directory(target) as directory:
@@ -328,7 +363,7 @@ async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_fi
             if len(produced) != 1 or _image_size(produced[0]) != (info["width"] * scale, info["height"] * scale):
                 raise ToolError("Aseprite returned an invalid single-frame image")
             encoding = apply_png_encoding(produced[0], png_encoding)
-            publish_files([FileReplacement(produced[0], target)])
+            publish_files([FileReplacement(produced[0], destination)], inputs=[export_source.condition])
     return ToolOutput(
         summary=f"Frame {frame_index} exported to {target} at {scale}x{_encoding_suffix([('', encoding)])}",
         data=ExportReceipt(files=[str(target)]),
@@ -357,7 +392,11 @@ async def export_spritesheet(*, filename: str = "", output_filename: NonEmptyStr
     target = _output_path(output_filename, ".png")
     data_target = _output_path(data_filename) if data_filename else None
     outputs = [target, data_target] if data_target else [target]
-    async with _export_source(filename, outputs) as source:
+    async with _export_source(filename, outputs) as export_source:
+        source = export_source.source
+        roles = ["output_filename", "data_filename"] if data_target else ["output_filename"]
+        conditions = [observe_target(path, role=role) for path, role in zip(outputs, roles, strict=True)]
+        check_paths([export_source.condition], conditions)
         info = await read_sprite_info(source)
         frames, _ = select_frames(info, tag_name=tag_name)
         with _export_directory(target) as directory:
@@ -372,15 +411,15 @@ async def export_spritesheet(*, filename: str = "", output_filename: NonEmptyStr
             await AsepriteCommand.run_command(args)
             _image_size(staged)
             encoding = apply_png_encoding(staged, png_encoding)
-            files = [FileReplacement(staged, target)]
+            files = [FileReplacement(staged, conditions[0])]
             if data_target:
                 read_sheet_metadata(staged_data, len(frames))
-                files.append(FileReplacement(staged_data, data_target))
-            publish_files(files)
+                files.append(FileReplacement(staged_data, conditions[1]))
+            publish_files(files, inputs=[export_source.condition])
     return ToolOutput(
-        summary="Sprite sheet exported to " + ", ".join(str(item.target) for item in files)
+        summary="Sprite sheet exported to " + ", ".join(str(item.target.path) for item in files)
         + _encoding_suffix([(target.name, encoding)]),
-        data=ExportReceipt(files=[str(item.target) for item in files]),
+        data=ExportReceipt(files=[str(item.target.path) for item in files]),
     )
 
 
@@ -396,7 +435,8 @@ async def export_layers(*, filename: str = "", output_directory: NonEmptyStr, in
     """
     target = _output_path(output_directory)
     with ExitStack() as staging:
-        async with _export_source(filename, []) as source:
+        async with _export_source(filename, []) as export_source:
+            source = export_source.source
             directory = staging.enter_context(_export_directory(target / "layers.png"))
             args = ["--batch"] + (["--all-layers"] if include_hidden else [])
             await AsepriteCommand.run_command([*args, "--split-layers", source,
@@ -409,11 +449,16 @@ async def export_layers(*, filename: str = "", output_directory: NonEmptyStr, in
         results = [
             (path.relative_to(directory).as_posix(), apply_png_encoding(path, png_encoding)) for path in produced
         ]
-        files = [FileReplacement(path, target / path.relative_to(directory)) for path in produced]
-        await _publish_generated(files)
+        files = await _publish_generated(
+            [
+                (path, target / path.relative_to(directory), f"output_directory[{path.relative_to(directory).as_posix()}]")
+                for path in produced
+            ],
+            [export_source.condition],
+        )
     return ToolOutput(
-        summary="Layers exported to " + ", ".join(str(item.target) for item in files) + _encoding_suffix(results),
-        data=ExportReceipt(files=[str(item.target) for item in files]),
+        summary="Layers exported to " + ", ".join(str(item.target.path) for item in files) + _encoding_suffix(results),
+        data=ExportReceipt(files=[str(item.target.path) for item in files]),
     )
 
 
@@ -440,8 +485,13 @@ async def export_group_sprites(
     outputs = [_output_path(item.output_filename) for item in targets]
     if any(path.suffix.lower() != ".png" for path in outputs):
         raise ToolError("Group sprite output filenames must end in .png")
-    async with _export_source(filename, outputs) as source:
-        require_distinct_paths([Path(source), *outputs])
+    async with _export_source(filename, outputs) as export_source:
+        source = export_source.source
+        conditions = [
+            observe_target(path, role=f"targets[{index}].output_filename")
+            for index, path in enumerate(outputs)
+        ]
+        check_paths([export_source.condition], conditions)
         with tempfile.TemporaryDirectory(prefix="aseprite-group-export-") as directory:
             staging = Path(directory)
             staged = [staging / f"{index}.png" for index in range(len(outputs))]
@@ -458,7 +508,10 @@ async def export_group_sprites(
             results = [
                 (output.name, apply_png_encoding(path, png_encoding)) for path, output in zip(staged, outputs, strict=True)
             ]
-            publish_files([FileReplacement(path, output) for path, output in zip(staged, outputs, strict=True)])
+            publish_files(
+                [FileReplacement(path, condition) for path, condition in zip(staged, conditions, strict=True)],
+                inputs=[export_source.condition],
+            )
     return ToolOutput(
         summary="Exported isolated group sprites" + _encoding_suffix(results),
         data=ExportReceipt(files=[str(path) for path in outputs]),
@@ -530,10 +583,20 @@ async def export_animation_gifs(
         if not is_gif(path):
             raise ToolError(f"Animation output must end in .gif: {path}")
 
-    async with _export_source(filename, outputs, anchor=False) as source:
+    async with _export_source(filename, outputs, anchor=False) as export_source:
+        source = export_source.source
         if Path(source).suffix.lower() not in NATIVE_EXTENSIONS:
             raise ToolError("Animation export requires a native .aseprite or .ase project")
-        require_distinct_paths([Path(source), *outputs])
+        output_roles = []
+        for index, (_, preview_destination) in enumerate(destinations):
+            output_roles.append(f"targets[{index}].output_filename")
+            if preview_destination is not None:
+                output_roles.append(f"targets[{index}].preview.output_filename")
+        conditions = [
+            observe_target(path, role=role)
+            for path, role in zip(outputs, output_roles, strict=True)
+        ]
+        check_paths([export_source.condition], conditions)
 
         info = await read_sprite_info(source)
         if start_frame is not None and end_frame is not None:
@@ -548,14 +611,16 @@ async def export_animation_gifs(
             files = []
             render_targets = []
             deliveries = []
+            condition_by_path = {condition.path: condition for condition in conditions}
             for index, (target, (destination, preview_destination)) in enumerate(zip(targets, destinations, strict=True)):
                 staged = staging / f"{index}.gif"
-                files.append(FileReplacement(staged, destination))
+                files.append(FileReplacement(staged, condition_by_path[destination]))
                 render_target = target.model_dump(include={"group_path", "slice_name"}, exclude_none=True)
                 render_target["path"] = str(staged)
                 if target.preview is not None:
                     staged_preview = staging / f"{index}-preview.gif"
-                    files.append(FileReplacement(staged_preview, preview_destination))
+                    assert preview_destination is not None
+                    files.append(FileReplacement(staged_preview, condition_by_path[preview_destination]))
                     render_target["preview"] = {"path": str(staged_preview), "scale": target.preview.scale}
                 render_targets.append(render_target)
                 deliveries.append(AnimationGifDelivery(
@@ -568,10 +633,10 @@ async def export_animation_gifs(
                 {"frames": frames, "targets": render_targets, "preview_max_pixels": AUTO_PREVIEW_MAX_PIXELS},
                 list[tuple[PositiveInt, PositiveInt]], filename=source,
             )
-            artifacts = [read_gif(item.source, published_path=item.target) for item in files]
+            artifacts = [read_gif(item.source, published_path=item.target.path) for item in files]
             if [(gif.width, gif.height) for gif in artifacts] != sizes:
                 raise ToolError("Aseprite returned GIFs with unexpected dimensions")
-            publish_files(files)
+            publish_files(files, inputs=[export_source.condition])
     receipt = AnimationGifExportReceipt(
         files=[str(path) for path in outputs], gif_artifacts=artifacts, targets=deliveries,
     )
@@ -612,11 +677,12 @@ async def export_minecraft_texture(
 
     async def prepare(locks: Reservation):
         source = locks.source(filename)
+        project = input_file(Path(source), "filename")
         info = await read_sprite_info(source)
         frames, direction = select_frames(info, frame_index, tag_name)
         publish_mcmeta = len(frames) > 1 or emit_mcmeta == "always"
         paths = [target, sidecar] if publish_mcmeta else [target]
-        delivery = StaticDelivery(locks, target.parent, paths, dry_run=dry_run)
+        delivery = StaticDelivery(locks, target.parent, paths, inputs=[project], dry_run=dry_run)
         return source, info, frames, direction, publish_mcmeta, delivery
 
     async with resource_locks.prepare(prepare) as (source, info, frames, direction, publish_mcmeta, delivery):
@@ -641,7 +707,7 @@ async def export_minecraft_texture(
             with Image.open(staged) as image:
                 pixels = image.convert("RGBA")
         publication = delivery.publish(
-            source, [pixels, metadata] if publish_mcmeta else [pixels], overwrite=overwrite, png_encoding=png_encoding,
+            [pixels, metadata] if publish_mcmeta else [pixels], overwrite=overwrite, png_encoding=png_encoding,
         )
     receipt = TextureDelivery(
         **publication.model_dump(), png=str(target), mcmeta=str(sidecar) if publish_mcmeta else None,
@@ -731,6 +797,7 @@ async def export_static_textures(
     async def prepare(locks: Reservation):
         source = locks.source(filename)
         native_project_path(source)
+        project = input_file(Path(source), "filename")
         selected = [frame_index] if frame_index is not None else frame_indices
         if names is not None:
             sources = [TextureSource(slice_name=name) for name in names]
@@ -740,19 +807,20 @@ async def export_static_textures(
             sources = frame_sources(selected)
 
         targets = texture_targets(sources, Path(source).stem, root, filename_pattern, filenames)
-        delivery = StaticDelivery(locks, root, [Path(t.png) for t in targets], dry_run=dry_run)
-        return source, selected, targets, delivery
+        delivery = StaticDelivery(locks, root, [Path(t.png) for t in targets], inputs=[project], dry_run=dry_run)
+        return project, selected, targets, delivery
 
-    async with resource_locks.prepare(prepare) as (source, selected, targets, delivery):
+    async with resource_locks.prepare(prepare) as (project, selected, targets, delivery):
+        source = str(project.path)
         if block_template is not None:
-            block = await load_block(source, block_template)
+            block = await load_block(project, block_template)
             images = [block.images[name] for name in names]
             findings = [d for d in block.diagnostics if d.slot in names]
         elif names is not None:
             _, images = await _slice_images(source, names)
         else:
             _, images = await composite_frames(source, frame_indices=selected)
-        publication = delivery.publish(source, images, overwrite=overwrite, png_encoding=png_encoding)
+        publication = delivery.publish(images, overwrite=overwrite, png_encoding=png_encoding)
     receipt = StaticReceipt(filename=source, textures=targets, diagnostics=findings, **publication.model_dump())
     warnings = sum(item.level == "warning" for item in findings)
     return ToolOutput(summary=f"{publication.summary()}, {warnings} warning(s)", data=receipt)
@@ -778,8 +846,13 @@ async def export_atlas(
     png, manifest = _output_path(output_filename), _output_path(data_filename)
     if png.suffix.lower() != ".png" or manifest.suffix.lower() != ".json":
         raise ToolError("Atlas output_filename must end in .png and data_filename in .json")
-    async with _export_source(filename, [png, manifest]) as source:
-        require_distinct_paths([Path(source), png, manifest])
+    async with _export_source(filename, [png, manifest]) as export_source:
+        source = export_source.source
+        conditions = [
+            observe_target(png, role="output_filename"),
+            observe_target(manifest, role="data_filename"),
+        ]
+        check_paths([export_source.condition], conditions)
 
         with _export_directory(png) as staging:
             staged_png = staging / "atlas.png"
@@ -795,7 +868,10 @@ async def export_atlas(
             width, height = snapshot.size
             body = {"schema_version": 1, "width": width, "height": height, "sha256": checksum, "sprites": sprites}
             staged_manifest.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            publish_files([FileReplacement(staged_png, png), FileReplacement(staged_manifest, manifest)])
+            publish_files(
+                [FileReplacement(staged_png, conditions[0]), FileReplacement(staged_manifest, conditions[1])],
+                inputs=[export_source.condition],
+            )
     return ToolOutput(
         summary=f"Atlas exported to {png} and {manifest}{_encoding_suffix([(png.name, encoding)])}",
         data=ExportReceipt(files=[str(png), str(manifest)]),
@@ -887,7 +963,9 @@ async def _export_slice_textures(
         textures.append({"slice_name": name, "png": str(png), "mcmeta": str(sidecar) if sidecar else None})
 
     async def prepare(locks: Reservation):
-        return locks.source(filename), StaticDelivery(locks, root, paths, dry_run=dry_run)
+        source = locks.source(filename)
+        project = input_file(Path(source), "filename")
+        return source, StaticDelivery(locks, root, paths, inputs=[project], dry_run=dry_run)
 
     async with resource_locks.prepare(prepare) as (source, delivery):
         slices, images = await _slice_images(source, names)
@@ -896,7 +974,7 @@ async def _export_slice_textures(
             contents.append(image)
             if metadata is not None:
                 contents.append(metadata(item))
-        publication = delivery.publish(source, contents, overwrite=overwrite, png_encoding=png_encoding)
+        publication = delivery.publish(contents, overwrite=overwrite, png_encoding=png_encoding)
     receipt = SliceDelivery(textures=textures, **publication.model_dump())
     return ToolOutput(summary=receipt.summary(), data=receipt)
 
@@ -1080,6 +1158,7 @@ async def import_image_as_layer(*, filename: str = "", image_path: NonEmptyStr, 
         }
         execution, result = await execute_edit_with_data(
             "import_image_as_layer", arguments, ImportResult, filename=filename,
+            inputs=[prepared.input_file],
         )
     receipt = ImportReceipt(
         filename=filename, layer_paths=execution.layer_paths, frame=frame_index, **result.model_dump(),

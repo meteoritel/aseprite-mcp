@@ -1,5 +1,6 @@
 """Structural and pixel diagnostics, with explicit repairs."""
 
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -7,6 +8,7 @@ from pydantic import AfterValidator, Field, field_validator
 
 from ..core.contracts import ContractModel, FrameIndex, LayerRef, NextStep, Region, ToolOutput, unique_items
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data
+from ..core.file_publication import existing_target
 from ..core.frame_review import EditReview
 from ..core.image_read import is_raster_image, read_raster_rgba
 from ..core.operations import run_operation
@@ -178,6 +180,7 @@ async def clean_isolated_pixels(
         protect_diagonals: Keep isolated pixels connected to a same-color diagonal neighbor.
     """
     filename = prepare_filename(filename)
+    destination = existing_target(Path(filename))
     sampled = await sample_cels(filename, layer_name, frame_index, frame_index, region,
                                 max_pixels=MAX_LAYER_REVIEW_PIXELS, margin=1)
     if frame_index not in sampled.frames:
@@ -188,7 +191,7 @@ async def clean_isolated_pixels(
     if replacements:
         _, count = await execute_edit_with_data("clean_isolated_pixels", {
             "layer_name": sampled.layer_name, "frame_index": frame_index, "replacements": replacements,
-        }, int, filename=filename)
+        }, int, filename=filename, destination=destination)
     return ToolOutput(
         summary=f"Cleaned {count} isolated pixels",
         data=PixelEditReceipt(filename=filename, layer_paths=[sampled.layer_name], frame=frame_index, changed_pixels=count),

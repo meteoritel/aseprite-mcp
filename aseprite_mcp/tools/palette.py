@@ -1,5 +1,6 @@
 import colorsys
 from bisect import bisect_left
+from pathlib import Path
 from struct import iter_unpack
 from typing import Annotated, Literal
 
@@ -9,6 +10,7 @@ from pydantic import Field
 from ..core.colors import hex_rgba, hex_rgb, relative_luminance
 from ..core.contracts import ColorMapping, FrameIndex, HexColor, LayerRef, NextStep, Region, StoredPaletteColors, ToolOutput
 from ..core.editing import edit_output, execute_edit_operation, execute_edit_with_data, parse_palette_colors
+from ..core.file_publication import existing_target
 from ..core.operations import run_operation
 from ..core.pixel_sample import sample_cels
 from ..core.region_read import MAX_REGION_PIXELS
@@ -366,6 +368,7 @@ async def recolor_by_luminance(
             raise ToolError(f"target_palette must contain opaque RGB colors: {color!r}")
         target.add(rgba[:3])
     filename = prepare_filename(filename)
+    destination = existing_target(Path(filename))
     sampled = await sample_cels(filename, layer_name, start_frame, end_frame, region, max_pixels=MAX_REGION_PIXELS)
     mappings = _luminance_mapping(list(sampled.frames.values()), target)
     count = 0
@@ -373,7 +376,7 @@ async def recolor_by_luminance(
         _, count = await execute_edit_with_data("recolor_by_luminance", {
             "layer_name": sampled.layer_name, "region": sampled.region.model_dump(), "mappings": mappings,
             "start_frame": start_frame, "end_frame": end_frame,
-        }, int, filename=filename)
+        }, int, filename=filename, destination=destination)
     return ToolOutput(
         summary=f"Recolored {count} pixels by luminance",
         data=PixelEditReceipt(filename=filename, layer_paths=[sampled.layer_name], frame=start_frame, changed_pixels=count),

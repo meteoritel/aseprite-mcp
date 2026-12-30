@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import io
 from pathlib import Path
 import re
 from typing import Annotated, Literal
@@ -14,6 +15,7 @@ from pydantic import AfterValidator, Field
 
 from ..contracts import ContractModel, NonnegativeInt, Region, unique_items
 from ..editing import NATIVE_EXTENSIONS
+from ..file_publication import FileCondition
 from ..pixel_metrics import Coordinate, PixelGrid, alpha_counts
 from ..region_read import MAX_REGION_PIXELS, check_region_budget
 from ..static_textures import composite_frames
@@ -330,22 +332,24 @@ def _require_square_size(width: int, height: int, filename: str) -> int:
 
 
 async def load_plant_source(
-    filename: str,
+    project: FileCondition,
     *,
+    png: bytes | None = None,
     frame_index: int | None = None,
     tag_name: str = "",
     age_ranges: Sequence[Sequence[int]] | None = None,
     growth_property: str = "age",
 ) -> LoadedPlantSource:
     """Validate source format, resolve selected frames and age ranges, and read composited RGBA textures."""
-    if is_png_path(filename):
+    filename = str(project.path)
+    if png is not None:
         if tag_name:
             raise ToolError("External PNG images do not have animation tags; omit tag_name")
         if frame_index is not None and frame_index != 1:
             raise ToolError("External PNG images only support frame_index=1")
 
         try:
-            with Image.open(filename) as raw_image:
+            with Image.open(io.BytesIO(png)) as raw_image:
                 if raw_image.format != "PNG" or raw_image.n_frames != 1:
                     raise ToolError("Expected a single square PNG")
                 canvas_size = _require_square_size(raw_image.width, raw_image.height, filename)

@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..concurrency import Reservation, resource_locks
 from ..contracts import ContractModel
+from ..file_publication import input_file
 from ..inspection import read_sprite_info, select_frames
 from ..png_encoding import PngEncoding
 from ..static_delivery import Overwrite, Publication, StaticDelivery
@@ -73,6 +74,7 @@ async def deliver_plant(
         path = locks.source(filename)
         if not is_native_project_path(path):
             raise ToolError("export_minecraft_plant requires a native .aseprite or .ase project")
+        source_input = input_file(Path(path), "filename")
         if age_ranges is not None:
             count = len(age_ranges)
         elif frame_index is not None:
@@ -82,12 +84,12 @@ async def deliver_plant(
             count = len(frames)
         stages = plan_plant_export(resource, root, count, growth=age_ranges is not None or count > 1)
         targets = [target for stage in stages for target in (stage.texture_file, stage.model_file)]
-        delivery = StaticDelivery(locks, root, [*targets, blockstate], dry_run=dry_run)
-        return path, stages, delivery
+        delivery = StaticDelivery(locks, root, [*targets, blockstate], inputs=(source_input,), dry_run=dry_run)
+        return source_input, stages, delivery
 
-    async with resource_locks.prepare(prepare) as (path, stages, delivery):
+    async with resource_locks.prepare(prepare) as (project, stages, delivery):
         source = await load_plant_source(
-            path, frame_index=frame_index, tag_name=tag_name, age_ranges=age_ranges, growth_property=growth_property,
+            project, frame_index=frame_index, tag_name=tag_name, age_ranges=age_ranges, growth_property=growth_property,
         )
         variants = {}
         contents = []
@@ -109,7 +111,7 @@ async def deliver_plant(
                 texture_file=str(target.texture_file), model_file=str(target.model_file),
             ))
         contents.append({"variants": variants})
-        publication = delivery.publish(path, contents, overwrite=overwrite, png_encoding=png_encoding)
+        publication = delivery.publish(contents, overwrite=overwrite, png_encoding=png_encoding)
     return PlantExportReceipt(
         filename=source.filename,
         block_id=resource.full_id,

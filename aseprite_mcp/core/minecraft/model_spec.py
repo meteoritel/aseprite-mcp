@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ from pydantic import BeforeValidator, ValidationError, model_validator
 from ..concurrency import Reservation
 from ..contracts import ContractModel, NonEmptyStr, PositiveInt, Region
 from ..editing import NATIVE_EXTENSIONS
+from ..file_publication import FileCondition, input_file
 from ..operations import run_operation
 from ..state import get_active_file
 from .custom_block import (
@@ -167,7 +168,7 @@ class ModelRequest:
             if path.suffix.lower() != ".png":
                 raise ToolError(f"textures.{name}.png_path must point to a .png file: '{path}'")
             png_paths[name] = path
-        return ResolvedModel(plan, elements, roots, self, filename, png_paths)
+        return ResolvedModel(plan, elements, roots, self, filename, png_paths, plan.inputs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +179,7 @@ class ResolvedModel:
     request: ModelRequest
     filename: str | None
     png_paths: dict[str, Path]
+    inputs: tuple[FileCondition, ...] = ()
 
     def for_project(self, *, texture_size: int, uv_guide_layer: str | None) -> EmbeddedModelSpec:
         plan = self.plan
@@ -241,5 +243,7 @@ async def resolve_model_input(
     if Path(source).suffix.lower() not in NATIVE_EXTENSIONS:
         return request.resolve(locks, filename=source, textures=textures)
 
+    project_input = input_file(Path(source), "filename")
     state = await read_native_model_project_state(source)
-    return request.resolve(locks, state.model_spec, filename=source, textures=textures)
+    resolved = request.resolve(locks, state.model_spec, filename=source, textures=textures)
+    return replace(resolved, inputs=(project_input, *resolved.inputs))

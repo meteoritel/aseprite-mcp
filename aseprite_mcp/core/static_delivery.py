@@ -1,5 +1,6 @@
 """Compare and publish textures and their optional JSON definitions."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -11,7 +12,9 @@ from PIL import Image
 
 from .concurrency import Reservation
 from .contracts import ContractModel
-from .file_publication import FileReplacement, publish_files, require_distinct_paths
+from .file_publication import (
+    FileCondition, FileReplacement, check_paths, observe_target, publish_files, read_file, verify_files,
+)
 from .png_encoding import PngEncoding, apply_png_encoding, matches_png, require_indexable
 
 TextureOverwrite = Literal["none", "textures"]
@@ -52,15 +55,17 @@ class Publication(ContractModel):
         return f"Published {len(self.files)} changed file(s){note}"
 
 
-def check_static_sidecar(sidecar: Path) -> None:
+def check_static_sidecar(sidecar: Path) -> FileCondition:
     advice = "Repair the sidecar or choose a different target."
     try:
-        content = sidecar.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        if not sidecar.is_symlink():
-            return
-        raise ToolError(f"Could not read existing metadata '{sidecar}'. {advice}") from exc
-    except (OSError, UnicodeError) as exc:
+        condition = observe_target(sidecar, "preserved .mcmeta")
+        if condition.version is None:
+            return condition
+        version, raw = read_file(sidecar, condition.role)
+        if version != condition:
+            raise ToolError("Metadata changed while reading")
+        content = raw.decode("utf-8")
+    except (ToolError, UnicodeError) as exc:
         raise ToolError(f"Could not read existing metadata '{sidecar}': {exc}. {advice}") from exc
     try:
         metadata = json.loads(content)
@@ -70,34 +75,28 @@ def check_static_sidecar(sidecar: Path) -> None:
         raise ToolError(f"Expected a JSON object in '{sidecar}'. {advice}")
     if "animation" in metadata:
         raise ToolError(f"Static PNG conflicts with existing animation metadata in '{sidecar}'. {advice}")
+    return version
 
 
 def _compare(
-    item: Texture | Definition, overwrite: Overwrite, destinations: set[Path], encoding: PngEncoding,
+    item: Texture | Definition, target: FileCondition, overwrite: Overwrite, encoding: PngEncoding,
 ) -> FileChange:
     path = item.target
-    exists = path.exists()
+    exists = target.version is not None
 
     def conflict(reason: str) -> FileChange:
         return FileChange(path=str(path), exists=exists, status="conflict", reason=reason)
 
-    if any(parent.exists() and not parent.is_dir() for parent in path.parents):
-        return conflict("A parent path is a file")
-    if path.is_symlink() or (exists and not path.is_file()):
-        return conflict("Expected a regular target file")
-    sidecar = Path(str(path) + ".mcmeta")
-    if isinstance(item, Texture) and sidecar not in destinations:
-        try:
-            check_static_sidecar(sidecar)
-        except ToolError as exc:
-            return conflict(str(exc))
     if not exists:
         return FileChange(path=str(path), exists=False, status="created", reason="New file")
+    compared, content = read_file(path, target.role)
+    if compared != target:
+        return conflict("Target changed since reservation; re-read before retrying.")
     try:
         if isinstance(item, Texture):
-            same = matches_png(path, item.image, encoding)
+            same = matches_png(content, item.image, encoding)
         else:
-            same = json.loads(path.read_text(encoding="utf-8-sig")) == item.document
+            same = json.loads(content.decode("utf-8-sig")) == item.document
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
         return conflict(f"Cannot compare existing file: {exc}")
     if same:
@@ -113,57 +112,82 @@ def _compare(
 class StaticDelivery:
     """Bind publication to the exact ordered paths reserved before pixel sampling."""
 
-    def __init__(self, locks: Reservation, root: Path, targets: list[Path], *, dry_run: bool):
-        require_distinct_paths(targets)
-        destinations = set(targets)
+    def __init__(
+        self, locks: Reservation, root: Path, targets: list[Path], *, inputs: Sequence[FileCondition], dry_run: bool,
+    ):
         resolved_root = root.resolve()
         for path in targets:
-            if not path.resolve().is_relative_to(resolved_root) or any(p in destinations for p in path.parents):
+            if not path.resolve().is_relative_to(resolved_root):
                 raise ToolError(f"Invalid destination under output_directory: {path}")
 
-        sidecars = [Path(str(path) + ".mcmeta") for path in targets if path.suffix.lower() == ".png"]
+        destinations = set(targets)
+        sidecars = {Path(str(path) + ".mcmeta") for path in targets if path.suffix.lower() == ".png"}
+        self.preserved = sidecars - destinations
         if dry_run:
-            locks.reserve(reads=[*targets, *sidecars])
+            locks.reserve(reads=[*targets, *self.preserved])
         else:
-            locks.reserve(reads=sidecars, writes=targets)
+            locks.reserve(reads=self.preserved, writes=targets)
         self.targets = tuple(targets)
         self.dry_run = dry_run
+        self.inputs = tuple(inputs)
+        self.conditions = [
+            observe_target(path, f"output_directory[{index}] {path.name}") for index, path in enumerate(targets)
+        ]
+        check_paths(self.inputs, self.conditions)
 
     def publish(
-        self, source: str, contents: list[Image.Image | dict[str, object]], *, overwrite: Overwrite,
-        png_encoding: PngEncoding = "default",
+        self, contents: list[Image.Image | dict[str, object]], *, overwrite: Overwrite,
+        png_encoding: PngEncoding = "default", extra_inputs: Sequence[FileCondition] = (),
     ) -> Publication:
-        require_distinct_paths([Path(source), *self.targets])
-        destinations = set(self.targets)
+        dependencies = list(dict.fromkeys((*self.inputs, *extra_inputs)))
+        check_paths(dependencies, self.conditions)
         items = [
             Texture(path, content) if isinstance(content, Image.Image) else Definition(path, content)
             for path, content in zip(self.targets, contents, strict=True)
         ]
-        changes = [_compare(item, overwrite, destinations, png_encoding) for item in items]
+        changes = []
+        for item, target in zip(items, self.conditions, strict=True):
+            sidecar = Path(str(item.target) + ".mcmeta")
+            if sidecar in self.preserved:
+                try:
+                    dependencies.append(check_static_sidecar(sidecar))
+                except ToolError as exc:
+                    changes.append(FileChange(
+                        path=str(item.target), exists=target.version is not None, status="conflict", reason=str(exc),
+                    ))
+                    continue
+            changes.append(_compare(item, target, overwrite, png_encoding))
+
         receipt = Publication(dry_run=self.dry_run, overwrite=overwrite, png_encoding=png_encoding, changes=changes, files=[])
         conflicts = [f"{c.path}: {c.reason}" for c in changes if c.status == "conflict"]
         if conflicts and not self.dry_run:
             raise ToolError("No files written. " + "\n".join(conflicts))
 
         pending = []
-        for item, change in zip(items, changes, strict=True):
+        for item, target, change in zip(items, self.conditions, changes, strict=True):
             if self.dry_run or change.status == "unchanged":
                 if png_encoding == "indexed" and isinstance(item, Texture):
                     require_indexable(item.image)
+                if change.status == "unchanged":
+                    dependencies.append(target)
             else:
-                pending.append(item)
+                pending.append((item, target))
 
         if pending:
-            _publish_changes(pending, png_encoding)
-            receipt.files = [str(item.target) for item in pending]
+            _publish_changes(pending, png_encoding, dependencies)
+            receipt.files = [str(target.path) for _, target in pending]
+        else:
+            verify_files(dependencies)
         return receipt
 
 
-def _publish_changes(items: list[Texture | Definition], encoding: PngEncoding) -> None:
+def _publish_changes(
+    items: list[tuple[Texture | Definition, FileCondition]], encoding: PngEncoding, inputs: Sequence[FileCondition],
+) -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="aseprite-static-") as work:
             staged = []
-            for index, item in enumerate(items):
+            for index, (item, target) in enumerate(items):
                 output = Path(work) / f"{index}{item.target.suffix}"
                 if isinstance(item, Texture):
                     item.image.save(output, format="PNG")
@@ -175,7 +199,7 @@ def _publish_changes(items: list[Texture | Definition], encoding: PngEncoding) -
                         png.verify()
                 else:
                     output.write_text(json.dumps(item.document, indent=2) + "\n", encoding="utf-8")
-                staged.append(FileReplacement(output, item.target))
-            publish_files(staged)
+                staged.append(FileReplacement(output, target))
+            publish_files(staged, inputs=inputs)
     except OSError as exc:
         raise ToolError(f"Could not stage export: {exc}") from exc

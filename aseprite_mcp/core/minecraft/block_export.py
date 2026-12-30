@@ -6,6 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..concurrency import Reservation, resource_locks
 from ..contracts import ContractModel
+from ..file_publication import input_file
 from ..png_encoding import PngEncoding
 from ..static_delivery import Overwrite, Publication, StaticDelivery
 from ..static_textures import TextureDiagnostic
@@ -67,8 +68,11 @@ async def deliver_block(
 
     async def prepare(locks: Reservation):
         source = locks.source(filename)
-        delivery = StaticDelivery(locks, root, [*paths.values(), model_file, state_file], dry_run=dry_run)
-        return source, delivery
+        source_input = input_file(Path(source), "filename")
+        delivery = StaticDelivery(
+            locks, root, [*paths.values(), model_file, state_file], inputs=(source_input,), dry_run=dry_run,
+        )
+        return source_input, delivery
 
     async with resource_locks.prepare(prepare) as (source, delivery):
         block = await load_block(source, template)
@@ -76,7 +80,7 @@ async def deliver_block(
         model_json = {"parent": parent, "textures": bindings}
         state_json = {"variants": {"": {"model": model}}}
         publication = delivery.publish(
-            source, [*images, model_json, state_json], overwrite=overwrite, png_encoding=png_encoding,
+            [*images, model_json, state_json], overwrite=overwrite, png_encoding=png_encoding,
         )
     return BlockExportReceipt(
         **publication.model_dump(), filename=block.filename, template=template, face_size=block.size,

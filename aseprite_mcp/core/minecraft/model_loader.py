@@ -14,6 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..commands import reject_traversal
 from ..concurrency import Reservation
+from ..file_publication import FileCondition, read_file
 from ..static_textures import TextureDiagnostic
 from .block import DIRECTIONS, TEMPLATES, BlockTemplate
 from .custom_block import (
@@ -24,7 +25,7 @@ from .resources import ParsedBlockId, parse_block_id
 from .version import MinecraftRelease, resolve_minecraft_version
 
 _MAX_CACHE_ENTRIES = 64
-_JSON_CACHE: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
+_JSON_CACHE: OrderedDict[bytes, dict[str, Any]] = OrderedDict()
 
 _NON_STATIC_PARENTS = frozenset({
     "minecraft:builtin/generated",
@@ -104,27 +105,24 @@ def _find_asset_in_roots(
     return None
 
 
-def _read_model_json_cached(path: Path) -> dict[str, Any]:
+def _read_model_json_cached(path: Path, role: str) -> tuple[FileCondition, dict[str, Any]]:
     resolved = path.resolve()
-    try:
-        stat = resolved.stat()
-    except OSError as exc:
-        raise ToolError(f"Cannot read model JSON '{resolved}': {exc}") from exc
-    key = (os.path.normcase(str(resolved)), stat.st_mtime_ns, stat.st_size)
-    cached = _JSON_CACHE.get(key)
+    condition, content = read_file(resolved, role)
+    digest = condition.version.digest
+    cached = _JSON_CACHE.get(digest)
     if cached is not None:
-        _JSON_CACHE.move_to_end(key)
-        return cached
+        _JSON_CACHE.move_to_end(digest)
+        return condition, cached
     try:
-        parsed = json.loads(resolved.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        parsed = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ToolError(f"Invalid model JSON '{resolved}': {exc}") from exc
     if not isinstance(parsed, dict):
         raise ToolError(f"Model JSON root must be an object: '{resolved}'")
-    _JSON_CACHE[key] = parsed
+    _JSON_CACHE[digest] = parsed
     while len(_JSON_CACHE) > _MAX_CACHE_ENTRIES:
         _JSON_CACHE.popitem(last=False)
-    return parsed
+    return condition, parsed
 
 
 def _builtin_vanilla_elements(parent: ParsedBlockId) -> tuple[list[dict[str, Any]], dict[str, str]] | None:
@@ -313,6 +311,7 @@ def load_model_json_plan(
     roots = resolve_resource_roots(locks, resolved_model, resource_roots)
 
     chain_docs: list[tuple[str, dict[str, Any]]] = []
+    input_conditions: list[FileCondition] = []
     parent_chain: list[str] = []
     diagnostics: list[TextureDiagnostic] = []
     visited_files: set[str] = set()
@@ -327,7 +326,8 @@ def load_model_json_plan(
         if key in visited_files:
             raise ToolError(f"Cyclic parent inheritance detected at '{current_path}'")
         visited_files.add(key)
-        doc = _read_model_json_cached(current_path)
+        condition, doc = _read_model_json_cached(current_path, f"model[{len(chain_docs)}]")
+        input_conditions.append(condition)
         chain_docs.append((str(current_path), doc))
 
         raw_parent = doc.get("parent")
@@ -516,4 +516,5 @@ def load_model_json_plan(
         slot_aliases=aliases,
         explicit_slots=explicit_slots,
         model_diagnostics=tuple(diagnostics),
+        inputs=tuple(input_conditions),
     )
