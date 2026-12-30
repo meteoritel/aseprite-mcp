@@ -335,7 +335,7 @@ def test_uv_mappings_texel_density_mixed_diagnostics_and_multiblock(tmp_path):
     assert Path(exported.textures["leg"].texture_file).is_file()
     with pytest.raises(ValueError, match="png_path"):
         TextureSlotBinding(png_path=str(sofa_png), slice_name="body")
-    with pytest.raises(ToolError, match="collides"):
+    with pytest.raises(ToolError, match="Publication requires distinct paths"):
         run(export_minecraft_model(
             block_id="demo:double_sofa",
             output_directory=str(export_root),
