@@ -11,6 +11,9 @@ from .core.contracts import LISTED_OUTPUT_SCHEMA
 from .core.instructions import load_instructions
 from .tool_dispatch import ToolDispatcher
 
+__version__ = "0.1.0"
+__author__ = "Divyansh Singh"
+
 
 @asynccontextmanager
 async def _lifespan(server):
@@ -44,8 +47,6 @@ def create_server() -> AsepriteServer:
     """Assemble the public tools and the discovery interface."""
     instructions = load_instructions(Path(__file__).resolve().parent / "instructions.md")
     dispatcher = ToolDispatcher.from_catalog()
-    return AsepriteServer("aseprite", instructions=instructions, dispatcher=dispatcher, lifespan=_lifespan)
-
-
-__version__ = "0.1.0"
-__author__ = "Divyansh Singh"
+    return AsepriteServer(
+        "aseprite", version=__version__, instructions=instructions, dispatcher=dispatcher, lifespan=_lifespan,
+    )

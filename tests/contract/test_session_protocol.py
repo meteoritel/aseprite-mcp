@@ -11,6 +11,7 @@ import sys
 from PIL import Image
 import pytest
 
+from aseprite_mcp import __version__
 from support import REPO_ROOT, call, connected_server
 
 pytestmark = pytest.mark.contract
@@ -117,6 +118,19 @@ def copied_package_root(tmp_path_factory):
     return staging
 
 
+def test_source_cli_ignores_other_installation_metadata(copied_package_root, tmp_path):
+    metadata = tmp_path / "aseprite_mcp-99.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: aseprite-mcp\nVersion: 99.0\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "aseprite_mcp", "--version"],
+        cwd=copied_package_root, env=dict(os.environ, PYTHONPATH=str(tmp_path)),
+        capture_output=True, text=True, encoding="utf-8", timeout=10, check=True,
+    )
+    assert result.stdout.strip() == f"aseprite-mcp {__version__}"
+
+
 def test_startup_reports_a_missing_instructions_file(copied_package_root):
     instructions = copied_package_root / "aseprite_mcp" / "instructions.md"
     instructions.unlink()
@@ -181,7 +195,7 @@ def test_installed_server_starts_from_external_cwd_and_preserves_workspace(tmp_p
     )
     assert result.returncode == 0, result.stderr
     replies = {msg["id"]: msg for msg in (json.loads(line) for line in result.stdout.splitlines() if line.strip()) if "id" in msg}
-    assert "result" in replies[0]
+    assert replies[0]["result"]["serverInfo"]["version"] == __version__
     review = replies[1]["result"]
     assert not review["isError"], review
     assert Path(review["structuredContent"]["data"]["filename"]).resolve() == raster.resolve()

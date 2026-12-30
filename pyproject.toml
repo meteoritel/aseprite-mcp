@@ -1,6 +1,6 @@
 [project]
 name = "aseprite-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "MCP server for creating, editing, reviewing, and exporting pixel art and animations with local Aseprite."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -20,8 +20,14 @@ aseprite-mcp = "aseprite_mcp.__main__:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "aseprite_mcp/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["aseprite_mcp"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "aseprite_mcp/__init__.py" }]
 
 [dependency-groups]
 dev = [

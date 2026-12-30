@@ -2,7 +2,7 @@
 
 ## 启动
 
-开发环境使用 uv（建议 `0.11+`，按 `.python-version` 自动管理 Python 3.13；离线主机预装 Python 3.13）和本机 Aseprite `1.3+`。在仓库根目录运行以下命令。
+开发与客户端共用 uv 项目环境（建议 `0.11+`）。[`.python-version`](../.python-version) 选择 Python 3.13，[发行包](../pyproject.toml) 要求 Python ≥ 3.13。安装本机 Aseprite `1.3+` 后，在仓库根目录运行以下命令。
 
 ```sh
 uv sync --locked
@@ -13,6 +13,33 @@ uv run --locked aseprite-mcp
 服务通过 stdio 启动（也兼容 `uv run --locked -m aseprite_mcp`），读取仓库根目录 `.env`（可从 `sample.env` 复制创建）和包内运行指令。Aseprite 定位顺序为：进程 / 客户端 `env` > 仓库根 `.env` > `PATH` > 常见默认安装位置。`ASEPRITE_MCP_WORKSPACE`（兼容旧拼写 `ASERITE_MCP_WORKSPACE`）指定相对素材及新建工程路径的基准，默认使用服务工作目录；`ASEPRITE_MAX_CONCURRENCY` 控制并行 Aseprite 子进程上限（默认 4）。 [环境变量示例](../sample.env) · [运行指令](../aseprite_mcp/instructions.md) · [配套 Skill](../skills/aseprite-mcp-use/SKILL.md)
 
 客户端从其他目录启动时，使用 `uv run --project <仓库绝对路径> --locked aseprite-mcp` 以保留客户端工作目录。Codex 使用 TOML 配置，支持 `mcpServers` 的客户端使用 JSON。 [安装与配置](../README.md#安装与配置)
+
+离线时，已安装 Python 3.13 且依赖和构建工具已缓存的主机可以给 `uv sync` 和 `uv run` 加上 `--offline --no-python-downloads`。项目环境已同步时，客户端也可直接使用该环境中 `aseprite-mcp` 的绝对路径。
+
+`check` 和原生测试夹具共用[能力预检](../aseprite_mcp/core/preflight.py)。版本命令和[内存像素探针](../aseprite_mcp/lua_runtime/preflight.lua)分别限时 15 秒，均不读取标准输入。`launch failed` 表示无法定位或启动程序；`wrong product` 和 `unsupported version` 表示程序或版本不符；`missing capability` 指出失败的 Lua 操作；`inconclusive` 表示超时、版本无法识别或缺少可信回执。工作目录可写不代表其他目录支持新文件独占发布。
+
+## 独立 wheel 验收
+
+版本只改包内的 [`__version__`](../aseprite_mcp/__init__.py)。[Hatchling](../pyproject.toml) 从源码读取发行版本，CLI 和 MCP 握手直接使用同一值；源码启动不依赖安装元数据。修改版本后用 `uv sync --locked` 刷新可编辑安装。
+
+在仓库根目录构建 wheel 并导出锁定的运行依赖，不把可编辑项目本身放进依赖清单：
+
+```sh
+uv build --wheel
+uv export --locked --no-dev --no-emit-project --format pylock.toml --output-file dist/pylock.toml
+```
+
+进入仓库外的空目录，用新环境安装刚构建的 wheel。将 `REPO` 替换为仓库绝对路径，`WHEEL` 替换为本次构建的完整文件名。独立安装不读取仓库的 `.env`；自动发现不到 Aseprite 时，在当前终端设置 `ASEPRITE_PATH`。
+
+```sh
+uv venv --python 3.13 wheel-env
+uv pip install --python wheel-env -r "REPO/dist/pylock.toml"
+uv pip install --python wheel-env "REPO/dist/WHEEL"
+uv pip check --python wheel-env
+wheel-env/Scripts/python.exe -I "REPO/scripts/check_wheel.py"
+```
+
+macOS / Linux 最后一行改用 `wheel-env/bin/python`。[验收脚本](../scripts/check_wheel.py) 核对包路径、发行元数据、Python 和 CLI 版本，运行 `check`，读取 Minecraft 版本表，再通过 stdio 验证 `serverInfo.version`、内置指令和 Lua 创建、写入、回读像素的结果。`-I` 隔离源码搜索路径，子进程不继承 `PYTHONPATH`。
 
 ## 维护工具契约
 

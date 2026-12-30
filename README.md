@@ -14,7 +14,7 @@
 
 ## 安装与配置
 
-前置要求：[uv](https://docs.astral.sh/uv/)（建议 `0.11+`）和本机安装的 [Aseprite](https://www.aseprite.org/) `1.3+`（依赖 Aseprite 1.3 Lua API，已在 Aseprite 1.3.x / Lua API v40 验证）。Python 3.13 由 `uv` 按 [`.python-version`](.python-version) 自动管理，无需手工升级系统 Python；离线或禁止自动下载解释器的主机需预装 Python 3.13。
+安装 [uv](https://docs.astral.sh/uv/)（建议 `0.11+`）和本机 [Aseprite](https://www.aseprite.org/) `1.3+`。本地开发和 MCP 客户端共用 `uv` 项目环境：按 [`.python-version`](.python-version) 选择 Python 3.13，按 [`uv.lock`](uv.lock) 同步依赖，不用更换系统 Python。独立安装发行包要求 Python ≥ 3.13。
 
 ### 1. 同步依赖并自检
 
@@ -25,7 +25,11 @@ uv sync --locked
 uv run --locked aseprite-mcp check
 ```
 
-`check` 会检查 Python 版本、核心依赖、包内资产、Aseprite 可执行文件与 `--version` 输出，以及工作目录可写性。Aseprite 位于 `PATH` 或常见默认安装位置（Windows Steam、`Program Files/Aseprite`、Scoop，macOS `/Applications/Aseprite.app`，Linux Steam）时会自动发现，无需填写 `ASEPRITE_PATH`。
+`check` 列出 Python 解释器、依赖、包内资源、实际选用的 Aseprite 路径和配置来源，并检查工作目录能否写入临时文件。Aseprite 在 `PATH` 或常见安装位置（Windows Steam、`Program Files/Aseprite`、Scoop，macOS `/Applications/Aseprite.app`，Linux Steam）时可自动发现。
+
+预检拒绝其他程序和明确低于 1.3 的版本。正式版和 `Aseprite 1.x-dev` 这样的开发构建都要在临时目录通过 Lua 脚本参数、JSON 编解码和内存像素读写检查。预检不打开用户工程，也不会随每次工具调用执行。
+
+离线主机可用已安装的 Python 3.13 和已缓存的依赖执行 `uv sync --locked --offline --no-python-downloads`。环境已同步时，也可以直接运行 `.venv/Scripts/aseprite-mcp.exe check`（Windows）或 `.venv/bin/aseprite-mcp check`（macOS / Linux）。
 
 服务会自动加载包内的 [instructions.md](aseprite_mcp/instructions.md) 作为 MCP `instructions`；如需在客户端中独立安装配套工作流指南，可安装或链接 [skills/aseprite-mcp-use](skills/aseprite-mcp-use/SKILL.md)。
 
