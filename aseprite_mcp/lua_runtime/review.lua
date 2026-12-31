@@ -62,13 +62,13 @@ function review.sample_nine_slice(args)
     local frame = cels.require_frame(sprite, args.source_frame)
     local selected = slices.find(sprite, args.slice_name, true)
     if not selected then
-        error("Slice '" .. args.slice_name .. "' not found; call create_slice (step 2) first or check list_slices (step 3)")
+        error("Slice '" .. args.slice_name .. "' not found; use call_tool for list_slices to check names or create_slice to define a new slice")
     end
     local bounds = selected.bounds
     if not slices.inside_canvas(sprite, bounds) then
         error("Slice '" .. args.slice_name .. "' bounds are outside the canvas")
     end
-    local center = assert(selected.center, "Slice '" .. args.slice_name .. "' has no 9-patch center; call set_slice_center (step 2) first")
+    local center = assert(selected.center, "Slice '" .. args.slice_name .. "' has no 9-patch center; use call_tool for set_slice_center first")
     local cropped = Image(bounds.width, bounds.height, ColorMode.RGB)
     if args.source_layer then
         local layer = layers.require_leaf(sprite, args.source_layer, false)

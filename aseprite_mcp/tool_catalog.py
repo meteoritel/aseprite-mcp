@@ -18,8 +18,8 @@ from .core.contracts import (
     STATIC_BLOCK_SELECTION, STATIC_NAMES, STATIC_SELECTION,
     TEXTURE_FRAME_SELECTION,
     ExclusiveArguments,
-    LayerPath,
 )
+from .core.pixel_metrics import REVIEW_QUALITY_CHECKS
 
 
 class Stage(Enum):
@@ -64,15 +64,11 @@ class ToolSpec:
         return "direct" if self.tier == "core" else "call_tool"
 
 
-def sprite_map_example(layer: LayerPath, frame: int, stored_colors: list[str] | None = None) -> dict:
-    color = stored_colors[0] if stored_colors else "#8B5A2B"
-    return {
-        "palette": {"A": color},
-        "maps": [{"layer_name": layer, "frame_index": frame, "rows": ["A"]}],
-    }
-
-
 _ITEM_TERMS = ("物品贴图", "物品图标", "item texture", "item icon")
+_ITEM_REVIEW = {
+    "frame_index": 1, "backgrounds": ["mc_slot_frame", "mc_hud"],
+    "thumbnail_sizes": ["native"], "grid_mode": "none",
+}
 _PNG_COMPARISON_TERMS = ("PNG 与工程一致性", "工程像素", "compare PNG", "PNG matches project")
 _PREFLIGHT_TERMS = (*_PNG_COMPARISON_TERMS, "导出预检", "目标未变化", "export preflight", "dry run")
 _PREFLIGHT_GUIDANCE = (
@@ -123,10 +119,11 @@ _TOOLS = (
         "canvas", "canvas", "create_canvas", "core", Stage.INIT,
         effect="edit_project", intent_group="canvas",
         resources=locks.lock_create,
-        distinction="Start a blank project with optional groups and palette.",
+        distinction=("Start semantic layers or nested groups. Use separate draw_sprite_maps grids to retain covered "
+                     "pixels and review the first color planes inline."),
         terms=(
             "建布", "新建画布", "创建画布", "新建工程", "初始化图层", "嵌套图层", "套装", "create canvas", "new project",
-            "layer groups",
+            "分层绘制", "分层创建", "语义分层", "遮挡像素", "layered sprite", "semantic layers", "covered pixels", "layer groups",
         ),
         examples=(
             {
@@ -268,13 +265,14 @@ _TOOLS = (
     ToolSpec(
         "export", "export", "export_frame", "core", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Write one selected frame to PNG.",
+        distinction="Write an approved frame directly. For a dry run use export_minecraft_texture or export_static_textures.",
         resources=None,
         terms=(
             "导出帧", "导出单帧", "单帧", "导出图片", "导出PNG", "PNG预览", "export frame", "single frame", "still image",
             "png preview",
         ),
-        examples=({"frame_index": 1, "output_filename": "D:/art/mod_icon_256.png", "scale": 4},),
+        examples=({"frame_index": 1, "output_filename": "D:/art/icon.png"},
+                  {"frame_index": 1, "output_filename": "D:/art/mod_icon_256.png", "scale": 4}),
     ),
     ToolSpec(
         "export", "export", "export_tag", "core", Stage.EXPORT,
@@ -396,7 +394,7 @@ _TOOLS = (
         "animation", "analysis", "get_sprite_info", "core", Stage.INSPECT,
         effect="read", intent_group="animation",
         resources=locks.lock_read,
-        distinction="Inspect canvas size, layer paths, frames and tags.",
+        distinction="Inspect a project before patching. Use its exact layer path, frame and a small region in review_frame.",
         terms=(
             "工程信息", "图层树", "查看图层", "图层列表", "帧数", "工程结构", "sprite info", "layer tree", "list layers",
             "project metadata",
@@ -596,8 +594,8 @@ _TOOLS = (
     ToolSpec(
         "sprite_map", "sprite_map", "draw_sprite_maps", "core", Stage.DRAW,
         effect="edit_project", intent_group="pixels",
-        distinction=("Write grids with a shared or per-map palette. Attach inline review to see the committed "
-                     "color blocks in the same call."),
+        distinction=("Write grids with a shared or per-map palette. Start with silhouette and large color planes; "
+                     "attach inline review at native size before detailing."),
         resources=locks.lock_edit_review,
         terms=("绘制", "修改", "局部修补", "擦除", "批量", "字符网格", "色板同步", "pixel grid", "patch", "sprite map",
                "写入并预览", "粗稿预览", "画完直接预览", "draw and preview", "write and preview", "rough preview", "inline review"),
@@ -609,10 +607,7 @@ _TOOLS = (
                     "layer_name": ["base"], "x": 1, "y": 1,
                     "rows": ["...TT...", ".TTTTTT.", "LTTTTTTR", "LLLTTRRR", "LLLLRRRR", "LLLLRRRR", ".LLLRRR.", "...LR..."],
                 }],
-                "review": {
-                    "frame_index": 1, "backgrounds": ["mc_slot_frame", "mc_hud"],
-                    "thumbnail_sizes": ["native"], "grid_mode": "none",
-                },
+                "review": _ITEM_REVIEW,
             },
             {"maps": [{"layer_name": "ink", "frame_index": 1, "rows": ["B."], "palette": {"B": "#F2C48D"},
                        "erase_transparent": True, "create_if_missing": False}]},
@@ -639,6 +634,8 @@ _TOOLS = (
                "参考图", "字符画", "reference image", "read grid", "character map", "png"),
         examples=(
             {"filename": "D:/art/vanilla_potion.png"},
+            {"filename": "D:/art/potion.aseprite", "composite": True, "frame_index": 1,
+             "region": {"width": 16, "height": 16}, "palette": {"A": "#6DC2CA"}},
             {"layer_name": ["base"], "frame_index": 1, "region": {"width": 16, "height": 16}},
         ),
     ),
@@ -658,7 +655,7 @@ _TOOLS = (
             *_ITEM_TERMS, "物品栏", "物品栏预览", "物品图标预览", "物品槽外观", "inventory slot", "inventory preview", "mc_slot_frame",
         ),
         examples=(
-            {"frame_index": 1},
+            _ITEM_REVIEW,
             {"frame_index": 1, "layer_name": ["shine"],
              "region": {"x": 7, "y": 6, "width": 2, "height": 1}, "palette": {"B": "#F2C48D"}},
             {"frame_index": 1, "layer_names": [["wood_body"], ["outline"]], "preview_mode": "both"},
@@ -669,7 +666,7 @@ _TOOLS = (
             {"frame_index": 1, "backgrounds": ["mc_dark", "mc_slot", "light", "checker"],
              "grid_mode": "none", "preview_scale": "auto", "thumbnail_sizes": ["native", 32]},
             {"frame_index": 1, "preview_scale": "auto", "diagnostic_views": ["silhouette", "grayscale"],
-             "tile_preview": True},
+             "tile_preview": True, "grid_mode": "none"},
         ),
     ),
     ToolSpec(
@@ -953,14 +950,15 @@ _TOOLS = (
         "sprite_map", "sprite_map", "create_layered_sprite", "extension", Stage.INIT,
         effect="edit_project", intent_group="sprite_map",
         resources=locks.lock_create,
-        distinction="Expand a character grid into a new layered project.",
-        terms=("复合网格", "分层绘制", "分层创建", "拆分层", "layered sprite"),
+        distinction=("Split a visible composite grid by symbol into simple top-level layers. "
+                     "Use create_canvas and draw_sprite_maps for groups or overlapping parts."),
+        terms=("复合网格", "拆分复合网格", "拆分层", "按字符分层", "composite grid", "split by symbol"),
         examples=({
         "filename": "D:/art/coin.aseprite",
         "rows": [".SS.", "SBB.", ".OO."],
         "palette": {"B": "#8B5A2B", "S": "#F2C48D", "O": "#2A1810"},
         "layers": [
-            {"name": "base", "mapping": {"B": "B", "S": "B"}},
+            {"name": "base", "mapping": {"B": "B"}},
             {"name": "shine", "mapping": {"S": "S"}},
             {"name": "outline", "mapping": {"O": "O"}},
         ],
@@ -1162,7 +1160,7 @@ _TOOLS = (
             "pixel quality", "quality check", "transparency", "alpha", "edge colors", "connected components", "islands", "floating pixels",
             "seam", "seamless", "tiling", "repeat", "relative seam", "symmetry", "isolated pixels", "luminance",
         ),
-        examples=({"frame_index": 1, "checks": ["alpha", "isolated", "components"]},
+        examples=({"frame_index": 1, "checks": list(REVIEW_QUALITY_CHECKS)},
                   {"checks": ["alpha", "components"], "sample_limit": 4},
                   {"checks": ["seams", "symmetry"],
                     "symmetry_axis": {"orientation": "vertical", "coordinate": 7.5}},

@@ -572,7 +572,7 @@ function animation.set_cel_opacity(args, output)
     if not target then error(("Layer '" .. layers.ref_text(args.layer_name) .. "' not found. Existing layers: [") .. layers.names(spr) .. "]. Tip: call add_layer first.") end
 
     local cel = target:cel(frame)
-    if not cel then error("No cel at that layer/frame; draw pixels (step 2) or call create_cel first") end
+    if not cel then error("No cel at that layer/frame; check get_sprite_info or use call_tool for create_cel") end
 
     app.transaction(function()
         cel.opacity = args.opacity

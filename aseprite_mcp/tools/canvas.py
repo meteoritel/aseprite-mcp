@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import tempfile
 from typing import Annotated
@@ -5,6 +6,7 @@ from typing import Annotated
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from ..core.colors import hex_rgba
 from ..core.concurrency import Reservation, resource_locks
 from ..core.contracts import (
     ContractModel, LayerGroupSpec, LayerPath, LayerRef, NextStep, NonEmptyStr, Point, PositiveInt, Region,
@@ -28,15 +30,37 @@ from ..core.raster_import import prepare_import_image
 from ..core.results import CreateCanvasReceipt, EditReceipt
 from ..core.state import anchor_created_project, prepare_filename
 from ..core.static_textures import TextureDiagnostic
-from ..core.workflow import edit_target_step, next_step, safe_next
+from ..core.workflow import next_step, safe_next
+
+
+def _color_planes(palette: list[str] | None, width: int, height: int) -> tuple[list[str], dict[str, str]]:
+    colors = [color for color in palette or () if hex_rgba(color)[3]] or ["#99E5CF", "#439BA3"]
+    planes = ["AAAB", "AABB", "ABB."] if len(colors) > 1 else ["AAAA", "AAAA", "AAA."]
+    return [row[:width] for row in planes[:height]], dict(zip("AB", colors))
+
+
+def _slot_draw_step(filename: str, slots: dict[str, Region], palette: list[str] | None) -> NextStep:
+    slot, region = next(iter(slots.items()))
+    rows, colors = _color_planes(palette, region.width, region.height)
+    example = {
+        "filename": filename, "palette": colors,
+        "maps": [{"layer_name": [slot, "base"], "frame_index": 1, "slice_name": slot, "rows": rows}],
+    }
+    return next_step(
+        "draw_sprite_maps", args={"filename": filename}, missing=("maps",),
+        when=(
+            "Template only. Supply your own rows and palette in slice-local coordinates. "
+            "Before patching existing pixels, review the layer using the slot’s canvas region.\n"
+            + json.dumps(example, ensure_ascii=False)
+        ),
+    )
 
 
 def _minecraft_model_next(
     filename: str, slots: dict[str, Region], palette: list[str] | None = None,
 ) -> list[NextStep]:
-    slot = next(iter(slots))
     return [
-        edit_target_step(filename, 1, [slot, "base"], stored_colors=palette, slice_name=slot),
+        _slot_draw_step(filename, slots, palette),
         next_step(
             "review_minecraft_model",
             when="check the blockout, then inspect mapped textures against the UV overlay",
@@ -48,9 +72,8 @@ def _minecraft_model_next(
 def _minecraft_block_next(
     filename: str, template: BlockTemplate, slots: dict[str, Region], palette: list[str] | None,
 ) -> list[NextStep]:
-    slot = next(iter(slots))
     return [
-        edit_target_step(filename, 1, [slot, "base"], stored_colors=palette, slice_name=slot),
+        _slot_draw_step(filename, slots, palette),
         next_step(
             "review_minecraft_block",
             when="compare the texture net and both cube corners",
@@ -60,10 +83,31 @@ def _minecraft_block_next(
 
 
 def _create_canvas_next(
-    filename: str, first_image_layer: LayerPath | None, palette: list[str] | None,
+    filename: str, first_image_layer: LayerPath | None, palette: list[str] | None, width: int, height: int,
 ) -> list[NextStep]:
+    if first_image_layer is None:
+        draw = next_step("add_layer", when="name a drawable layer in the new project",
+                         args={"filename": filename}, missing=("layer_name",))
+    else:
+        rows, colors = _color_planes(palette, width, height)
+        args = {
+            "filename": filename, "frame_index": 1,
+            "review": {"frame_index": 1, "thumbnail_sizes": ["native"], "grid_mode": "none"},
+        }
+        example = {
+            **args, "palette": colors, "maps": [{"layer_name": first_image_layer, "rows": rows}],
+        }
+        draw = next_step(
+            "draw_sprite_maps", args=args, missing=("maps",),
+            when=(
+                "Template only. Supply your own rows and character palette for the silhouette and large color planes. "
+                "Keep covered pixels on separate layers. Check angle and contrast at 1× before detailing. "
+                'Set review.backgrounds for the scene (items: ["mc_slot_frame", "mc_hud"]).\n'
+                + json.dumps(example, ensure_ascii=False)
+            ),
+        )
     return [
-        edit_target_step(filename, 1, first_image_layer, stored_colors=palette),
+        draw,
         next_step(
             "add_frames",
             when="choose how many frames to add for animation",
@@ -74,7 +118,15 @@ def _create_canvas_next(
 
 
 def _add_layer_next(filename: str, layer_paths: list[LayerPath]) -> list[NextStep]:
-    return [edit_target_step(filename, 1, layer_paths[0])]
+    layer = json.dumps(layer_paths[0], ensure_ascii=False)
+    return [next_step(
+        "draw_sprite_maps",
+        when=f"supply rows and a character palette for the new layer_name={layer}; "
+             "match the edit and review frames and check the composite at 1× on the target backgrounds",
+        args={"filename": filename, "frame_index": 1,
+              "review": {"frame_index": 1, "thumbnail_sizes": ["native"], "grid_mode": "none"}},
+        missing=("maps",),
+    )]
 
 
 def _add_group_next(filename: str, layer_paths: list[LayerPath]) -> list[NextStep]:
@@ -426,12 +478,10 @@ async def create_canvas(
         layer_groups: Annotated[list[LayerGroupSpec], Field(min_length=1)] | None = None,
         palette: StoredPaletteColors | None = None,
 ) -> ToolOutput[CreateCanvasReceipt]:
-    """Create and anchor a new .aseprite/.ase project (call BEFORE Step 2/3/4 tools).
+    """Start a new .aseprite/.ase project with optional layers, groups and palette.
 
-    Pass `initial_layers`, `layer_groups`, and `palette` to build a multi-layer or grouped project
-    with its stored palette in one invocation. To split a composite ASCII grid into editable
-    layers in one step, use `call_tool("create_layered_sprite", ...)`.
-    Next: Step 2 (`draw_sprite_maps`).
+    Keep overlapping parts on separate layers. Block in the silhouette and color planes with
+    `draw_sprite_maps` and inline `review` at 1×. For existing projects use `get_sprite_info`.
 
     Args:
         width: Width of the canvas in pixels
@@ -462,7 +512,7 @@ async def create_canvas(
     return ToolOutput(
         summary=f"Canvas created: {filename} ({notice}).",
         data=receipt,
-        next=safe_next(_create_canvas_next, filename, creation.first_image_layer, palette),
+        next=safe_next(_create_canvas_next, filename, creation.first_image_layer, palette, width, height),
     )
 
 

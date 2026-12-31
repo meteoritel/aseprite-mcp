@@ -372,7 +372,7 @@ end
 function delivery.import_image_as_layer(args, output)
     local sprite = assert(app.activeSprite, "No active sprite")
     if sprite.colorMode ~= ColorMode.RGB then
-        error("Import requires an RGB project; call set_color_mode(mode='rgb') (step 2) first.")
+        error("Import requires an RGB project; to convert a working copy, use call_tool for set_color_mode with mode='rgb'.")
     end
     local batch = cel_edits.batch(sprite)
     local state = batch:state(args.layer_name, args.frame_index, true)

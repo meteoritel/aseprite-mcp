@@ -153,6 +153,15 @@ def test_inventory_appearance_and_item_quality_are_distinct_read_paths(search):
     assert search("绘制物品槽")["data"]["tools"][0]["name"] == "draw_bevel_panel"
 
 
+def test_layered_authoring_is_distinct_from_splitting_a_visible_grid(search):
+    for query in ("分层绘制", "语义分层", "layered sprite", "covered pixels"):
+        first = search(query)["data"]["tools"][0]
+        assert first["name"] == "create_canvas" and "draw_sprite_maps" in first["distinction"], query
+    for query in ("拆分复合网格", "split by symbol"):
+        first = search(query)["data"]["tools"][0]
+        assert first["name"] == "create_layered_sprite" and "create_canvas" in first["distinction"], query
+
+
 def test_write_and_preview_leads_to_an_inline_first_pass(search):
     for query in ("画完直接预览", "写入并预览", "粗稿预览", "draw and preview"):
         first = search(query)["data"]["tools"][0]
@@ -301,7 +310,10 @@ def test_preview_and_quality_defaults_and_shared_frame_guidance(search):
     assert "native" in review["thumbnail_sizes"]
     assert {"mc_slot_frame", "mc_hud"} <= set(review["backgrounds"])
     validate(draw["example"], draw["inputSchema"])
-    assert contract("review_frame")["inputSchema"]["properties"]["preview_scale"]["default"] == "auto"
+    preview = contract("review_frame")
+    assert preview["example"] == review
+    validate(preview["example"], preview["inputSchema"])
+    assert preview["inputSchema"]["properties"]["preview_scale"]["default"] == "auto"
     quality = contract("inspect_pixel_quality")
     assert {"isolated", "components"} <= set(quality["example"]["checks"])
     fields = quality["inputSchema"]["properties"]

@@ -59,7 +59,7 @@ end
 
 local function require_slice(sprite, name)
     return assert(slices.find(sprite, name, false),
-        "Slice not found; call create_slice (step 2) first or check list_slices (step 3)")
+        "Slice not found; use call_tool for list_slices to check names or create_slice to define a new slice")
 end
 
 function slices.create_slice(args, output)

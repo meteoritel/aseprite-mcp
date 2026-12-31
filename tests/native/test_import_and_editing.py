@@ -470,7 +470,7 @@ def test_initialized_canvas_request_palette_and_create_layered_sprite_over_stdio
             assert Path(invoke("review_frame", frame_index=1)["filename"]) == second
         assert digest(second) == before
 
-        definition, = invoke("search_tools", query="分层绘制", detail="full", limit=1)["tools"]
+        definition, = invoke("search_tools", query="拆分复合网格", detail="full", limit=1)["tools"]
         assert definition["name"] == "create_layered_sprite"
         created = call(send, receive, "call_tool", {"name": "create_layered_sprite", "arguments": layered_args})
         assert not created["isError"], created
@@ -985,7 +985,9 @@ def test_tilemap_slices_and_ui_bevel_nine_slice_tile_and_stretch(new_sprite, spr
     }
     assert payload(run(tilemap.get_tile_at(filename=terrain_file, layer_name="terrain", frame_index=1, col=1, row=0)))["tile_index"] == 2
     original_terrain = digest(terrain_file)
-    assert "get_tile_at" in failure(pixel_read.get_pixels_rect(filename=terrain_file, layer_name="terrain", frame_index=1, region=Region(x=0, y=0, width=1, height=1)))
+    assert "call_tool for get_tile_at" in failure(pixel_read.get_pixels_rect(
+        filename=terrain_file, layer_name="terrain", frame_index=1, region=Region(x=0, y=0, width=1, height=1),
+    ))
     assert "out of range" in failure(tilemap.set_tiles(filename=terrain_file, layer_name="terrain", frame_index=1, tiles=[{"col": 0, "row": 0, "tile_index": 99}]))
     assert digest(terrain_file) == original_terrain
 

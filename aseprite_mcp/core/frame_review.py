@@ -11,7 +11,6 @@ import uuid
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field
 
-from ..tool_catalog import sprite_map_example
 from .colors import parse_hex_color
 from .file_publication import (
     FileCondition, FileReplacement, check_paths, input_file, observe_target, publish_files,
@@ -94,6 +93,10 @@ class FrameReview(FrameReviewSnapshot):
     preview_scale: int
     preview_lifetime: Literal["session"] = "session"
 
+    @property
+    def selected_cels(self) -> list[ReviewedCel]:
+        return [self.cel] if self.cel is not None else self.cels
+
 
 type ReviewLayers = Annotated[list[LayerRef], Field(min_length=1, max_length=MAX_REVIEW_LAYERS)]
 type ReviewBackgrounds = Annotated[list[str], Field(min_length=1, max_length=6)]
@@ -119,7 +122,7 @@ class EditReview(ContractModel):
     preview_mode: PreviewMode = "composite"
     palette: Palette | None = None
     before_id: str | None = Field(default=None, description="Session snapshot ID for the same file, frame, and region.")
-    backgrounds: ReviewBackgrounds | None = Field(default=None, description="1-6 backgrounds: presets, 'transparent', 'checker', or #RRGGBB.")
+    backgrounds: ReviewBackgrounds | None = Field(default=None, description="1-6 presets or #RRGGBB. Items: mc_slot_frame and mc_hud.")
     preview_scale: PreviewScale = "auto"
     thumbnail_sizes: list[ThumbnailSize] | None = None
     diagnostic_views: DiagnosticViews | None = None
@@ -566,12 +569,16 @@ def _editable_cel(cells, layer_path, frame_index, region, palette) -> ReviewedCe
     return ReviewedCel(layer_name=layer_path, status="exact", edit=edit)
 
 
-def review_target_args(review: FrameReview) -> dict[str, Any]:
+def review_target_args(review: FrameReview, requested: EditReview) -> dict[str, Any]:
     target: dict[str, Any] = {
+        **requested.model_dump(
+            include={"backgrounds", "thumbnail_sizes", "preview_mode", "diagnostic_views", "show_grid", "tile_preview"},
+            exclude_defaults=True,
+        ),
         "frame_index": review.frame,
         "region": review.region.model_dump(),
         "grid_mode": "none",
-        "preview_scale": "auto",
+        "preview_scale": requested.preview_scale,
     }
     if review.cel is not None:
         target["layer_name"] = review.cel.layer_name
@@ -582,30 +589,30 @@ def review_target_args(review: FrameReview) -> dict[str, Any]:
     return target
 
 
-def _reviewed_layer(review: FrameReview) -> LayerPath | None:
-    if review.cel is not None:
-        return review.cel.layer_name
-    return next((cel.layer_name for cel in review.cels), None)
-
-
-def reviewed_edit_step(review: FrameReview, fallback_layer: LayerPath | None = None) -> NextStep:
-    layer_path = _reviewed_layer(review) or fallback_layer
-    if layer_path is None:
+def reviewed_edit_step(review: FrameReview, target: dict[str, Any], fallback_layer: LayerPath | None = None) -> NextStep:
+    selections = review.selected_cels
+    if not selections and fallback_layer is None:
         return next_step(
             "get_sprite_info",
             when="choose a drawable layer in the project",
             args={"filename": review.filename},
         )
 
-    args: dict[str, Any] = {"filename": review.filename, "review": review_target_args(review)}
+    args: dict[str, Any] = {"filename": review.filename, "review": target}
     if review.cel is not None and review.cel.edit is not None:
-        when = "modify a copy of cel.edit and pass maps=[cel.edit] with its palette"
+        when = "modify a copy of cel.edit with its palette; preserve unchanged pixels because dots erase in this rectangle"
     elif any(cel.edit is not None for cel in review.cels):
-        when = "supply maps with modified copies of the selected cels' non-null edit grids and palettes"
+        when = "modify copies of non-null cels[].edit grids with their palettes; dots erase inside each rectangle"
     else:
-        example = sprite_map_example(layer_path, review.frame)
-        when = "Template only. Supply your own rows and character palette.\n" + json.dumps(
-            {**args, **example}, ensure_ascii=False,
+        args["frame_index"] = review.frame
+        layer = next((cel.layer_name for cel in selections if cel.status != "missing_cel"), fallback_layer)
+        action = "refine the large shapes before details"
+        if layer is None:
+            layer = selections[0].layer_name
+            action = "create a new cel"
+        when = (
+            f"{action} on layer_name={json.dumps(layer, ensure_ascii=False)}. "
+            "Supply rows, position and character palette; dots skip unless erase_transparent=true."
         )
     return next_step("draw_sprite_maps", when=when, args=args, missing=("maps",))
 
@@ -649,37 +656,61 @@ def inline_review_steps(
         )]
 
     return [
-        reviewed_edit_step(review, edited_layer),
+        reviewed_edit_step(review, review_target_args(review, requested), edited_layer),
+        *_quality_steps(review),
         export_frame_step(filename, review.frame),
     ]
 
 
-def frame_review_steps(review: FrameReview) -> list[NextStep]:
-    filename, frame, region = review.filename, review.frame, review.region
-    first_preview = review.previews[0]
-    selections = review.cels if review.cel is None else [review.cel]
-    has_source = first_preview.layer_name is None or any(
-        cel.layer_name == first_preview.layer_name and cel.status != "missing_cel" for cel in selections
-    )
-    inspections: list[NextStep] = []
-    followup = plan_quality_followup(region) if has_source else None
-    if followup is not None:
-        quality_args: dict[str, Any] = {"filename": filename, "frame_index": frame, "region": region.model_dump()}
-        if first_preview.layer_name is not None:
-            quality_args["layer_name"] = first_preview.layer_name
-        if followup.checks is not None:
-            quality_args["checks"] = list(followup.checks)
-        inspections.append(next_step("inspect_pixel_quality", when=followup.when, args=quality_args))
+def _quality_steps(review: FrameReview) -> list[NextStep]:
+    followup = plan_quality_followup(review.region)
+    if followup is None:
+        return []
+    args: dict[str, Any] = {
+        "filename": review.filename, "frame_index": review.frame,
+        "region": review.region.model_dump(), "checks": list(followup.checks),
+    }
+    layer = review.previews[0].layer_name
+    if layer is not None:
+        if not any(cel.layer_name == layer and cel.status != "missing_cel" for cel in review.selected_cels):
+            return []
+        args["layer_name"] = layer
+    return [next_step("inspect_pixel_quality", when=followup.when, args=args)]
 
+
+def frame_review_steps(review: FrameReview, requested: FrameReviewOptions) -> list[NextStep]:
+    filename, frame, region = review.filename, review.frame, review.region
+    inspections = _quality_steps(review)
     if is_raster_image(filename):
         size = {"width": region.width, "height": region.height}
         return [*reference_steps(filename, size), *inspections]
 
-    steps = [reviewed_edit_step(review)]
-    if review.snapshot_id:
-        steps.append(next_step(
-            "review_frame",
-            when="verify pixel changes against this baseline after editing",
-            args={"filename": filename, **review_target_args(review)},
-        ))
-    return [*steps, export_frame_step(filename, frame), *inspections]
+    target = review_target_args(review, requested)
+    steps: list[NextStep] = []
+    selections = review.selected_cels
+    unread = [cel for cel in selections if cel.status in ("omitted", "palette_capacity")]
+    if unread:
+        grid = {"filename": filename, **target, "grid_mode": "full"}
+        if review.cels:
+            grid["layer_names"] = [cel.layer_name for cel in unread]
+        if any(cel.status == "palette_capacity" for cel in unread):
+            del grid["region"]
+            grid.pop("before_id", None)
+            steps.append(next_step(
+                "review_frame", args=grid, missing=("region",),
+                when="choose a smaller region for an exact edit grid and a fresh baseline before patching",
+            ))
+        else:
+            steps.append(next_step(
+                "review_frame", args=grid,
+                when="read the full cel edit grids and their palettes before patching these layers",
+            ))
+    if not unread or any(cel.edit is not None for cel in selections):
+        steps.append(reviewed_edit_step(review, target))
+        if review.snapshot_id:
+            steps.append(next_step(
+                "review_frame",
+                when="verify pixel changes against this baseline after editing",
+                args={"filename": filename, **target},
+            ))
+    return [*steps, *inspections, export_frame_step(filename, frame)]

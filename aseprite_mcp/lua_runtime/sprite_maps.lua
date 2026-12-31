@@ -51,7 +51,7 @@ end
 
 local function apply_maps(sprite, edits, colors)
     if sprite.colorMode ~= ColorMode.RGB then
-        error("Sprite maps require RGB mode; call set_color_mode(mode='rgb') (step 2) first.")
+        error("Sprite maps require RGB mode; to convert a working copy, use call_tool for set_color_mode with mode='rgb'.")
     end
     local batch = cel_edits.batch(sprite)
     local patches = {}

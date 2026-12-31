@@ -37,12 +37,12 @@ end
 
 function pixels.require_rgb_layer(sprite, ref)
     if sprite.colorMode ~= ColorMode.RGB then
-        error("Sprite maps require RGB mode; call set_color_mode(mode='rgb') (step 2) first.")
+        error("Raw cel access requires RGB mode; use review_frame for the composite or call_tool for set_color_mode on a working copy.")
     end
     local layer = layers.require_leaf(sprite, ref, false)
     if layer.isTilemap then
         error("Layer '" .. layers.ref_text(ref) .. "' is a tilemap layer: its cel stores tile indexes, not pixels."
-            .. " Tip: use get_composite_rect for the rendered colour.")
+            .. " Tip: use call_tool for get_composite_rect to read rendered colours.")
     end
     return layer
 end
@@ -110,7 +110,7 @@ local function read_original_cel(sprite, args)
     local layer = layers.require_leaf(sprite, args.layer_name, false)
     if layer.isTilemap then
         error("Layer '" .. layers.ref_text(args.layer_name) .. "' is a tilemap layer: its cel stores tile indexes, not pixels."
-            .. " Tip: use get_tile_at for the tile index at a grid cell, or get_composite_pixel / get_composite_rect for the rendered colour.")
+            .. " Tip: use call_tool for get_tile_at (tile index) or get_composite_pixel / get_composite_rect (rendered colour).")
     end
     return cels.require_cel(sprite, layer, frame, false)
 end
@@ -155,7 +155,7 @@ function pixels.get_sprite_map(args)
     local path, cel = pixels.find_region_cel(sprite, args.layer_name, frame)
     if not cel then
         error("No cel on layer " .. json.encode(path) .. " at frame " .. args.frame_index
-            .. "; draw on this layer/frame with draw_sprite_maps (step 2) first.")
+            .. "; check the layer and frame with get_sprite_info or use composite=true for visible pixels.")
     end
     pixels.write_region(cel.image, cel.position.x, cel.position.y, args.region, args.path)
     return {layer_path = path}

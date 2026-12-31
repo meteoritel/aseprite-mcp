@@ -10,7 +10,7 @@ from typing import Literal
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .contracts import ContractModel, Region, StructuredToolError
-from .pixel_metrics import DEFAULT_QUALITY_CHECKS, LARGE_REGION_CHECKS, QualityCheck, SymmetryAxis, quality_pixel_limit
+from .pixel_metrics import LARGE_REGION_CHECKS, REVIEW_QUALITY_CHECKS, QualityCheck, SymmetryAxis, quality_pixel_limit
 from .pixel_sample import MAX_LAYER_REVIEW_PIXELS, SamplingBudgetRejection
 from .preview_render import (
     DiagnosticView, FramePreviewLayout, PreviewBudgetError, PreviewBudgetStatus, PreviewScale, PreviewView,
@@ -124,7 +124,7 @@ class QualityReadPlan:
 
 @dataclass(frozen=True, slots=True)
 class QualityFollowupPlan:
-    checks: tuple[QualityCheck, ...] | None
+    checks: tuple[QualityCheck, ...]
     when: str
 
 
@@ -348,12 +348,13 @@ def plan_quality_followup(region: Region) -> QualityFollowupPlan | None:
     area = region.width * region.height
     if area > quality_pixel_limit(LARGE_REGION_CHECKS):
         return None
-    if area > quality_pixel_limit(DEFAULT_QUALITY_CHECKS):
+    if area > quality_pixel_limit(REVIEW_QUALITY_CHECKS):
         return QualityFollowupPlan(
             checks=LARGE_REGION_CHECKS,
             when="measure alpha and connected components across the full region",
         )
     return QualityFollowupPlan(
-        checks=None,
-        when="measure alpha, isolated colors, or outline values",
+        checks=REVIEW_QUALITY_CHECKS,
+        when=("check alpha and detached islands (components); review isolated.samples at 1× before editing "
+              "because intentional highlights can lack a same-RGBA neighbor"),
     )

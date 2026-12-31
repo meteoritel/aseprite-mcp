@@ -270,9 +270,9 @@ def encode_sprite_map(cells, *, frame_index, x, y, width, height, palette=None,
     extra = sorted(colour for colour in counts if colour not in rgba_to_char)
     if len(extra) > len(free):
         raise SpriteMapCapacityError(f"Invalid colour count: the region uses {len(counts)} distinct "
-            f"colour(s) but only {len(char_to_rgba) + len(free)} "
-            f"single-character slot(s) are available — pass max_colors to "
-            f"quantise, or a palette covering the colours you care about")
+            f"colour(s) but only {len(char_to_rgba) + len(free)} single-character slot(s) are available. "
+            "For exact comparisons, use a smaller region or supply more palette symbols. "
+            "Use max_colors only for lossy quantisation.")
     for rgba, char in zip(extra, free):
         rgba_to_char[rgba] = char
         char_to_rgba[char] = rgba

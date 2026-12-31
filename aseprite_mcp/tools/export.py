@@ -60,7 +60,8 @@ from ..core.workflow import edit_target_step, export_frame_step, next_step, safe
 
 def _copy_sprite_next(copied: str) -> list[NextStep]:
     return [
-        next_step("review_frame", when="inspect the copied project", args={"filename": copied, "frame_index": 1}),
+        next_step("review_frame", when="inspect the copied project",
+                  args={"filename": copied, "frame_index": 1, "grid_mode": "none"}),
         edit_target_step(copied, 1, None),
     ]
 
@@ -339,7 +340,7 @@ async def export_slice_project(
 
 async def export_frame(*, filename: str = "", frame_index: FrameIndex, output_filename: NonEmptyStr, scale: ExportScale = 1,
                        png_encoding: PngEncoding = "default") -> ToolOutput[ExportReceipt]:
-    """Export one validated frame to an exact PNG path.
+    """Write one approved frame to PNG. For texture preflight use export_minecraft_texture or export_static_textures.
 
     Args:
         filename: Source project (defaults to the active file)
@@ -669,7 +670,7 @@ async def export_minecraft_texture(
         tag_name: Animation tag. Omit both selectors for the complete timeline.
         emit_mcmeta: Animations include timing metadata. For a single frame, auto preserves compatible metadata and always plans an empty object.
         png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
-        dry_run: Compare targets without publishing.
+        dry_run: Report changes[].status (created, modified, unchanged or conflict) without publishing.
         overwrite: none protects existing files, textures allows PNG changes, all also allows metadata changes.
     """
     target = _output_path(output_filename, ".png")
@@ -780,7 +781,7 @@ async def export_static_textures(
         tag_name: Left-to-right tag frames. Omit all selectors for the timeline.
         slice_names: Ordered fixed slices in a single-frame project.
         block_template: Isolate each matching block group before cropping. Defaults to all template slots.
-        dry_run: Return target differences without writing.
+        dry_run: Report changes[].status (created, modified, unchanged or conflict) without publishing.
         overwrite: none protects existing pixels. textures allows changed PNGs.
         png_encoding: default, auto for smaller lossless output, or indexed for at most 256 entries.
     """

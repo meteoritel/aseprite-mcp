@@ -28,7 +28,8 @@ def _sprite_info_next(filename: str, info: SpriteInfo) -> list[NextStep]:
                 args={"filename": filename},
                 missing=("layer_name",),
             ))
-    steps.append(next_step("review_frame", when="visually preview the frame", args={"filename": filename, "frame_index": 1}))
+    steps.append(next_step("review_frame", when="visually preview the frame",
+                           args={"filename": filename, "frame_index": 1, "grid_mode": "none"}))
     return steps
 
 

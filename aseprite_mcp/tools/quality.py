@@ -64,9 +64,16 @@ def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
     steps: list[NextStep] = []
     if report.alpha is not None and report.alpha.semi_transparent:
         steps.append(review("check intended alpha on contrasting backgrounds", backgrounds=["dark", "light"]))
-    if report.isolated is not None and report.isolated.count:
-        steps.append(review("inspect same-color isolated opaque pixels to separate intentional highlights/tips from stray noise",
-                            show_grid=True))
+    has_isolated = report.isolated is not None and report.isolated.count > 0
+    has_islands = report.components is not None and report.components.count > 1
+    if has_isolated or has_islands:
+        when = "inspect disconnected islands and single-pixel specks at 1×"
+        if has_isolated:
+            when = "check isolated.samples at 1× against the source layer; keep intentional highlights and tips"
+            if has_islands:
+                when += " and check detached islands separately"
+        steps.append(review(when, show_grid=True, thumbnail_sizes=["native"]))
+    if has_isolated:
         if report.components is None:
             steps.append(next_step(
                 "inspect_pixel_quality",
@@ -76,8 +83,6 @@ def _pixel_quality_next(report: PixelQualityReport) -> list[NextStep]:
         if report.source == "composite":
             steps.append(next_step("get_sprite_info", when="identify the original cel before patching",
                                    args={"filename": report.filename}))
-    if report.components is not None and report.components.count > 1:
-        steps.append(review("inspect disconnected non-transparent islands and single-pixel specks", show_grid=True))
     if report.seams is not None and (report.seams.left_right.max_delta or report.seams.top_bottom.max_delta):
         steps.append(review("check the appearance of these tile edges in repetition", tile_preview=True))
     if report.symmetry is not None and report.symmetry.deviations:

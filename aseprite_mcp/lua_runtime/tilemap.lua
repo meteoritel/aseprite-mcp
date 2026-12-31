@@ -7,7 +7,7 @@ local function require_tilemap(sprite, ref)
     local layer = layers.find(sprite, ref)
     if not layer then
         error("Layer '" .. layers.ref_text(ref) .. "' not found. Existing layers: [" .. layers.names(sprite)
-            .. "]; call create_tilemap_layer / add_layer (step 2) first or check get_sprite_info (step 3).")
+            .. "]; check get_sprite_info for a tilemap path or use call_tool for create_tilemap_layer.")
     end
     if not layer.isTilemap then error("Layer is not a tilemap layer") end
     return layer

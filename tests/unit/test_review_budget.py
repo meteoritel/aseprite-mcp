@@ -142,8 +142,8 @@ def test_quality_plan_crop_bounds_symmetry_and_unfeasible_edge_cases():
         plan_quality_read(outer, ("symmetry",), symmetry_axis=SymmetryAxis(orientation="vertical", coordinate=999))
 
     # Follow-up check selection matches quality limits.
-    default_follow = plan_quality_followup(Region(width=256, height=256))
-    assert default_follow is not None and default_follow.checks is None
+    small_follow = plan_quality_followup(Region(width=256, height=256))
+    assert small_follow is not None and small_follow.checks == ("alpha", "isolated", "components")
     large_follow = plan_quality_followup(Region(width=512, height=512))
     assert large_follow is not None and large_follow.checks == LARGE_REGION_CHECKS
     assert plan_quality_followup(Region(width=513, height=512)) is None

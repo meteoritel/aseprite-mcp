@@ -15,7 +15,7 @@ function cels.require_cel(sprite, layer, frame, create)
     end
     if not cel then
         error("No cel on layer '" .. layer.name .. "' at frame " .. frame.frameNumber
-            .. "; draw pixels with draw_sprite_maps / draw_pixels_at (step 2) or call create_cel first")
+            .. "; check the target with get_sprite_info; to create a cel, draw with draw_sprite_maps or use call_tool for create_cel")
     end
     return cel
 end

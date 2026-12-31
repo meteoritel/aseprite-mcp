@@ -15,6 +15,7 @@ type Coordinate = tuple[int, int]
 type QualityCheck = Literal["alpha", "isolated", "outline", "seams", "symmetry", "components", "luminance"]
 
 DEFAULT_QUALITY_CHECKS: tuple[QualityCheck, ...] = ("alpha", "isolated", "outline")
+REVIEW_QUALITY_CHECKS: tuple[QualityCheck, ...] = ("alpha", "isolated", "components")
 LARGE_REGION_CHECKS: tuple[QualityCheck, ...] = ("alpha", "components")
 
 CARDINAL_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}

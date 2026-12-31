@@ -67,12 +67,15 @@ def test_first_grid_template_atomic_rejection_and_rectangular_erase_over_stdio(t
         created = invoke("create_canvas", width=8, height=4, filename=str(project),
                          layer_groups=[{"name": "颜色", "layers": ["base"]}], palette=["#123456"])
         step = created["next"][0]
-        assert step["args"] == {"filename": str(project)} and step["missing_args"] == ["maps"]
+        assert step["args"]["filename"] == str(project) and step["missing_args"] == ["maps"]
         guidance, template = step["when"].split("\n", 1)
         assert "Template only" in guidance
         request = json.loads(template)
         patch, = request["maps"]
-        assert patch["layer_name"] == layer and patch["frame_index"] == 1
+        assert patch["layer_name"] == layer and request["frame_index"] == 1
+        assert request["review"] == step["args"]["review"] == {
+            "frame_index": 1, "thumbnail_sizes": ["native"], "grid_mode": "none",
+        }
         assert request["palette"] == {"A": "#123456"}
         patch["rows"] = ["AAAA"] * 4
         request["palette"]["B"] = "#00ff00"
@@ -92,7 +95,8 @@ def test_first_grid_template_atomic_rejection_and_rectangular_erase_over_stdio(t
         request["palette"]["G"] = "#fedcba"
         written = invoke(step["tool"], **request)["data"]
         assert written["write_status"] == "committed" and written["layer_paths"] == [layer]
-        erased = invoke("draw_sprite_maps", maps=[{
+        assert written["review"]["snapshot_id"] and written["review"]["map_unavailable"] == "omitted"
+        erased = invoke("draw_sprite_maps", frame_index=request["frame_index"], maps=[{
             **patch, "x": 1, "y": 1, "rows": ["..", ".."], "palette": {},
             "erase_transparent": True, "create_if_missing": False,
         }])["data"]
@@ -128,7 +132,8 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         step1 = invoke("create_canvas", width=8, height=8, filename=str(project), initial_layers=["base", "detail"])
         edit = step1["next"][0]
         assert edit["tool"] == "draw_sprite_maps" and edit["step"] == 2
-        assert edit["args"] == {"filename": str(project)} and edit["missing_args"] == ["maps"]
+        assert edit["args"]["filename"] == str(project) and edit["missing_args"] == ["maps"]
+        assert edit["args"]["frame_index"] == edit["args"]["review"]["frame_index"] == 1
         assert '["base"]' in edit["when"] and step1["next"][1]["missing_args"] == ["count"]
 
         step2 = invoke("draw_sprite_maps", palette={"A": "#ff0000"}, maps=[
@@ -140,7 +145,7 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         step3 = invoke("review_frame", frame_index=1)
         snap_id = step3["data"]["snapshot_id"]
         assert [(item["tool"], item["step"]) for item in step3["next"]] == [
-            ("get_sprite_info", 3), ("review_frame", 3), ("export_frame", 4), ("call_tool", 3),
+            ("get_sprite_info", 3), ("review_frame", 3), ("call_tool", 3), ("export_frame", 4),
         ]
         assert step3["next"][1]["args"]["before_id"] == snap_id
 
@@ -152,6 +157,8 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         )
         new_snap = step2_reviewed["data"]["review"]["snapshot_id"]
         assert step2_reviewed["next"][0]["args"]["review"]["before_id"] == new_snap
+        assert step2_reviewed["next"][1]["args"]["name"] == "inspect_pixel_quality"
+        assert step2_reviewed["next"][2]["tool"] == "export_frame"
 
         step2_layer_reviewed = invoke(
             "draw_sprite_maps",
@@ -176,7 +183,10 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
         assert '["empty", "outline"]' in added["next"][0]["when"]
 
         inspected = invoke("get_sprite_info", filename=grouped_filename)
-        assert '["helmet", "base"]' in inspected["next"][0]["when"]
+        read, visual = inspected["next"]
+        assert read["tool"] == "review_frame" and read["missing_args"] == ["region"]
+        assert read["args"]["layer_name"] == ["helmet", "base"] and read["args"]["grid_mode"] == "full"
+        assert visual["args"]["grid_mode"] == "none"
         region = {"x": 1, "y": 2, "width": 3, "height": 4}
         for layer_selection in ({"layer_name": ["helmet", "outline"]}, {"layer_names": [["helmet", "outline"], ["helmet", "base"]]}):
             reviewed = invoke("review_frame", filename=grouped_filename, frame_index=1, region=region, **layer_selection)
@@ -185,8 +195,22 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
             assert invoke(follow["tool"], **follow["args"])["data"]["changes"]["composite"]["changed_pixels"] == 0
 
         invoke("add_frames", filename=grouped_filename, count=1)
+        batch = invoke(
+            "draw_sprite_maps", filename=grouped_filename, frame_index=1, palette={"A": "#fe0"},
+            maps=[
+                {"layer_name": ["helmet", "base"], "rows": ["AA"]},
+                {"layer_name": ["helmet", "outline"], "frame_index": 2, "rows": [".."]},
+                {"layer_name": ["empty", "outline"], "frame_index": 2, "rows": ["AA"]},
+            ],
+            review={"frame_index": 2, "backgrounds": ["dark"], "thumbnail_sizes": ["native"]},
+        )
+        refine, check, export = batch["next"]
+        assert refine["tool"] == "draw_sprite_maps" and '["empty", "outline"]' in refine["when"]
+        assert refine["args"]["frame_index"] == refine["args"]["review"]["frame_index"] == 2
+        assert refine["args"]["review"]["before_id"] == batch["data"]["review"]["snapshot_id"]
+        assert check["args"]["arguments"]["frame_index"] == export["args"]["frame_index"] == 2
         sheet = invoke("review_contact_sheet", filename=grouped_filename, frame_indices=[2])
-        assert sheet["next"][0]["args"] == {"filename": grouped_filename, "frame_index": 2}
+        assert sheet["next"][0]["args"] == {"filename": grouped_filename, "frame_index": 2, "grid_mode": "none"}
 
         copy_target = str(tmp_path / "copy.aseprite")
         for name, arguments in [
@@ -217,6 +241,17 @@ def test_workflow_next_steps_and_in_project_corrective_errors(tmp_path):
 
         step4 = invoke("export_frame", filename=str(project), frame_index=1, output_filename=str(exported))
         assert step4["next"] == []
+        area = {"x": 0, "y": 0, "width": 4, "height": 3}
+        composite = invoke("get_sprite_map", filename=str(project), frame_index=1, composite=True,
+                           region=area, transparent="_", alpha_threshold=2)
+        compare = composite["next"][0]
+        assert compare["tool"] == "get_sprite_map" and compare["missing_args"] == ["filename"]
+        assert compare["args"] == {
+            "frame_index": 1, "region": area, "palette": composite["data"]["palette"],
+            "transparent": "_", "alpha_threshold": 2,
+        }
+        png = invoke(compare["tool"], filename=str(exported), **compare["args"])
+        assert not png["data"]["lossy"] and png["data"]["rows"] == composite["data"]["rows"]
 
 
 def test_edit_review_reports_saved_result_and_recovers_inline_budget_retry_over_stdio(tmp_path):

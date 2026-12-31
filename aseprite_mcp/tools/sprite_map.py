@@ -34,31 +34,55 @@ def _layered_sprite_next(filename: str, layer_paths: list[LayerPath]) -> list[Ne
     return [
         next_step(
             "review_frame",
-            when="visually inspect the created layered sprite",
-            args={"filename": filename, "frame_index": 1, "preview_scale": "auto", "grid_mode": "none"},
+            when="check the split composite at 1× on the target backgrounds",
+            args={"filename": filename, "frame_index": 1, "preview_scale": "auto", "grid_mode": "none",
+                  "thumbnail_sizes": ["native"]},
         ),
         edit_target_step(filename, 1, next(iter(layer_paths), None)),
     ]
 
 
-def _sprite_map_next(filename: str, data: SpriteMap) -> list[NextStep]:
+def _sprite_map_next(filename: str, data: SpriteMap, alpha_threshold: int) -> list[NextStep]:
+    region = {key: data[key] for key in ("x", "y", "width", "height")}
     if data["source"] == "cel" and not data["lossy"]:
         layer = json.dumps(data["layer"], ensure_ascii=False)
         return [
             next_step(
-                "draw_sprite_maps",
-                when=f"reuse rows, palette, transparent, x and y in maps for layer_name={layer}, "
-                     f"frame_index={data['frame']}",
-                args={"filename": filename},
-                missing=("maps",),
+                "review_frame",
+                when="capture cel.edit and snapshot_id before patching this layer",
+                args={"filename": filename, "frame_index": data["frame"], "layer_name": data["layer"],
+                      "region": region, "grid_mode": "full"},
             ),
             next_step(
-                "review_frame",
-                when="visually preview the frame",
-                args={"filename": filename, "frame_index": data["frame"]},
+                "draw_sprite_maps",
+                when=f"for a known patch on layer_name={layer}, copy rows, palette, transparent, x and y; "
+                     "transparent cells skip unless erase_transparent=true",
+                args={"filename": filename, "frame_index": data["frame"],
+                      "review": {"frame_index": data["frame"], "region": region, "grid_mode": "none"}},
+                missing=("maps",),
             ),
         ]
-    return inspect_project_steps(filename, data["frame"])
+
+    raster = is_raster_image(filename)
+    steps = reference_steps(filename) if raster else inspect_project_steps(filename, data["frame"])
+    if data["source"] == "composite" and not data["lossy"]:
+        target = "project frame" if raster else "PNG"
+        comparison = {
+            "region": region, "palette": data["palette"], "transparent": data["transparent"],
+            "alpha_threshold": alpha_threshold,
+        }
+        if raster:
+            comparison["composite"] = True
+        else:
+            comparison["frame_index"] = 1
+        steps.insert(0, next_step(
+            "get_sprite_map",
+            when=f"supply the {target} and reuse this region and palette. Compare rows for visible differences "
+                 "only if both grids have lossy=false",
+            args=comparison,
+            missing=("filename", "frame_index") if raster else ("filename",),
+        ))
+    return steps
 
 
 def _ordered_sync_palette(palettes: list[Palette]) -> list[tuple[int, int, int, int]]:
@@ -89,9 +113,8 @@ async def draw_sprite_maps(
 ) -> ToolOutput[SpriteMapReceipt | ReviewedMapEdit]:
     """Draw grids atomically. Set frame_index at the top level or on every map.
 
-    Transparent cells (`.`) skip by default; set `erase_transparent=True` to erase.
-    A map's own `palette` replaces the batch `palette` instead of merging.
-    If inline `review` fails after committing, retry `review_frame` only.
+    First pass: silhouette and large color planes with inline `review`.
+    `.` skips unless `erase_transparent=true`. Per-map palettes replace the batch palette.
 
     Args:
         filename: Project (defaults to active). Explicit targets become active on success, including unchanged batches.
@@ -99,7 +122,7 @@ async def draw_sprite_maps(
         frame_index: Shared 1-based frame, required unless every map has its own. Per-map values override it.
         palette: Shared mapping for maps without their own palette.
         sync_palette: Save used palette colors into the project palette (default False).
-        review: Optional inline review (scale 1-8 or 'auto'). On post-write failure, retry review_frame only.
+        review: Inline preview; use thumbnail_sizes=["native"] for 1×. After commit retry only review_frame.
     """
     target = prepare_filename(filename, anchor=False)
     cache = ctx.request_context.lifespan_context.snapshots if ctx is not None else None
@@ -124,7 +147,10 @@ async def draw_sprite_maps(
         **result.model_dump(), review=reviewed.review, warnings=reviewed.warnings,
     )
     assert review is not None
-    edited_layer = next(iter(execution.layer_paths), None)
+    edited_layer = next((
+        patch.layer_path for patch in result.patches
+        if patch.frame_index == review.frame_index and patch.status == "changed"
+    ), None)
     return ToolOutput(
         summary=summary,
         data=receipt,
@@ -196,7 +222,9 @@ async def create_layered_sprite(
     transparent: Character = ".",
     sync_palette: bool = False,
 ) -> ToolOutput[EditReceipt]:
-    """Create one RGB frame with editable layers expanded from a composite character grid.
+    """Split one visible composite grid by symbol into top-level RGB layers.
+
+    For semantic groups or overlapping parts, use create_canvas and separate draw_sprite_maps grids.
 
     Args:
         filename: Path to a new .aseprite or .ase project (absolute, or relative when ASEPRITE_MCP_WORKSPACE is configured). An omitted extension becomes .aseprite.
@@ -249,14 +277,13 @@ async def get_sprite_map(
 ) -> ToolOutput[SpriteMap]:
     """Read a rectangular region as a character-grid map (or read-only PNG/BMP/WebP).
 
-    RGB cel reads preserve RGBA by default. Omit region for full external images.
-    Pass previous `palette` to keep character assignments consistent across reads.
+    For PNG differences, reuse its region and palette on the project with composite=true.
 
     Args:
         filename: Native project (defaults to active) or read-only PNG/BMP/WebP.
         layer_name: Explicit layer path; omit for composite or external images.
         frame_index: 1-based frame index.
-        region: Required for native projects. Reuse the region from review_frame.
+        region: Required for projects; omit for a full raster. Reuse review_frame.region.
         palette: Character-to-hex mapping to reuse.
         max_colors: Quantize to this many colors. Zero keeps exact colors within the grid capacity.
         alpha_threshold: Alpha below this becomes `transparent` (default 1).
@@ -292,7 +319,7 @@ async def get_sprite_map(
         return ToolOutput(
             summary="Read external image grid",
             data=result,
-            next=safe_next(reference_steps, filename),
+            next=safe_next(_sprite_map_next, filename, result, alpha_threshold),
         )
 
     if not composite and not layer_name:
@@ -316,5 +343,5 @@ async def get_sprite_map(
     return ToolOutput(
         summary="Read sprite grid",
         data=result,
-        next=safe_next(_sprite_map_next, filename, result),
+        next=safe_next(_sprite_map_next, filename, result, alpha_threshold),
     )

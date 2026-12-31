@@ -337,7 +337,7 @@ def _model_review_next(
             steps.append(next_step(
                 "review_frame",
                 when=f"inspect {warning.slot} before editing: {warning.message}",
-                args={"filename": inspect_file, "frame_index": 1, "region": slot.region.model_dump()},
+                args={"filename": inspect_file, "frame_index": 1, "region": slot.region.model_dump(), "grid_mode": "none"},
             ))
 
     base = replay_args.copy()
@@ -434,7 +434,7 @@ def _block_review_next(receipt: "BlockReviewResult") -> list[NextStep]:
         steps.append(next_step(
             "review_frame",
             when=f"inspect {warning.slot}: {warning.message}",
-            args={"filename": receipt.filename, "frame_index": 1, "region": region},
+            args={"filename": receipt.filename, "frame_index": 1, "region": region, "grid_mode": "none"},
         ))
     steps.append(next_step(
         "review_minecraft_block",
@@ -477,7 +477,7 @@ def _contact_sheet_next(data: ContactSheetReview) -> list[NextStep]:
         next_step(
             "review_frame",
             when="choose a project frame from the comparison",
-            args={"filename": source, "frame_index": frame},
+            args={"filename": source, "frame_index": frame, "grid_mode": "none"},
         )
         for source, frame in native_entries
     ]
@@ -950,7 +950,7 @@ async def review_frame(
 ) -> ToolOutput[FrameReview]:
     """Render inline PNG previews and optional exact grids/diffs (read-only for PNG/BMP/WebP).
 
-    Use `review_contact_sheet` to compare multiple files, frames, or slices (scales 1-16x).
+    For visuals use grid_mode="none"; for a patch select a layer and small region.
 
     Args:
         filename: Native project (defaults to active) or read-only PNG/BMP/WebP.
@@ -983,7 +983,7 @@ async def review_frame(
     return ToolOutput(
         summary="Frame review",
         data=rendered.frame,
-        next=safe_next(frame_review_steps, rendered.frame),
+        next=safe_next(frame_review_steps, rendered.frame, options),
         pngs=rendered.images,
     )
 
