@@ -81,7 +81,9 @@ git clone https://github.com/Tsukina-7mochi/aseprite-type-definition.git .local/
 - `tests/native`：只验证真实 Aseprite 才能产生的结果，例如实际像素、图层与帧、隐藏 cel、tilemap、导出文件与独立解码结果，以及验证后才发布的真实接线；找不到可用 Aseprite 时直接报配置失败。纯规则和逐项参数矩阵不在这一层重复。
 - `tests/lifecycle`：真实操作系统子进程树回收、取消、超时、输出超限与客户端断开后的清理。
 
-默认测试只运行 `unit` 与 `contract`，可在没有 Aseprite 的环境中验证；GitHub Actions 工作流在 `ubuntu-latest` 与 `windows-latest` 上使用固定版本的 `uv` 执行 `uv lock --check` 与同一默认快组。测试工程写入 pytest 临时目录。
+默认测试只运行 `unit` 与 `contract`，无需安装 Aseprite。测试工程写入 pytest 临时目录。
+
+[GitHub Actions 工作流](../.github/workflows/ci.yml) 在 `ubuntu-24.04` 和 `windows-2025` 上运行同一组快测。工作流按提交 SHA 固定 Action，校验指定版本的 `uv` 安装包，再执行 `uv lock --check` 和 `uv sync --locked`。
 
 ```sh
 uv run --locked python -B -m pytest -p no:cacheprovider
