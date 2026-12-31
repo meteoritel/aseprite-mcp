@@ -72,6 +72,13 @@ def sprite_map_example(layer: LayerPath, frame: int, stored_colors: list[str] | 
     }
 
 
+_ITEM_TERMS = ("物品贴图", "物品图标", "item texture", "item icon")
+_PNG_COMPARISON_TERMS = ("PNG 与工程一致性", "工程像素", "compare PNG", "PNG matches project")
+_PREFLIGHT_TERMS = (*_PNG_COMPARISON_TERMS, "导出预检", "目标未变化", "export preflight", "dry run")
+_PREFLIGHT_GUIDANCE = (
+    "dry_run=true reports changes[].status (created, modified, unchanged or conflict) without publishing. "
+    "For pixel locations use get_sprite_map or review_frame."
+)
 _BLOCK_TERMS = ("minecraft block", "minecraft 方块", "方块贴图")
 _PREVIEW_3D_TERMS = ("3d preview", "3D预览", "立体预览")
 _PLANT_TERMS = ("minecraft 植株", "minecraft 植物", "minecraft 作物", "minecraft plant", "cross model", "crop model")
@@ -280,12 +287,12 @@ _TOOLS = (
     ToolSpec(
         "export", "minecraft", "export_minecraft_texture", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="delivery",
-        distinction="Write one texture or a looping animated strip with Minecraft tick timing.",
+        distinction="Write one texture or a looping animated strip with Minecraft tick timing. " + _PREFLIGHT_GUIDANCE,
         resources=None,
         exclusive_arguments=(TEXTURE_FRAME_SELECTION,),
-        terms=("纹理导出", "导出纹理", "动画贴图", "资源包", "mcmeta", "minecraft texture", "animated texture"),
+        terms=(*_PREFLIGHT_TERMS, "纹理导出", "导出纹理", "动画贴图", "资源包", "mcmeta", "minecraft texture", "animated texture"),
         examples=(
-            {"output_filename": "D:/art/coin.png"},
+            {"output_filename": "D:/art/coin.png", "frame_index": 1, "dry_run": True},
             {"output_filename": "D:/art/coin.png", "emit_mcmeta": "always"},
             {"output_filename": "D:/art/texture.png", "tag_name": "loop"},
         ),
@@ -311,9 +318,10 @@ _TOOLS = (
     ToolSpec(
         "export", "export", "export_static_textures", "extension", Stage.EXPORT,
         effect="write_artifact", intent_group="static_textures", resources=None,
-        distinction="Write separate PNGs from frames, slices or block slots. Preserve JSON and sidecars.",
+        distinction="Write separate PNGs from frames, slices or block slots. Preserve JSON and sidecars. " + _PREFLIGHT_GUIDANCE,
         exclusive_arguments=(STATIC_NAMES, STATIC_SELECTION, *STATIC_BLOCK_SELECTION),
-        terms=("更新贴图", "仅更新贴图", "更新槽位", "更新单个槽位", "导出切片", "切片导出", "export slices", "纯贴图", "批量静态贴图", "仅更新 PNG", "导出生长帧", "按帧导出", "static textures", "textures only",
+        terms=(*_PREFLIGHT_TERMS, "更新贴图", "仅更新贴图", "更新槽位", "更新单个槽位", "导出切片", "切片导出", "export slices",
+               "纯贴图", "批量静态贴图", "仅更新 PNG", "导出生长帧", "按帧导出", "static textures", "textures only",
                "export frames as png", "export static textures", "batch png", "growth stage png"),
         examples=({"tag_name": "growth", "output_directory": "textures/block", "dry_run": True,
                    "filename_pattern": "mint_stage_{stage_index}.png"},),
@@ -588,11 +596,24 @@ _TOOLS = (
     ToolSpec(
         "sprite_map", "sprite_map", "draw_sprite_maps", "core", Stage.DRAW,
         effect="edit_project", intent_group="pixels",
-        distinction="Edit one or more grids. Each needs a local or shared palette.",
+        distinction=("Write grids with a shared or per-map palette. Attach inline review to see the committed "
+                     "color blocks in the same call."),
         resources=locks.lock_edit_review,
-        terms=("绘制", "修改", "局部修补", "擦除", "批量", "字符网格", "色板同步", "pixel grid", "patch", "sprite map"),
+        terms=("绘制", "修改", "局部修补", "擦除", "批量", "字符网格", "色板同步", "pixel grid", "patch", "sprite map",
+               "写入并预览", "粗稿预览", "画完直接预览", "draw and preview", "write and preview", "rough preview", "inline review"),
         examples=(
-            {"frame_index": 1, "palette": {"A": "#8B5A2B"}, "maps": [{"layer_name": ["base"], "rows": ["A"]}]},
+            {
+                "frame_index": 1,
+                "palette": {"T": "#99E5CF", "L": "#439BA3", "R": "#334B78"},
+                "maps": [{
+                    "layer_name": ["base"], "x": 1, "y": 1,
+                    "rows": ["...TT...", ".TTTTTT.", "LTTTTTTR", "LLLTTRRR", "LLLLRRRR", "LLLLRRRR", ".LLLRRR.", "...LR..."],
+                }],
+                "review": {
+                    "frame_index": 1, "backgrounds": ["mc_slot_frame", "mc_hud"],
+                    "thumbnail_sizes": ["native"], "grid_mode": "none",
+                },
+            },
             {"maps": [{"layer_name": "ink", "frame_index": 1, "rows": ["B."], "palette": {"B": "#F2C48D"},
                        "erase_transparent": True, "create_if_missing": False}]},
             {"maps": [{"layer_name": ["base"], "frame_index": 1, "x": 4, "y": 3, "rows": ["...", "..."],
@@ -610,9 +631,12 @@ _TOOLS = (
     ToolSpec(
         "sprite_map", "sprite_map", "get_sprite_map", "core", Stage.INSPECT,
         effect="read", intent_group="pixels",
-        distinction="Read a grid from a cel, a composite or an external raster.",
+        distinction=("Read a cel, composite or raster grid. To locate differences, read the same region of the PNG "
+                     "and project (composite=true) with a shared palette. For target status use dry_run=true on "
+                     "export_minecraft_texture or export_static_textures."),
         resources=locks.lock_read,
-        terms=("读取网格", "读取字符网格", "参考图", "字符画", "reference image", "read grid", "character map", "png"),
+        terms=(*_PNG_COMPARISON_TERMS, "对比 PNG", "像素差异", "pixel differences", "读取网格", "读取字符网格",
+               "参考图", "字符画", "reference image", "read grid", "character map", "png"),
         examples=(
             {"filename": "D:/art/vanilla_potion.png"},
             {"layer_name": ["base"], "frame_index": 1, "region": {"width": 16, "height": 16}},
@@ -623,12 +647,15 @@ _TOOLS = (
         "review", "review", "review_frame", "core", Stage.REVIEW,
         effect="read", intent_group="review",
         effect_note="Only save_preview_to persists a PNG.",
-        distinction="Preview one frame or external image. Compare to a snapshot with before_id.",
+        distinction=("Preview an existing frame or image; compare a snapshot with before_id. Inventory backgrounds: "
+                     "mc_slot_frame (beveled), mc_slot (flat), mc_hud or mc_dark. For a preview while writing, "
+                     "use draw_sprite_maps.review."),
         resources=locks.lock_frame_review,
         exclusive_arguments=(REVIEW_LAYER_SELECTION, REVIEW_BASELINE, REVIEW_BATCH_BASELINE),
         terms=(
             "审阅", "预览", "复核", "查看图片", "外部图片", "参考图", "PNG预览", "快照差异", "快照对比", "背景预览", "网格刻度", "preview",
             "png preview", "reference image", "snapshot diff", "before_id", "hud",
+            *_ITEM_TERMS, "物品栏", "物品栏预览", "物品图标预览", "物品槽外观", "inventory slot", "inventory preview", "mc_slot_frame",
         ),
         examples=(
             {"frame_index": 1},
@@ -1125,14 +1152,18 @@ _TOOLS = (
     ToolSpec(
         "quality", "quality", "inspect_pixel_quality", "extension", Stage.INSPECT,
         effect="read", intent_group="review",
-        distinction="Measure alpha, isolated same-color pixels, outline colors, components, relative seams, perceptual luminance, or symmetry.",
+        distinction=("Image quality: isolated counts fully opaque pixels with no identical RGBA neighbor in 8 directions. "
+                     "Check samples for intentional highlights. Request components for connected islands (alpha > 0). "
+                     "Use review_frame for inventory appearance."),
         resources=locks.lock_read,
         terms=(
+            *_ITEM_TERMS, "检查物品", "图像质量", "无同色邻居", "无同色邻居的独立不透明像素", "独立像素岛", "no same-color neighbor",
             "像素体检", "质量检查", "检查质量", "半透明", "透明度", "杂点", "孤立像素", "连通区域", "悬空像素", "外轮廓", "边缘颜色", "接缝", "平铺", "无缝", "相对接缝", "对称", "视觉明度", "明度跨度",
             "pixel quality", "quality check", "transparency", "alpha", "edge colors", "connected components", "islands", "floating pixels",
             "seam", "seamless", "tiling", "repeat", "relative seam", "symmetry", "isolated pixels", "luminance",
         ),
-        examples=({"frame_index": 1}, {"checks": ["alpha", "components"], "sample_limit": 4},
+        examples=({"frame_index": 1, "checks": ["alpha", "isolated", "components"]},
+                  {"checks": ["alpha", "components"], "sample_limit": 4},
                   {"checks": ["seams", "symmetry"],
                     "symmetry_axis": {"orientation": "vertical", "coordinate": 7.5}},
                   {"checks": ["luminance"]}),
@@ -1140,8 +1171,9 @@ _TOOLS = (
     ToolSpec(
         "quality", "quality", "clean_isolated_pixels", "extension", Stage.EDIT,
         effect="edit_project", intent_group="quality",
-        distinction="Repair isolated opaque pixels on one layer.",
-        terms=("孤立像素", "杂点清理", "clean isolated pixels", "speckle"),
+        distinction=("Edit one cel only after checking coordinates. Replace confirmed noise with the dominant 4-neighbor "
+                     "color; protect_diagonals=true preserves diagonal matches. This is separate from the isolated metric."),
+        terms=("杂点清理", "替换孤立噪声", "clean isolated pixels", "speckle"),
         examples=({"layer_name": ["ink"], "frame_index": 1, "region": {"x": 1, "y": 1, "width": 8, "height": 8}},),
     ),
     ToolSpec(

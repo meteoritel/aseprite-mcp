@@ -137,6 +137,66 @@ def test_intent_top_choice(search, corpus):
     assert len(misses) <= len(corpus) * 0.1, misses
 
 
+def test_inventory_appearance_and_item_quality_are_distinct_read_paths(search):
+    for query in ("预览物品栏", "在物品栏里看看图标", "preview an item in an inventory slot"):
+        first = search(query)["data"]["tools"][0]
+        assert first["name"] == "review_frame" and first["effect"] == "read", query
+        backgrounds = set(re.findall(r"\bmc_\w+", first["distinction"]))
+        assert {"mc_slot_frame", "mc_slot", "mc_hud", "mc_dark"} <= backgrounds
+        assert "save_preview_to" in first["effect_note"]
+
+    for query in ("检查物品贴图", "帮我检查一下物品贴图质量", "check item texture quality"):
+        choices = search(query, limit=2)["data"]["tools"]
+        assert [item["name"] for item in choices] == ["inspect_pixel_quality", "review_frame"], query
+        assert all(item["effect"] == "read" for item in choices)
+
+    assert search("绘制物品槽")["data"]["tools"][0]["name"] == "draw_bevel_panel"
+
+
+def test_write_and_preview_leads_to_an_inline_first_pass(search):
+    for query in ("画完直接预览", "写入并预览", "粗稿预览", "draw and preview"):
+        first = search(query)["data"]["tools"][0]
+        assert first["name"] == "draw_sprite_maps" and first["effect"] == "edit_project", query
+        assert "review" in first["distinction"]
+
+    for query in ("写入色块后马上预览", "paint a rough sprite and preview it"):
+        first = search(query)["data"]["tools"][0]
+        assert first["name"] == "draw_sprite_maps" or "draw_sprite_maps.review" in first["distinction"], query
+
+
+def test_pixel_inspection_does_not_prescribe_removing_accents(search):
+    for query in ("检查孤立像素", "查看无同色邻居的像素", "检查独立像素岛"):
+        first = search(query)["data"]["tools"][0]
+        assert first["name"] == "inspect_pixel_quality" and first["effect"] == "read", query
+        for term in ("isolated", "RGBA", "highlights", "components", "islands"):
+            assert term in first["distinction"]
+
+    cleanup = search("替换孤立噪声")["data"]["tools"][0]
+    assert cleanup["name"] == "clean_isolated_pixels" and cleanup["effect"] == "edit_project"
+    assert "4-neighbor" in cleanup["distinction"] and "protect_diagonals" in cleanup["distinction"]
+
+
+def test_png_target_preflight_and_pixel_location_are_separate_choices(search):
+    exporters = {"export_minecraft_texture", "export_static_textures"}
+    for query in ("对比 PNG 和工程像素是否一致", "对比工程与已有 PNG 的像素"):
+        choices = search(query, limit=2)["data"]["tools"]
+        by_name = {item["name"]: item for item in choices}
+        grid = by_name["get_sprite_map"]
+        assert grid["effect"] == "read" and "composite=true" in grid["distinction"]
+        assert exporters.intersection(by_name), query
+
+    for query in ("导出预检", "dry run"):
+        choices = search(query, limit=2)["data"]["tools"]
+        assert {item["name"] for item in choices} == exporters
+        for item in choices:
+            assert item["effect"] == "write_artifact"
+            for term in ("dry_run=true", "created", "modified", "unchanged", "conflict", "get_sprite_map"):
+                assert term in item["distinction"]
+    for name in exporters:
+        contract, = search(name, detail="call")["data"]["tools"]
+        assert contract["example"]["dry_run"] is True
+
+
 def test_ambiguous_intents_show_choices_before_paging(search):
     panels = {"draw_nine_slice_panel", "set_slice_center", "export_minecraft_gui_sprites"}
     for query, expected, require_distinction in [
@@ -236,8 +296,14 @@ def test_preview_and_quality_defaults_and_shared_frame_guidance(search):
     assert "frame_index" in draw["description"] and "every map" in draw["description"]
     assert draw["example"]["frame_index"] == 1
     assert "frame_index" not in draw["example"]["maps"][0]
+    review = draw["example"]["review"]
+    assert review["frame_index"] == 1 and review["grid_mode"] == "none"
+    assert "native" in review["thumbnail_sizes"]
+    assert {"mc_slot_frame", "mc_hud"} <= set(review["backgrounds"])
+    validate(draw["example"], draw["inputSchema"])
     assert contract("review_frame")["inputSchema"]["properties"]["preview_scale"]["default"] == "auto"
     quality = contract("inspect_pixel_quality")
+    assert {"isolated", "components"} <= set(quality["example"]["checks"])
     fields = quality["inputSchema"]["properties"]
     for text in (quality["description"], fields["region"]["description"]):
         assert "262144" in text and "65536" in text

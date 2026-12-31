@@ -5,13 +5,40 @@ description: Author, edit, inspect, and export pixel art, animations, spriteshee
 
 # Aseprite MCP Workflow
 
+## First color pass for a new static asset
+
+1. Use `create_canvas` for semantic layers, nested groups or overlapping parts. Draw each part on its own layer, including pixels hidden behind other parts. Use `create_layered_sprite` only to split an already visible composite grid by symbol into simple top-level layers.
+2. On the first `draw_sprite_maps` call, block in just the silhouette and large color planes. Attach `review` to see the committed colors immediately. At 1×, check the outline, facing direction, viewing angle and contrast on the target backgrounds.
+3. Refine in another `draw_sprite_maps` pass. Adjust the big shapes first, then add shadows, highlights, spots and folds. `.` skips existing pixels; use `erase_transparent=true` only in a patch where dots should clear old pixels.
+4. Choose `inspect_pixel_quality` checks for the question at hand. Review sampled coordinates at 1× before changing accents. Export the approved frame with `export_frame` or the matching delivery tool below.
+
+For example, create a 10×10 canvas with `initial_layers=["base"]` and replace the path below with that project. This first pass tests the three visible faces before detailing the edges. Substitute your scene backgrounds for the inventory slot and HUD.
+
+**Example (`draw_sprite_maps`)**:
+
+```json
+{
+  "filename": "D:/art/icon.aseprite",
+  "frame_index": 1,
+  "palette": {"T": "#99E5CF", "L": "#439BA3", "R": "#334B78"},
+  "maps": [{
+    "layer_name": ["base"], "x": 1, "y": 1,
+    "rows": ["...TT...", ".TTTTTT.", "LTTTTTTR", "LLLTTRRR", "LLLLRRRR", "LLLLRRRR", ".LLLRRR.", "...LR..."]
+  }],
+  "review": {
+    "frame_index": 1, "backgrounds": ["mc_slot_frame", "mc_hud"],
+    "thumbnail_sizes": ["native"], "grid_mode": "none"
+  }
+}
+```
+
 ## Choose a task
 
 ### General workflows
 
 | Goal | Start here |
 | --- | --- |
-| Create or diagnose a sprite, icon or tile | `create_canvas` with known layers and palette → `draw_sprite_maps` → `review_frame` → `export_frame`. See [Pixel art craft](references/pixel-art-craft.md). |
+| Shape, shade or diagnose a sprite, icon or tile | [Pixel art craft](references/pixel-art-craft.md) |
 | Patch an existing project | `get_sprite_info` → review the exact layer and region → edit a copy of `cel.edit` → compare with `before_id`. |
 | Compare files, frames or slices | [Contact sheets](#contact-sheets) |
 | Merge projects, copy frames, animate or export GIFs/sheets | [Animation and spritesheets](references/animation-and-spritesheets.md) |
@@ -85,14 +112,6 @@ Requires existing source files; replace `<local_cjk_font_from_list_text_fonts>` 
 ## Core request templates
 
 Replace the absolute example path with your target project path (or a relative path only when `ASEPRITE_MCP_WORKSPACE` is configured).
-
-Requires an existing `.aseprite` project with frame 1 (creates top-level `"base"` if missing):
-
-**Example (`draw_sprite_maps`)**:
-
-```json
-{"filename": "D:/art/hero.aseprite", "frame_index": 1, "palette": {"A": "#8B5A2B", "B": "#F2C48D"}, "sync_palette": true, "maps": [{"layer_name": "base", "x": 0, "y": 0, "rows": [".AA.", "ABBA"]}]}
-```
 
 Requires an existing `["base"]` cel on frame 1 (clears a 3×2 rectangle at `(4, 3)`):
 

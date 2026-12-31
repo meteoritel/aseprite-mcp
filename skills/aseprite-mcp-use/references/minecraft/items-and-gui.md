@@ -2,6 +2,13 @@
 
 For visual craft decisions use [Minecraft pixel art](pixel-art.md). For `dry_run`, `overwrite`, and `png_encoding` rules see [publication options](../static-delivery.md#publication-options).
 
+## Single static item
+
+- **New icon:** Start with the [first color pass](../../SKILL.md#first-color-pass-for-a-new-static-asset). In the inline `review`, compare `mc_slot_frame` and `mc_hud` at native size. For an oblique view, check that the top and near edge read as distinct planes before drawing spots, trim or glints. Keep covered pixels on the lower layer.
+- **Inventory appearance:** For an existing icon use `review_frame` with the same backgrounds and `thumbnail_sizes=["native"]`. Set `save_preview_to` to keep a preview PNG beyond the session.
+- **Image quality:** Use `inspect_pixel_quality` on the icon. Check `isolated.samples` against the decoration layer and `components` for detached islands; [interpret the coordinates](../pixel-art-craft.md#gate-3-backgrounds-quality-metrics--edit-boundaries) before any cleanup. Use model or plant review only for their in-world geometry.
+- **Delivery:** Run `export_minecraft_texture` with `frame_index=1`, the intended `output_filename` and `dry_run=true`. Read each target’s `created`, `modified`, `unchanged` or `conflict` status. Resolve conflicts before publishing. To locate differing pixels, compare `get_sprite_map` for the PNG and the project (`composite=true`) over the same `region`, using a shared palette.
+
 ## Identify the target before laying out armor
 
 An equipment set can mean inventory icons, worn textures, or both. Use the supplied target and pack layout, and clarify if the choice is unresolved and changes the canvas.

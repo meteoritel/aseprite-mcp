@@ -1,6 +1,8 @@
 Use Aseprite MCP for pixel art. Load the aseprite-mcp-use Skill for drawing, craft, and delivery guidance before starting.
 
-- New project → create_canvas → draw_sprite_maps → review_frame → export_frame.
+- New static asset → create_canvas → draw_sprite_maps with just the silhouette and large color planes. Include review={"frame_index":1,"thumbnail_sizes":["native"],"backgrounds":["mc_slot_frame","mc_hud"],"grid_mode":"none"} for an item; adapt backgrounds to the scene.
+- Check the outline, angle and contrast at 1× in that response. Refine with draw_sprite_maps (`.` skips; erase_transparent=true clears dots), inspect_pixel_quality as needed, then export_frame or the matching exporter.
+- Keep semantic groups and covered pixels with create_canvas and separate layer maps. Use create_layered_sprite only to split a visible composite into simple layers.
 - Existing project → get_sprite_info. Use exact layer paths and 1-based frames.
 - External PNG, BMP or WebP → review_frame(frame_index=1) or get_color_stats. Reuse region in get_sprite_map.
 - Pass explicit paths for multiple or parallel targets. Omit filename only for one active project.

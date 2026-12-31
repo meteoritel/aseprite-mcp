@@ -23,7 +23,7 @@ Treat size tiers as practical craft guidelines rather than hard cutoffs; interme
 
 ## Gate 1: Silhouette & Contour
 
-Block the silhouette in a middle color on `base`. Reserve the negative spaces and notches that separate parts at the intended viewing size.
+Use the [first color pass](../SKILL.md#first-color-pass-for-a-new-static-asset) to check the silhouette and broad planes in the first write. Reserve the gaps that separate parts. If the viewing angle is unclear at 1×, edit the shape of the visible faces before shading. For a closer look at the base alone, use this read-only diagnostic.
 
 Requires an existing `.aseprite` project with frame 1 and image layer `"base"` (replace the example path with your project):
 
@@ -75,14 +75,14 @@ Requires an existing `.aseprite` project or external raster image at frame 1:
 **Example (`call_tool` -> `inspect_pixel_quality`)**:
 
 ```json
-{"name": "inspect_pixel_quality", "arguments": {"filename": "D:/art/hero.aseprite", "frame_index": 1, "checks": ["alpha", "isolated", "outline"]}}
+{"name": "inspect_pixel_quality", "arguments": {"filename": "D:/art/hero.aseprite", "frame_index": 1, "checks": ["alpha", "isolated", "components"]}}
 ```
 
   - `alpha`: Check `semi_transparent` (`0 < alpha < 255`) whenever hard-edged cutout transparency is required; semi-transparent pixels are expected only for intentional glass, glow, fog, or soft shadows.
   - `outline` measures the sampled window at source resolution. An edge pixel has nonzero alpha and touches the window border or exterior transparent space through a side. Flood fill uses four neighbors and excludes enclosed holes. Cropping with `region` can expose new edges; include the full silhouette to assess its exterior.
     - Compare `mean_value` (mean of `max(R,G,B) / 255`) across `up`, `down`, `left`, and `right` against the intended light. A corner contributes to each exposed side and only once to the overall `count`. Empty groups have a null mean.
     - `unique_colors` counts distinct edge RGBs across all nonzero alpha levels, or zero for an empty outline. `top_colors` gives each `color` (`#RRGGBB`), pixel `count`, and first source-coordinate `sample` in row-major order. Entries rank by frequency, with ties in first-seen order. `sample_limit=0` leaves the list empty and keeps the totals. Use these locations to review accents and intentional monochrome edges at 1×. Color count alone is descriptive.
-  - `isolated`: Counts fully opaque (`alpha == 255`) pixels with no exact same-RGBA neighbor in the 8-neighborhood; the denominator `ratio` is the opaque pixel count, and transparent/semi-transparent pixels are excluded. Highlights, flower tips, or rivets touching other opaque colors still count as `isolated`. Reports its criteria fields directly (`pixel_filter`, `neighborhood`, `match_rule`, `denominator`, `transparent_handling`).
+  - `isolated`: Fully opaque pixels with no identical RGBA neighbor among the eight surrounding pixels. `ratio` uses only fully opaque pixels as the denominator. Check `samples` against the source layer: a 1px highlight, spot or tip can count even inside a single connected shape. Keep intentional marks; a lower count is not a quality goal.
   - `components`: Opt-in check grouping non-transparent pixels (`alpha > 0`) into connected islands (`component_connectivity=8` by default, or `4`). Use `count`, `largest_area`, `single_pixel_count`, `single_pixel_samples`, and `components[].bounds` to tell floating specks apart from attached accents.
   - `seams`: Opt-in check for repeat units comparing opposite edges (`left_right`, `top_bottom`) alongside each axis's `interior_mean_delta` baseline and `relative_ratio`, with anomalous edge coordinates ranked highest-delta first. Compare `relative_ratio` visually before editing so high-contrast stone or brick textures are not misread as seam defects.
   - `luminance`: Opt-in check measuring sRGB relative luminance (`min_luminance`, `max_luminance`, `mean_luminance`, `luminance_span`, `darkest`, `lightest`, and darkest-to-lightest `ordered_colors`) across visible pixels (`alpha > 0`). Kept distinct from HSV `outline.mean_value`.
