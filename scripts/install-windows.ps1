@@ -97,35 +97,54 @@ try {
         }
         Write-Host "[2/4] Using local wheel: $resolvedWheel"
     } else {
-        $apiUrl = if ($Tag -eq "latest") {
-            "https://api.github.com/repos/$Repo/releases/latest"
+        $baseDownloadUrl = if ($Tag -eq "latest") {
+            "https://github.com/$Repo/releases/latest/download"
         } else {
-            "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+            "https://github.com/$Repo/releases/download/$Tag"
         }
-        Write-Host "[2/4] Checking GitHub Release ($Tag) from $Repo..."
+        $checksumUrl = "$baseDownloadUrl/SHA256SUMS.txt"
+        Write-Host "[2/4] Resolving release wheel ($Tag) from $Repo..."
         $headers = @{
             "User-Agent" = "aseprite-mcp-installer"
-            "Accept"     = "application/vnd.github+json"
         }
-        try {
-            $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 30
-        } catch {
-            throw "Failed to fetch release metadata from $apiUrl. If GitHub is unreachable, download the .whl manually from https://github.com/$Repo/releases and run with -WheelPath <path-to-whl>. Error: $($_.Exception.Message)"
-        }
-
-        $wheelAsset = $release.assets | Where-Object { $_.name -like "aseprite_mcp-*.whl" } | Select-Object -First 1
-        if (-not $wheelAsset) {
-            throw "Release $($release.tag_name) does not contain an aseprite_mcp-*.whl asset."
-        }
-
         $tempDir = Join-Path $env:TEMP ("aseprite-mcp-install-" + [Guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-        $resolvedWheel = Join-Path $tempDir $wheelAsset.name
-        Write-Host "      Downloading $($wheelAsset.name) ($($release.tag_name))..."
+        $checksumFile = Join-Path $tempDir "SHA256SUMS.txt"
         try {
-            Invoke-WebRequest -Uri $wheelAsset.browser_download_url -OutFile $resolvedWheel -Headers $headers -UseBasicParsing
+            Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumFile -Headers $headers -UseBasicParsing -TimeoutSec 30
         } catch {
-            throw "Failed to download $($wheelAsset.name). Download it manually from https://github.com/$Repo/releases and run with -WheelPath <path-to-whl>. Error: $($_.Exception.Message)"
+            throw "Failed to fetch SHA256SUMS.txt from $checksumUrl. If GitHub is unreachable, download the .whl manually from https://github.com/$Repo/releases and run with -WheelPath <path-to-whl>. Error: $($_.Exception.Message)"
+        }
+
+        $wheelName = $null
+        $expectedSha256 = $null
+        foreach ($line in (Get-Content -LiteralPath $checksumFile -Encoding UTF8)) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(aseprite_mcp-[^\s]+\.whl)\s*$') {
+                $expectedSha256 = $Matches[1].ToLowerInvariant()
+                $wheelName = $Matches[2]
+                break
+            }
+        }
+        if (-not $wheelName) {
+            throw "SHA256SUMS.txt from $checksumUrl does not list an aseprite_mcp-*.whl asset."
+        }
+
+        $wheelDownloadBase = $baseDownloadUrl
+        if ($Tag -eq "latest" -and $wheelName -match '^aseprite_mcp-([^-]+)-') {
+            $wheelDownloadBase = "https://github.com/$Repo/releases/download/v$($Matches[1])"
+        }
+        $wheelUrl = "$wheelDownloadBase/$wheelName"
+        $resolvedWheel = Join-Path $tempDir $wheelName
+        Write-Host "      Downloading $wheelName..."
+        try {
+            Invoke-WebRequest -Uri $wheelUrl -OutFile $resolvedWheel -Headers $headers -UseBasicParsing -TimeoutSec 120
+        } catch {
+            throw "Failed to download $wheelName from $wheelUrl. Download it manually from https://github.com/$Repo/releases and run with -WheelPath <path-to-whl>. Error: $($_.Exception.Message)"
+        }
+
+        $actualSha256 = (Get-FileHash -LiteralPath $resolvedWheel -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha256 -ne $expectedSha256) {
+            throw "SHA-256 mismatch for $wheelName (expected $expectedSha256, got $actualSha256)."
         }
     }
 
