@@ -2,6 +2,7 @@ param(
     [string]$WheelPath = "",
     [string]$Tag = "latest",
     [string]$Repo = "meteoritel/aseprite-mcp",
+    [string]$PythonVersion = "3.13",
     [switch]$SkipCheck
 )
 
@@ -149,7 +150,7 @@ try {
     }
 
     Write-Host "[3/4] Installing aseprite-mcp via uv tool..."
-    & $uvExe tool install --python 3.13 --force --reinstall $resolvedWheel
+    & $uvExe tool install --python $PythonVersion --force --reinstall $resolvedWheel
     if ($LASTEXITCODE -ne 0) {
         throw "uv tool install failed with exit code $LASTEXITCODE."
     }
@@ -201,9 +202,14 @@ try {
   }
 }
 '@
+    $skillUrl = if ($Tag -eq "latest") {
+        "https://github.com/$Repo/releases/latest/download/aseprite-mcp-use-skill.zip"
+    } else {
+        "https://github.com/$Repo/releases/download/$Tag/aseprite-mcp-use-skill.zip"
+    }
     Write-Host "Tip: Restart already-open MCP clients after the first install so PATH updates take effect."
     Write-Host "     Fallback absolute command path: $cliForwardSlash"
-    Write-Host "     Optional standalone skill package: https://github.com/$Repo/releases/latest/download/aseprite-mcp-use-skill.zip"
+    Write-Host "     Optional standalone skill package: $skillUrl"
 } finally {
     if ($tempDir -and (Test-Path -LiteralPath $tempDir)) {
         Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue

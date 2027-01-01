@@ -18,9 +18,9 @@
 
 服务会自动加载包内的 [instructions.md](aseprite_mcp/instructions.md) 作为 MCP `instructions`。配套工作流 Skill（[skills/aseprite-mcp-use](skills/aseprite-mcp-use/SKILL.md)）作为独立压缩包随 GitHub Release 一起发布，按需下载即可。
 
-### 方式一：Windows 一键安装与更新（无需 Git / Python）
+### 方式一：Windows 一键安装与更新
 
-适合直接使用本工具的 Windows 用户。脚本会自动检查并安装 [uv](https://docs.astral.sh/uv/)、拉取最新 GitHub Release 中的 `.whl` 安装为全局命令 `aseprite-mcp`（由 `uv` 自动托管隔离的 Python 3.13 运行时），最后执行本地自检。
+适合直接使用本工具的 Windows 用户。脚本会自动检查并安装 [uv](https://docs.astral.sh/uv/)，从 GitHub Release 下载最新 `.whl` 并校验 `SHA256SUMS.txt`，安装为全局命令 `aseprite-mcp`（由 `uv` 自动托管隔离的 Python 3.13 运行时），最后执行本地自检。
 
 #### 1. 安装或更新 MCP 本体
 
@@ -30,7 +30,7 @@
 irm https://github.com/meteoritel/aseprite-mcp/releases/latest/download/install-windows.ps1 | iex
 ```
 
-- **后续有新版本时**：手动重新运行同一条命令即可覆盖更新，客户端配置文件无需修改。
+- **后续有新版本时**：手动重新运行同一条安装命令即可覆盖更新，客户端配置文件无需修改。
 - **无法直连 GitHub / 离线安装**：从 [Releases](https://github.com/meteoritel/aseprite-mcp/releases) 手动下载 `aseprite_mcp-*.whl` 与 `install-windows.ps1`，在 PowerShell 中执行：
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -WheelPath .\aseprite_mcp-0.1.0-py3-none-any.whl
@@ -92,6 +92,30 @@ MCP 本体与 Skill 分开打包。如需在支持 Skill 的客户端中启用�
 
 1. 从最新 [GitHub Release](https://github.com/meteoritel/aseprite-mcp/releases/latest) 下载独立的 [`aseprite-mcp-use-skill.zip`](https://github.com/meteoritel/aseprite-mcp/releases/latest/download/aseprite-mcp-use-skill.zip)；
 2. 解压后将顶层的 `aseprite-mcp-use/` 文件夹放入你所用客户端的 Skills 目录即可。
+
+#### 5. 卸载
+
+卸载 `aseprite-mcp` 本体与全局命令（不会在 `%APPDATA%` 残留独立配置文件）：
+
+```powershell
+uv tool uninstall aseprite-mcp
+```
+
+随后按需手动删除 MCP 客户端配置中的 `aseprite` 节点，以及可选下载过的 `aseprite-mcp-use/` Skill 目录。
+
+如需一并清理 `uv` 缓存或不再使用的托管运行时（执行前请确认无其他工具依赖 `uv`）：
+
+```powershell
+# 仅清理 uv 下载缓存
+uv cache clean
+
+# 可选：卸载 uv 托管的 Python 3.13
+uv python uninstall 3.13
+
+# 可选：彻底移除 uv 本体与数据目录
+Remove-Item -Recurse -Force (uv python dir), (uv tool dir) -ErrorAction SilentlyContinue
+Remove-Item -Force "$env:USERPROFILE\.local\bin\uv.exe", "$env:USERPROFILE\.local\bin\uvx.exe" -ErrorAction SilentlyContinue
+```
 
 ---
 

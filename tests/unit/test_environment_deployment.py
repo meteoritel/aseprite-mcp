@@ -239,3 +239,56 @@ def test_release_asset_builder_validates_tag_wheel_and_skill_zip(tmp_path):
         for member in builder._REQUIRED_WHEEL_MEMBERS:
             archive.writestr(member, "ok")
     builder.verify_wheel_contents(complete_wheel)
+
+
+def test_release_changelog_extraction_and_installer_rendering(tmp_path):
+    builder = _load_release_builder_module()
+    repo_root = Path(__file__).resolve().parents[2]
+
+    version = builder.read_package_version(repo_root)
+    repo_notes = builder.extract_changelog_section(repo_root / "CHANGELOG.md", version)
+    assert repo_notes.strip()
+    assert f"## [{version}]" not in repo_notes
+    assert "[Unreleased]:" not in repo_notes
+
+    sample_changelog = tmp_path / "CHANGELOG.md"
+    sample_changelog.write_text(
+        "# Changelog\n\n"
+        "## [Unreleased]\n\n"
+        "## [0.2.0] - 2027-02-01\n\n"
+        "### 新增\n"
+        "- 支持自定义主题 ([#42])\n\n"
+        "## [0.1.0] - 2027-01-02\n\n"
+        "### 新增\n"
+        "- 初始版本\n\n"
+        "## [0.0.1] - 2026-12-01\n\n"
+        "[Unreleased]: https://example.com/compare/v0.2.0...HEAD\n"
+        "[0.2.0]: https://example.com/compare/v0.1.0...v0.2.0\n"
+        "[#42]: https://example.com/pull/42\n",
+        encoding="utf-8",
+    )
+    notes_020 = builder.extract_changelog_section(sample_changelog, "0.2.0")
+    assert "支持自定义主题 ([#42])" in notes_020
+    assert "[#42]: https://example.com/pull/42" in notes_020
+    assert "初始版本" not in notes_020
+    assert "[0.2.0]:" not in notes_020
+
+    notes_010 = builder.extract_changelog_section(sample_changelog, "0.1.0")
+    assert notes_010 == "### 新增\n- 初始版本\n"
+
+    with pytest.raises(ValueError, match="not found"):
+        builder.extract_changelog_section(sample_changelog, "9.9.9")
+    with pytest.raises(ValueError, match="is empty"):
+        builder.extract_changelog_section(sample_changelog, "0.0.1")
+
+    rendered = builder.render_installer_script(
+        repo_root / "scripts" / "install-windows.ps1",
+        tmp_path / "install-windows.ps1",
+        python_version="3.14",
+        tag="v0.2.0",
+        repo="fork-owner/aseprite-mcp",
+    )
+    rendered_text = rendered.read_text(encoding="utf-8")
+    assert '[string]$PythonVersion = "3.14"' in rendered_text
+    assert '[string]$Tag = "v0.2.0"' in rendered_text
+    assert '[string]$Repo = "fork-owner/aseprite-mcp"' in rendered_text

@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,28 +28,25 @@ jobs:
           require-checksums: true
           enable-cache: true
 
-      - name: Run unit and contract tests
+      - name: Build release assets and extract changelog notes
         shell: pwsh
         run: |
-          uv lock --check
-          uv sync --locked
-          uv run --locked python -B -m pytest -p no:cacheprovider
-
-      - name: Build release assets (wheel + standalone skill zip)
-        shell: pwsh
-        run: |
-          $argsList = @("run", "--locked", "python", "scripts/build_release_assets.py", "--out-dir", "dist/release")
-          if ($env:GITHUB_REF -like "refs/tags/v*") {
-            $argsList += @("--expected-tag", $env:GITHUB_REF_NAME)
-          }
-          & uv @argsList
+          $pythonVersion = (Get-Content -Path ".python-version" -Raw).Trim()
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          uv run --no-project --python $pythonVersion python scripts/build_release_assets.py `
+            --out-dir "dist/release" `
+            --expected-tag $env:GITHUB_REF_NAME `
+            --repo $env:GITHUB_REPOSITORY `
+            --notes-out $notesFile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv export --locked --no-dev --no-emit-project --format pylock.toml --output-file dist/pylock.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify installed wheel outside repository
         shell: pwsh
         run: |
           $repo = (Resolve-Path ".").Path
+          $pythonVersion = (Get-Content -Path ".python-version" -Raw).Trim()
           $wheel = (Get-ChildItem -Path "dist/release/aseprite_mcp-*.whl" | Select-Object -First 1).FullName
           $pylock = (Resolve-Path "dist/pylock.toml").Path
           $verifyRoot = Join-Path $env:RUNNER_TEMP "wheel-verify"
@@ -58,10 +54,14 @@ jobs:
           New-Item -ItemType Directory -Path $verifyRoot | Out-Null
           Push-Location $verifyRoot
           try {
-            uv venv --python 3.13 wheel-env
+            uv venv --python $pythonVersion wheel-env
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             uv pip install --python wheel-env -r $pylock
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             uv pip install --python wheel-env $wheel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             uv pip check --python wheel-env
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & "$verifyRoot\wheel-env\Scripts\python.exe" -I "$repo\scripts\verify_wheel_ci.py"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -76,58 +76,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $repo = $env:GITHUB_REPOSITORY
-          $wheel = (Get-ChildItem -Path "dist/release/aseprite_mcp-*.whl" | Select-Object -First 1)
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          $notesTemplate = @'
-          ## Windows 快速安装 / 更新（无需 Git 与 Python）
+          $assets = @(Get-ChildItem -Path "dist/release" -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          $isPrerelease = $tag -match '(-|\d(?:a|b|rc)\d|\.dev\d)'
 
-          在 PowerShell 中运行以下命令即可安装或覆盖更新至本版本：
-
-          ```powershell
-          irm https://github.com/__REPO__/releases/download/__TAG__/install-windows.ps1 | iex
-          ```
-
-          安装完成后，在 MCP 客户端配置中只需写入：
-
-          ```json
-          {
-            "mcpServers": {
-              "aseprite": {
-                "command": "aseprite-mcp"
-              }
-            }
-          }
-          ```
-
-          如本机 Aseprite 安装在自定义目录，请在客户端配置的 `env` 中设置 `ASEPRITE_PATH`。
-
-          ## 独立配套 Skill 包
-
-          - 下载本 Release 中的 `aseprite-mcp-use-skill.zip`，解压后将顶层 `aseprite-mcp-use/` 目录放入支持 Skill 的客户端目录即可。
-
-          ## 资产清单
-
-          - `__WHEEL__`：Aseprite MCP 发行包（wheel）
-          - `aseprite-mcp-use-skill.zip`：独立配套工作流 Skill 压缩包
-          - `install-windows.ps1`：Windows 一键安装与更新脚本（支持 `-WheelPath` 离线安装）
-          - `SHA256SUMS.txt`：资产 SHA-256 校验值
-          '@
-          $notesTemplate.Replace("__REPO__", $repo).Replace("__TAG__", $tag).Replace("__WHEEL__", $wheel.Name) |
-            Set-Content -Path $notesFile -Encoding UTF8
-
-          $assets = @(
-            $wheel.FullName,
-            "dist/release/aseprite-mcp-use-skill.zip",
-            "dist/release/install-windows.ps1",
-            "dist/release/SHA256SUMS.txt"
-          )
           $prevEap = $ErrorActionPreference
           $ErrorActionPreference = "Continue"
           gh release view $tag *> $null
@@ -137,11 +94,12 @@ jobs:
           if ($releaseExists) {
             gh release upload $tag @assets --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release edit $tag --title "Aseprite MCP $tag" --notes-file $notesFile
+            $prereleaseFlag = if ($isPrerelease) { "true" } else { "false" }
+            gh release edit $tag --title "Aseprite MCP $tag" --notes-file $notesFile "--prerelease=$prereleaseFlag"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag @assets `
-              --title "Aseprite MCP $tag" `
-              --notes-file $notesFile
+            $createArgs = @("release", "create", $tag) + $assets + @("--title", "Aseprite MCP $tag", "--notes-file", $notesFile)
+            if ($isPrerelease) { $createArgs += "--prerelease" }
+            & gh @createArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

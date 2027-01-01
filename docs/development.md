@@ -43,17 +43,17 @@ macOS / Linux 最后一行改用 `wheel-env/bin/python`。[验收脚本](../scri
 
 ## 发布 GitHub Release
 
-发布采用**同 Release 双资产**模型：每次推送 `v<__version__>` 标签时，[Release 工作流](../.github/workflows/release.yml) 在 `windows-2025` 上自动运行快测、调用 [`scripts/build_release_assets.py`](../scripts/build_release_assets.py) 校验标签与版本号一致性并产出以下资产、在仓库外独立虚拟环境执行 `verify_wheel_ci.py` 并冒烟测试 [`scripts/install-windows.ps1`](../scripts/install-windows.ps1)，全部通过后自动创建 GitHub Release：
+发布采用**同 Release 双资产**模型，由推送 `v<__version__>` 标签触发：每次发版前需同步更新 [`aseprite_mcp/__init__.py`](../aseprite_mcp/__init__.py) 中的 `__version__` 与根目录 [`CHANGELOG.md`](../CHANGELOG.md) 中对应的 `## [<version>]` 区块。[Release 工作流](../.github/workflows/release.yml) 仅在 `v*` 标签推送时触发（常规锁校验与单测/契约测试由 [CI 工作流](../.github/workflows/ci.yml) 在分支推送与 PR 时完成，不在此重复执行），在 `windows-2025` 上调用 [`scripts/build_release_assets.py`](../scripts/build_release_assets.py) 校验标签与版本号一致性、从 [`CHANGELOG.md`](../CHANGELOG.md) 提取对应版本区块作为 Release Notes、按 [`.python-version`](../.python-version) 与当前标签/仓库渲染安装脚本默认值并产出以下资产，随后在仓库外独立虚拟环境执行 `verify_wheel_ci.py` 并冒烟测试 [`scripts/install-windows.ps1`](../scripts/install-windows.ps1)，全部通过后自动创建或更新 GitHub Release（预发布标签自动标记为 `--prerelease`）：
 
 - `aseprite_mcp-<version>-py3-none-any.whl`：MCP 本体发行包（安装后不读取仓库根 `.env`，变量通过客户端 `env` 配置）
 - `aseprite-mcp-use-skill.zip`：独立配套 Skill 压缩包（解压顶层为 `aseprite-mcp-use/`）
-- `install-windows.ps1`：Windows 幂等安装与更新脚本（支持 `-WheelPath` 离线安装）
+- `install-windows.ps1`：Windows 幂等安装与更新脚本（默认绑定本次发布的标签、仓库与 Python 版本，支持 `-WheelPath` 离线安装）
 - `SHA256SUMS.txt`：资产校验文件
 
 本地发版预演命令：
 
 ```sh
-uv run --locked python scripts/build_release_assets.py --out-dir dist/release
+uv run --no-project python scripts/build_release_assets.py --out-dir dist/release --notes-out dist/release-notes.md
 ```
 
 ## 维护工具契约
