@@ -14,9 +14,92 @@
 
 ## 安装与配置
 
-安装 [uv](https://docs.astral.sh/uv/)（建议 `0.11+`）和本机 [Aseprite](https://www.aseprite.org/) `1.3+`。本地开发和 MCP 客户端共用 `uv` 项目环境：按 [`.python-version`](.python-version) 选择 Python 3.13，按 [`uv.lock`](uv.lock) 同步依赖，不用更换系统 Python。独立安装发行包要求 Python ≥ 3.13。
+本机需先安装 [Aseprite](https://www.aseprite.org/) `1.3+`。Aseprite 位于 `PATH` 或常见安装位置（Windows Steam、`Program Files/Aseprite`、`LocalAppData/Programs/Aseprite`、Scoop，macOS `/Applications/Aseprite.app`，Linux Steam）时可自动发现；自定义安装路径可在 MCP 客户端配置的 `env` 中显式指定。
 
-### 1. 同步依赖并自检
+服务会自动加载包内的 [instructions.md](aseprite_mcp/instructions.md) 作为 MCP `instructions`。配套工作流 Skill（[skills/aseprite-mcp-use](skills/aseprite-mcp-use/SKILL.md)）作为独立压缩包随 GitHub Release 一起发布，按需下载即可。
+
+### 方式一：Windows 一键安装与更新（无需 Git / Python）
+
+适合直接使用本工具的 Windows 用户。脚本会自动检查并安装 [uv](https://docs.astral.sh/uv/)、拉取最新 GitHub Release 中的 `.whl` 安装为全局命令 `aseprite-mcp`（由 `uv` 自动托管隔离的 Python 3.13 运行时），最后执行本地自检。
+
+#### 1. 安装或更新 MCP 本体
+
+在 PowerShell 中运行：
+
+```powershell
+irm https://github.com/meteoritel/aseprite-mcp/releases/latest/download/install-windows.ps1 | iex
+```
+
+- **后续有新版本时**：手动重新运行同一条命令即可覆盖更新，客户端配置文件无需修改。
+- **无法直连 GitHub / 离线安装**：从 [Releases](https://github.com/meteoritel/aseprite-mcp/releases) 手动下载 `aseprite_mcp-*.whl` 与 `install-windows.ps1`，在 PowerShell 中执行：
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1 -WheelPath .\aseprite_mcp-0.1.0-py3-none-any.whl
+  ```
+- **随时手动自检**：运行 `aseprite-mcp check`（纯本地检查，不联网）。
+
+#### 2. 接入 MCP 客户端
+
+首次安装后若 MCP 客户端已打开，请先重启客户端以识别新加入 `PATH` 的 `aseprite-mcp` 命令。
+
+支持 `mcpServers` 的客户端（JSON）：
+
+```json
+{
+  "mcpServers": {
+    "aseprite": {
+      "command": "aseprite-mcp"
+    }
+  }
+}
+```
+
+Codex（`~/.codex/config.toml`）：
+
+```toml
+[mcp_servers.aseprite]
+command = "aseprite-mcp"
+```
+
+如果客户端提示找不到 `aseprite-mcp`，可将 `command` 替换为绝对路径（通常为 `C:/Users/<用户名>/.local/bin/aseprite-mcp.exe`）。
+
+#### 3. 按需配置环境变量（客户端 `env`）
+
+通过发行包全局安装时，所有环境变量统一在 MCP 客户端配置的 `env` 中设置，不会在 `C:\Users` 或 `%APPDATA%` 写入额外配置文件：
+
+- `ASEPRITE_PATH`：自定义 Aseprite 可执行文件路径（推荐使用正斜杠，例如 `D:/Tools/Aseprite/Aseprite.exe`）。
+- `ASEPRITE_MCP_WORKSPACE`：相对素材与新建工程路径的基准目录（兼容旧拼写 `ASERITE_MCP_WORKSPACE`）。未设置时，读取与导出相对路径基于服务当前工作目录，新建工程需传绝对路径。
+- `ASEPRITE_MAX_CONCURRENCY`：多文件并发时的最大 Aseprite 子进程数（默认 `4`）。
+
+带自定义环境变量的客户端 JSON 示例：
+
+```json
+{
+  "mcpServers": {
+    "aseprite": {
+      "command": "aseprite-mcp",
+      "env": {
+        "ASEPRITE_PATH": "D:/Tools/Aseprite/Aseprite.exe",
+        "ASEPRITE_MCP_WORKSPACE": "D:/Projects/my-pixel-art"
+      }
+    }
+  }
+}
+```
+
+#### 4. 独立下载配套 Skill（可选）
+
+MCP 本体与 Skill 分开打包。如需在支持 Skill 的客户端中启用像素画、动画与 Minecraft 建模规范指南：
+
+1. 从最新 [GitHub Release](https://github.com/meteoritel/aseprite-mcp/releases/latest) 下载独立的 [`aseprite-mcp-use-skill.zip`](https://github.com/meteoritel/aseprite-mcp/releases/latest/download/aseprite-mcp-use-skill.zip)；
+2. 解压后将顶层的 `aseprite-mcp-use/` 文件夹放入你所用客户端的 Skills 目录即可。
+
+---
+
+### 方式二：从源码仓库运行（Git 克隆 + `uv run --project`）
+
+适合本地开发、跨平台运行或希望按 `uv.lock` 严格锁定源码环境的用户。需预先安装 [uv](https://docs.astral.sh/uv/)（建议 `0.11+`）。按 [`.python-version`](.python-version) 选择 Python 3.13，按 [`uv.lock`](uv.lock) 同步依赖，不用更换系统 Python；独立安装发行包要求 Python ≥ 3.13。
+
+#### 1. 同步依赖并自检
 
 在仓库根目录执行：
 
@@ -25,15 +108,11 @@ uv sync --locked
 uv run --locked aseprite-mcp check
 ```
 
-`check` 列出 Python 解释器、依赖、包内资源、实际选用的 Aseprite 路径和配置来源，并检查工作目录能否写入临时文件。Aseprite 在 `PATH` 或常见安装位置（Windows Steam、`Program Files/Aseprite`、Scoop，macOS `/Applications/Aseprite.app`，Linux Steam）时可自动发现。
-
-预检拒绝其他程序和明确低于 1.3 的版本。正式版和 `Aseprite 1.x-dev` 这样的开发构建都要在临时目录通过 Lua 脚本参数、JSON 编解码和内存像素读写检查。预检不打开用户工程，也不会随每次工具调用执行。
+`check` 列出 Python 解释器、依赖、包内资源、实际选用的 Aseprite 路径和配置来源，并检查工作目录能否写入临时文件。预检拒绝其他程序和明确低于 1.3 的版本；正式版和 `Aseprite 1.x-dev` 这样的开发构建都要在临时目录通过 Lua 脚本参数、JSON 编解码和内存像素读写检查。预检不打开用户工程，也不会随每次工具调用执行。
 
 离线主机可用已安装的 Python 3.13 和已缓存的依赖执行 `uv sync --locked --offline --no-python-downloads`。环境已同步时，也可以直接运行 `.venv/Scripts/aseprite-mcp.exe check`（Windows）或 `.venv/bin/aseprite-mcp check`（macOS / Linux）。
 
-服务会自动加载包内的 [instructions.md](aseprite_mcp/instructions.md) 作为 MCP `instructions`；如需在客户端中独立安装配套工作流指南，可安装或链接 [skills/aseprite-mcp-use](skills/aseprite-mcp-use/SKILL.md)。
-
-### 2. 接入 MCP 客户端
+#### 2. 接入 MCP 客户端
 
 推荐通过 `uv run --project` 启动：严格按 `uv.lock` 运行，同时保留客户端当前项目的工作目录，不会把相对路径写进本工具仓库。将 `YOUR_ASEPRITE_MCP_PATH` 替换为本仓库绝对路径：
 
@@ -61,22 +140,17 @@ command = "uv"
 args = ["run", "--project", "YOUR_ASEPRITE_MCP_PATH", "--locked", "aseprite-mcp"]
 ```
 
-- **全局命令方式（可选）**：如希望跨多项目省去仓库路径，可在仓库根目录执行 `uv tool install --editable .`，之后在客户端中直接配置 `"command": "aseprite-mcp"`（无需 `args`；该方式不经过 `--locked`）。
+- **本地源码全局命令（可选）**：可在仓库根目录执行 `uv tool install --editable .`，之后在客户端中直接配置 `"command": "aseprite-mcp"`（无需 `args`；该方式不经过 `--locked`）。
 - **仓库根 `.mcp.json`**：仓库根目录自带的 [`.mcp.json`](.mcp.json) 仅面向直接打开本仓库的场景；在其他项目中使用本服务请按上方 `--project` 模板配置。
 - 保存配置后重新连接 MCP。客户端找不到 `uv` 时，将 `command` 设为 `uv` 可执行文件的绝对路径。
 
-### 3. 可选环境变量与 `.env`
+#### 3. 源码模式下的 `.env` 与环境变量
 
-自动发现未定位到 Aseprite，或需要显式指定工作目录与并发上限时，可通过两种方式配置：
+从源码仓库运行时，除了在客户端 `env` 中配置外，也可以复制 [sample.env](sample.env) 为仓库根目录的 `.env`（适合本地统一配置与运行 native 测试）。
 
-1. 在客户端配置的 `env` 字段中设置（按项目隔离推荐）；
-2. 复制 [sample.env](sample.env) 为仓库根目录的 `.env` 并修改对应项（适合本地统一配置与运行 native 测试）。
+配置优先级：**进程 / 客户端 `env` > 仓库根 `.env`（仅源码运行生效） > `PATH` 查找 > 常见默认安装路径**。
 
-配置优先级：**进程 / 客户端 `env` > 仓库根 `.env` > `PATH` 查找 > 常见默认安装路径**。
-
-- `ASEPRITE_PATH`：Aseprite 可执行文件路径。在 Windows 的 `.env` 中**不要用双引号包裹反斜杠路径**（双引号内的 `\a` 会被 `python-dotenv` 转义为控制字符），推荐使用正斜杠（如 `C:/Program Files/Aseprite/aseprite.exe`）或不加引号。
-- `ASEPRITE_MCP_WORKSPACE`：相对素材与新建工程路径的基准目录（兼容旧拼写 `ASERITE_MCP_WORKSPACE`）。未设置时，读取与导出相对路径基于服务当前工作目录，新建工程需传绝对路径；通过仓库根 `.mcp.json` 或 `uv --directory` 启动时，服务工作目录是本仓库目录，真实素材项目应显式设置该变量（可直接写入客户端 `env` 或仓库根 `.env`）。
-- `ASEPRITE_MAX_CONCURRENCY`：多文件并发时的最大 Aseprite 子进程数（默认 `4`）。
+在 Windows 的 `.env` 中**不要用双引号包裹反斜杠路径**（双引号内的 `\a` 会被 `python-dotenv` 转义为控制字符），推荐使用正斜杠（如 `C:/Program Files/Aseprite/aseprite.exe`）或不加引号。通过仓库根 `.mcp.json` 或 `uv --directory` 启动时，服务工作目录是本仓库目录，真实素材项目应显式设置 `ASEPRITE_MCP_WORKSPACE`。
 
 带自定义环境变量的客户端 JSON 示例：
 

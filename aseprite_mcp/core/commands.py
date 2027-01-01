@@ -15,18 +15,25 @@ from anyio import CancelScope
 from mcp.server.mcpserver.exceptions import ToolError
 
 ASEPRITE_PATH_ENV_VAR = "ASEPRITE_PATH"
-_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 
 
-def _load_repo_dotenv(path: Path) -> dict[str, str]:
-    if not path.is_file():
+def _repo_dotenv_path(package_root: Path | None = None) -> Path | None:
+    """Return the repository root `.env` path only when running from a source checkout."""
+    root = (package_root or Path(__file__).resolve().parents[2]).resolve()
+    if (root / "pyproject.toml").is_file() and (root / "aseprite_mcp" / "__init__.py").is_file():
+        return root / ".env"
+    return None
+
+
+def _load_repo_dotenv(path: Path | None) -> dict[str, str]:
+    if path is None or not path.is_file():
         return {}
     before = set(os.environ)
     dotenv.load_dotenv(dotenv_path=path)
     return {key: os.environ[key] for key in set(os.environ) - before}
 
 
-_DOTENV_LOADED = _load_repo_dotenv(_ENV_PATH)
+_DOTENV_LOADED = _load_repo_dotenv(_repo_dotenv_path())
 
 
 def env_var_source(var_name: str) -> str | None:

@@ -1,10 +1,12 @@
-"""Unit tests for Aseprite auto-discovery, .env path guards, and CLI environment checks."""
+"""Unit tests for Aseprite auto-discovery, .env path guards, release assets, and CLI environment checks."""
 
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
 import sys
 from unittest.mock import Mock
+import zipfile
 
 from mcp.server.mcpserver.exceptions import ToolError
 import pytest
@@ -14,6 +16,15 @@ from aseprite_mcp.core import commands, state
 from support import verify_aseprite_binary
 
 pytestmark = pytest.mark.unit
+
+
+def _load_release_builder_module():
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "build_release_assets.py"
+    spec = importlib.util.spec_from_file_location("build_release_assets", script_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_control_character_paths_fail_fast_with_windows_dotenv_hint(monkeypatch):
@@ -182,3 +193,49 @@ def test_cli_check_reports_missing_aseprite_and_missing_workspace(tmp_path, monk
     assert exit_code == 1
     assert "[FAIL] aseprite:" in output
     assert "[FAIL] workspace:" in output
+
+
+def test_repo_dotenv_path_only_matches_source_checkout(tmp_path):
+    site_packages = tmp_path / "site-packages"
+    (site_packages / "aseprite_mcp").mkdir(parents=True)
+    (site_packages / "aseprite_mcp" / "__init__.py").write_text("", encoding="utf-8")
+    (site_packages / ".env").write_text("ASEPRITE_PATH=should-not-load\n", encoding="utf-8")
+    assert commands._repo_dotenv_path(site_packages) is None
+    assert commands._load_repo_dotenv(None) == {}
+
+    repo_root = tmp_path / "repo"
+    (repo_root / "aseprite_mcp").mkdir(parents=True)
+    (repo_root / "aseprite_mcp" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_root / "pyproject.toml").write_text("[project]\nname = 'aseprite-mcp'\n", encoding="utf-8")
+    assert commands._repo_dotenv_path(repo_root) == repo_root / ".env"
+
+
+def test_release_asset_builder_validates_tag_wheel_and_skill_zip(tmp_path):
+    builder = _load_release_builder_module()
+    repo_root = Path(__file__).resolve().parents[2]
+    version = builder.read_package_version(repo_root)
+    builder.validate_tag_version(f"v{version}", version)
+    with pytest.raises(ValueError, match="does not match"):
+        builder.validate_tag_version("v999.0.0", version)
+
+    skill_zip = builder.package_skill_zip(
+        repo_root / "skills" / "aseprite-mcp-use",
+        tmp_path / "aseprite-mcp-use-skill.zip",
+    )
+    with zipfile.ZipFile(skill_zip, "r") as archive:
+        names = archive.namelist()
+    assert "aseprite-mcp-use/SKILL.md" in names
+    assert all(name.startswith("aseprite-mcp-use/") for name in names)
+    assert not any("__pycache__" in name or name.endswith(".pyc") for name in names)
+
+    incomplete_wheel = tmp_path / "incomplete.whl"
+    with zipfile.ZipFile(incomplete_wheel, "w") as archive:
+        archive.writestr("aseprite_mcp/__init__.py", "")
+    with pytest.raises(RuntimeError, match="missing required packaged assets"):
+        builder.verify_wheel_contents(incomplete_wheel)
+
+    complete_wheel = tmp_path / "complete.whl"
+    with zipfile.ZipFile(complete_wheel, "w") as archive:
+        for member in builder._REQUIRED_WHEEL_MEMBERS:
+            archive.writestr(member, "ok")
+    builder.verify_wheel_contents(complete_wheel)

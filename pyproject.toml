@@ -16,6 +16,11 @@ dependencies = [
 [project.scripts]
 aseprite-mcp = "aseprite_mcp.__main__:main"
 
+[project.urls]
+Homepage = "https://github.com/meteoritel/aseprite-mcp"
+Repository = "https://github.com/meteoritel/aseprite-mcp"
+Issues = "https://github.com/meteoritel/aseprite-mcp/issues"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

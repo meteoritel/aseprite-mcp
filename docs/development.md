@@ -39,7 +39,22 @@ uv pip check --python wheel-env
 wheel-env/Scripts/python.exe -I "REPO/scripts/check_wheel.py"
 ```
 
-macOS / Linux 最后一行改用 `wheel-env/bin/python`。[验收脚本](../scripts/check_wheel.py) 核对包路径、发行元数据、Python 和 CLI 版本，运行 `check`，读取 Minecraft 版本表，再通过 stdio 验证 `serverInfo.version`、内置指令和 Lua 创建、写入、回读像素的结果。`-I` 隔离源码搜索路径，子进程不继承 `PYTHONPATH`。
+macOS / Linux 最后一行改用 `wheel-env/bin/python`。[验收脚本](../scripts/check_wheel.py) 核对包路径、发行元数据、Python 和 CLI 版本，运行 `check`，读取 Minecraft 版本表，再通过 stdio 验证 `serverInfo.version`、内置指令和 Lua 创建、写入、回读像素的结果。`-I` 隔离源码搜索路径，子进程不继承 `PYTHONPATH`。在未安装 Aseprite 的 CI 环境中，使用 [`scripts/verify_wheel_ci.py`](../scripts/verify_wheel_ci.py) 执行不含原生像素往返的独立 wheel 与 stdio 握手验证。
+
+## 发布 GitHub Release
+
+发布采用**同 Release 双资产**模型：每次推送 `v<__version__>` 标签时，[Release 工作流](../.github/workflows/release.yml) 在 `windows-2025` 上自动运行快测、调用 [`scripts/build_release_assets.py`](../scripts/build_release_assets.py) 校验标签与版本号一致性并产出以下资产、在仓库外独立虚拟环境执行 `verify_wheel_ci.py` 并冒烟测试 [`scripts/install-windows.ps1`](../scripts/install-windows.ps1)，全部通过后自动创建 GitHub Release：
+
+- `aseprite_mcp-<version>-py3-none-any.whl`：MCP 本体发行包（安装后不读取仓库根 `.env`，变量通过客户端 `env` 配置）
+- `aseprite-mcp-use-skill.zip`：独立配套 Skill 压缩包（解压顶层为 `aseprite-mcp-use/`）
+- `install-windows.ps1`：Windows 幂等安装与更新脚本（支持 `-WheelPath` 离线安装）
+- `SHA256SUMS.txt`：资产校验文件
+
+本地发版预演命令：
+
+```sh
+uv run --locked python scripts/build_release_assets.py --out-dir dist/release
+```
 
 ## 维护工具契约
 
